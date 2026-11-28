@@ -71,7 +71,7 @@ Effect chain edits retain stable instance IDs and use zero-based processing slot
 
 ### Chain 07 done
 
-- Branch , stacked on 06 at . Implementation . Updated the protocol and transport types, control session, project arm check, MCP tools, mock integration tests and Control API contract.
-- The new  adapter operation acknowledges play, stop, record, seek and tempo before the session reports the result. The preview uses integer tick positions and 20–400 BPM. Transport actions do not enter history, checkpoints or transactions.
-- Rust 1.99.1 formatting, Clippy and the locked build passed. All 30 locked tests passed, including unarmed recording, refusals, acknowledged seek position, revision and retry behavior, and undo skipping transport.
-- No new dependencies. Pending: Claude runs  and opens the stacked draft PR. Production acknowledgment, native playback and audio capture remain unverified. No new decision needed from Ethan.
+- Branch `codex/c1-transport`, stacked on 06 at `e011eab`. Implementation `8dd0459`. Updated the protocol and transport types, session, project arm check, MCP tools, mock integration test and contract.
+- `EngineControl::transport` acknowledges play, stop, record, seek and tempo before the session reports the result. The preview uses integer tick positions and 20–400 BPM. Transport actions stay outside history, checkpoints and transactions.
+- Rust 1.99.1 formatting, Clippy and the locked build passed. All 30 locked tests passed, including refusal, unarmed recording, acknowledged seek position, revision and retry behavior, and undo skipping transport.
+- No new dependencies. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Production acknowledgment and audio capture remain unverified.
