@@ -101,3 +101,12 @@ Effect chain edits retain stable instance IDs and use zero-based processing slot
 | 3 | 0.014332 | 0.015023 | 0.028843 |
 
 The mock p95 was below the 50 ms guideline in all three runs.
+
+### Chain 10 done
+
+- Branch `codex/c1-manifests`, stacked on 09 at `802c57c`. Implementation `d8db043`. Updated protocol manifest and route types, control catalog and session, MCP, project instance lookup, fixtures, mock tests and the Control API contract.
+- Host registration checks schema v1 and exact installed-version compatibility. `fx.setParamValue` validates dB, Hz/kHz, ms/s, percent, ratios, semitones and unitless values against declared bounds and types, then forwards the normalized edit. Linear and logarithmic conversion are supported. Unit errors and out-of-range values leave state unchanged. The route works inside atomic transactions and with normal undo.
+- The two CC0-1.0 fixture manifests under `tests/fixtures/manifests` link to canonical JSON beside the consuming Rust tests. Verified the files and a clean isolated Cargo build with the same inputs selected by `rust.nix`. No dependencies, engine trait or Nix files changed.
+- Rust 1.99.1 formatting, Clippy with warnings denied, and locked build passed. The locked workspace suite passed 38 tests, including all units, version mismatch, refusal, instance isolation, atomic transaction rollback and an MCP/Unix round trip.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PR. Real RXLA behavior remains unverified. Open RXLA questions include the source of the installed version and stable parameter IDs, which conversion curves and quantization real plugins need, and normal/sidechain bus numbering and MCP capability discovery.
+- Roll back by reverting the implementation commit. Paused before 11.
