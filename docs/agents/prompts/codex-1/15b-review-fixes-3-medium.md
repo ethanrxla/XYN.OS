@@ -1,6 +1,6 @@
 Effort: medium (block B, prompts 15b)
 
-# 15b: Devin review fixes for PRs #13, #16, #17, #18 and #19
+# 15b: Devin review fixes for PRs #13, #16, #17, #18, #19 and #20
 
 Branch: stay on `codex/c1-xyn-cli` after 15a. Commit each fix with its test. Each test must fail before its fix and pass after.
 
@@ -14,6 +14,6 @@ Branch: stay on `codex/c1-xyn-cli` after 15a. Commit each fix with its test. Eac
 
 5. Duration context leaks into nested calls (PR #18, `parser.rs` call arguments, around line 454). In `outer(duration=inner(scale=1/16))`, `scale` parses as a duration. Pass `false` for the duration flag when parsing a nested call's arguments. Test that `1/16` inside the inner call parses as division.
 
-6. Quoted exact track names and UUIDs (PR #19, `lowering.rs` `Planner::track`). docs/04-xynscript.md promises quoted exact names and UUIDs, but a string literal falls through to "expected a track reference". Add a string branch that tries the track ID first, then a unique exact name, and errors on duplicates. Test `channel2.route("Drum bus")`, the quoted UUID form, and a duplicate exact name.
+6. Quoted exact track names and UUIDs (PRs #19 and #20, `lowering.rs` `Planner::track` and `named_track`). docs/04-xynscript.md promises quoted exact names and UUIDs. Prompt 14 added a string branch, but it reuses the case-insensitive `named_track`, so `"Kick"` also matches `kick`, and UUIDs aren't tried. In the string branch, try the track ID first, then an exact, case-sensitive, unique name, and error on duplicates. Keep case-insensitive matching for bare identifiers only. Test `channel2.route("Drum bus")`, the quoted UUID form, tracks `Kick` and `kick` (each quoted name finds its own track), a quoted `"Kick"` when only `kick` exists (unknown track), and a duplicate exact name.
 
 Done when: each test fails before its fix and passes after, and fmt, clippy with `-D warnings`, and `cargo test --workspace --locked` pass. Log as chain 15b in `docs/agents/codex-1.md`, with `scripts/check` marked "pending: Claude runs scripts/check".
