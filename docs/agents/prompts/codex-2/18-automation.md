@@ -1,4 +1,4 @@
-Effort: high (block B, prompts 17 to 19)
+Effort: high (block B, prompts 16a, 17, 18 and 19)
 
 # 18: Automation lanes
 

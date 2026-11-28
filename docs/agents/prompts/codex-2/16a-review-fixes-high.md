@@ -1,0 +1,11 @@
+Effort: high (block B, prompts 16a, 17, 18 and 19)
+
+# 16a: Devin review fixes for prompt 15 (PR #10)
+
+Branch: before this prompt, merge `origin/codex/c2-mixer-buses` into `codex/c2-journal` (no rebase), then commit these fixes on `codex/c2-journal`. 17 then branches from here as usual. Each fix gets a test that fails before it and passes after.
+
+1. Large legacy projects can't reopen (`session.rs` `check_snapshot`, `checkpoint.rs` `migrate_mixer`). Opening a pre-mixer checkpoint adds a master, a kind per track and a sends map, then `check_snapshot` counts worst-case latency widths on top. A file that was accepted under the old limit can now fail with `RESOURCE_LIMIT`, and reopening can't help. A file that was valid when saved must always open. Expose latency as its own bounded response (for example `mixer.latency`) instead of inside `project.get`, take migration overhead out of the envelope reserve rather than raising the frame limit, and if a migrated model still can't fit one frame, give `project.get` a bounded, paged way to fetch it. Update `contracts/control-api.md`. Test: a legacy checkpoint just under the old acceptance limit, with 64 tracks and 1,024 inserts, opens, and the full model and latency can both be fetched.
+
+2. Master name collides with a user track (`checkpoint.rs` `migrate_mixer`, `project.rs` default project, and name lookup). A legacy project with a track named `Master`, or a fresh project where the user adds one, ends up with two tracks named Master, so `"Master".insert(...)` becomes ambiguous. Keep the master out of the ordinary track-name namespace and give it an explicit selector (for example `master` in XynScript and a `master` target in routes). Name lookup must only match user tracks, and duplicate user track names must still be an error. This is the one change outside your usual prompt scope in `xyn-script` lowering; keep it minimal. Test: migrate a project with a user track named `Master`, then target it by name through the CLI service and target the real master by its selector.
+
+Done when: both tests fail before and pass after, fmt, clippy with `-D warnings` and `cargo test --workspace --locked` pass, and `docs/agents/codex-2.md` has a 16a entry with `scripts/check` marked "pending: Claude runs scripts/check".
