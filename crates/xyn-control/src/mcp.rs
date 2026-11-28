@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use xyn_protocol::{
-    MAX_MESSAGE_BYTES, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS, MAX_TRANSACTION_COMMANDS, ROUTES,
-    tool_request,
+    MAX_MESSAGE_BYTES, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS, MAX_TEMPO_BPM,
+    MAX_TRANSACTION_COMMANDS, MIN_TEMPO_BPM, ROUTES, tool_request,
 };
 
 use crate::{project::MAX_LABEL_CHARS, unix};
@@ -218,6 +218,19 @@ fn tool(route: &str) -> Value {
                 "startTick": {"type": "integer", "minimum": 0, "maximum": u32::MAX},
                 "bar": {"type": "integer", "minimum": 0, "maximum": u32::MAX / (4 * xyn_protocol::TICKS_PER_BEAT)}}),
             json!(["clipId", "patternId", "trackId"]),
+        ),
+        "transport.play" => ("Start playback", json!({}), json!([])),
+        "transport.stop" => ("Stop playback or recording", json!({}), json!([])),
+        "transport.record" => ("Start recording on armed tracks", json!({}), json!([])),
+        "transport.seek" => (
+            "Seek to an integer project tick",
+            json!({"tick":{"type":"integer","minimum":0,"maximum":u32::MAX}}),
+            json!(["tick"]),
+        ),
+        "transport.setTempo" => (
+            "Set transport tempo in BPM",
+            json!({"bpm":{"type":"number","minimum":MIN_TEMPO_BPM,"maximum":MAX_TEMPO_BPM}}),
+            json!(["bpm"]),
         ),
         "project.open" => (
             "Open a file from the configured project root",

@@ -1,4 +1,4 @@
-use crate::{Error, ErrorCode, Request};
+use crate::{Error, ErrorCode, Request, TransportCommand, TransportSeek, TransportSetTempo};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -60,6 +60,25 @@ routes! {
     PatternSetSteps(PatternSetSteps) => "pattern.setSteps",
     PatternSetNotes(PatternSetNotes) => "pattern.setNotes",
     ClipPlace(ClipPlace) => "clip.place",
+    TransportPlay(Empty) => "transport.play",
+    TransportStop(Empty) => "transport.stop",
+    TransportRecord(Empty) => "transport.record",
+    TransportSeek(TransportSeek) => "transport.seek",
+    TransportSetTempo(TransportSetTempo) => "transport.setTempo",
+}
+
+impl Command {
+    /// O(1) conversion to an adapter action for the transport routes.
+    pub fn transport(&self) -> Option<TransportCommand> {
+        Some(match self {
+            Self::TransportPlay(_) => TransportCommand::Play,
+            Self::TransportStop(_) => TransportCommand::Stop,
+            Self::TransportRecord(_) => TransportCommand::Record,
+            Self::TransportSeek(args) => TransportCommand::Seek(args.tick),
+            Self::TransportSetTempo(args) => TransportCommand::SetTempo(args.bpm),
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

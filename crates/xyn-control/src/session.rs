@@ -5,7 +5,7 @@ use serde_json::Value;
 use xyn_protocol::{
     API_VERSION, Command, Error, ErrorCode, MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS,
     PluginInstance, PluginParameter, Request, Response, Status, Transaction, TransactionCommand,
-    tool_request,
+    TransportCommand, TransportState, tool_request,
 };
 
 use crate::checkpoint;
@@ -36,7 +36,17 @@ pub trait EngineControl {
         ))
     }
 
-    /// Atomically replace the engine state with a validated project snapshot.
+    /// Apply a transport action once and return the acknowledged state. On error
+    /// no transport change occurred or can occur later from this request.
+    fn transport(&mut self, _command: TransportCommand) -> Result<TransportState, Error> {
+        Err(error(
+            ErrorCode::Unsupported,
+            "engine transport unavailable",
+        ))
+    }
+
+    /// Atomically replace the project graph with a validated snapshot and keep
+    /// the independent transport state intact.
     /// On failure the engine is unchanged. Used for history and project restore.
     fn restore_project(&mut self, _snapshot: &Value) -> Result<(), Error> {
         Err(error(
@@ -65,6 +75,7 @@ pub struct Session<E> {
     store: Option<Box<dyn ProjectStore>>,
     revision: u64,
     history: History,
+    transport: TransportState,
     receipts: VecDeque<(Request, Response)>,
 }
 
@@ -76,6 +87,7 @@ impl<E: EngineControl> Session<E> {
             store: None,
             revision: 0,
             history: History::default(),
+            transport: TransportState::default(),
             receipts: VecDeque::new(),
         }
     }
@@ -171,6 +183,7 @@ impl<E: EngineControl> Session<E> {
             let (undo, redo) = self.history.depth();
             snapshot["undoDepth"] = undo.into();
             snapshot["redoDepth"] = redo.into();
+            snapshot["transport"] = serde_json::json!(self.transport);
             return Ok(Some(snapshot));
         }
 
@@ -203,6 +216,18 @@ impl<E: EngineControl> Session<E> {
             .revision
             .checked_add(1)
             .ok_or_else(|| error(ErrorCode::ResourceLimit, "project revision exhausted"))?;
+        if let Some(action) = command.transport() {
+            if action == TransportCommand::Record && !self.project.has_armed_track() {
+                return Err(error(
+                    ErrorCode::InvalidArgument,
+                    "arm a track before recording",
+                ));
+            }
+            let acknowledged = self.engine.transport(action)?;
+            self.transport = acknowledged;
+            self.revision = next;
+            return Ok(Some(serde_json::json!(acknowledged)));
+        }
         if let Command::ProjectOpen(file) = command {
             validate_path(&file.path).map_err(|err| file_error(err, ErrorCode::LoadFailed))?;
             let bytes = self

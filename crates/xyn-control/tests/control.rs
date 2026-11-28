@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use xyn_control::{EngineControl, Session, mcp, unix};
 use xyn_protocol::{
     Command, Error, ErrorCode, MAX_MESSAGE_BYTES, PluginInstance, PluginParameter, ROUTES,
-    Response, Status, tool_request,
+    Response, Status, TransportCommand, TransportMode, TransportState, tool_request,
 };
 
 const DRUMS: &str = "5f845e90-2f87-4832-89ca-373045cfee01";
@@ -27,6 +27,9 @@ struct MockEngine {
     applied: Rc<RefCell<Vec<Command>>>,
     refuse_restore: Rc<Cell<bool>>,
     restored: Rc<RefCell<Vec<Value>>>,
+    transport: TransportState,
+    transport_calls: Rc<RefCell<Vec<TransportCommand>>>,
+    refuse_transport: Rc<Cell<bool>>,
 }
 
 impl EngineControl for MockEngine {
@@ -47,6 +50,25 @@ impl EngineControl for MockEngine {
         }
         self.applied.borrow_mut().extend_from_slice(commands);
         Ok(())
+    }
+
+    fn transport(&mut self, action: TransportCommand) -> Result<TransportState, Error> {
+        self.transport_calls.borrow_mut().push(action);
+        if self.refuse_transport.get() {
+            return Err(Error {
+                code: ErrorCode::RtBusy,
+                message: "transport busy".into(),
+            });
+        }
+        match action {
+            TransportCommand::Play => self.transport.mode = TransportMode::Playing,
+            TransportCommand::Stop => self.transport.mode = TransportMode::Stopped,
+            TransportCommand::Record => self.transport.mode = TransportMode::Recording,
+            // The mock acknowledges the actual snapped position, which can differ from the request.
+            TransportCommand::Seek(tick) => self.transport.position_ticks = tick - (tick % 240),
+            TransportCommand::SetTempo(bpm) => self.transport.bpm = bpm,
+        }
+        Ok(self.transport)
     }
 
     fn restore_project(&mut self, snapshot: &Value) -> Result<(), Error> {
@@ -1272,4 +1294,158 @@ fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v2() {
     assert_eq!(migrated["schemaVersion"], 2);
     assert_eq!(migrated["project"]["clips"], json!({}));
     fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn transport_reports_engine_acknowledgments_and_is_skipped_by_undo() {
+    let mock = MockEngine::default();
+    let refuse = mock.refuse_transport.clone();
+    let calls = mock.transport_calls.clone();
+    let mut session = Session::new(mock);
+    let empty = json!({});
+    failed(
+        invoke(&mut session, "unarmed", "transport.record", empty.clone()),
+        ErrorCode::InvalidArgument,
+        0,
+    );
+    for (id, command, args) in [
+        ("negative-tick", "transport.seek", json!({"tick":-1})),
+        (
+            "huge-tick",
+            "transport.seek",
+            json!({"tick":u64::from(u32::MAX)+1}),
+        ),
+        ("fractional-tick", "transport.seek", json!({"tick":1.5})),
+        ("slow", "transport.setTempo", json!({"bpm":19.99})),
+        ("fast", "transport.setTempo", json!({"bpm":400.01})),
+        ("nan", "transport.setTempo", json!({"bpm":"NaN"})),
+    ] {
+        failed(
+            invoke(&mut session, id, command, args),
+            ErrorCode::InvalidArgument,
+            0,
+        );
+    }
+    assert!(calls.borrow().is_empty());
+    let mut batch = tool_request(
+        "batch".into(),
+        "project.transaction".into(),
+        json!({"commands":[
+            {"command":"track.create","args":{"trackId":DRUMS,"name":"Drums"}},
+            {"command":"transport.play"}
+        ]}),
+        Some(0),
+    );
+    batch.transaction_id = Some("batch".into());
+    failed(session.dispatch(batch), ErrorCode::InvalidArgument, 0);
+    assert!(calls.borrow().is_empty());
+    applied(
+        invoke(
+            &mut session,
+            "create",
+            "track.create",
+            json!({"trackId":DRUMS,"name":"Drums"}),
+        ),
+        1,
+    );
+    applied(
+        invoke(
+            &mut session,
+            "arm",
+            "track.set",
+            json!({"trackId":DRUMS,"arm":true}),
+        ),
+        2,
+    );
+
+    refuse.set(true);
+    failed(
+        invoke(&mut session, "refused", "transport.play", empty.clone()),
+        ErrorCode::RtBusy,
+        2,
+    );
+    let snapshot = invoke(&mut session, "get", "project.get", empty.clone())
+        .result
+        .unwrap();
+    assert_eq!(
+        snapshot["transport"],
+        json!({"mode":"stopped","positionTicks":0,"bpm":120.0})
+    );
+
+    refuse.set(false);
+    for (id, route, args, revision, mode, tick, bpm) in [
+        (
+            "play",
+            "transport.play",
+            empty.clone(),
+            3,
+            "playing",
+            0,
+            120.0,
+        ),
+        (
+            "seek",
+            "transport.seek",
+            json!({"tick":479}),
+            4,
+            "playing",
+            240,
+            120.0,
+        ),
+        (
+            "tempo",
+            "transport.setTempo",
+            json!({"bpm":132.5}),
+            5,
+            "playing",
+            240,
+            132.5,
+        ),
+        (
+            "record",
+            "transport.record",
+            empty.clone(),
+            6,
+            "recording",
+            240,
+            132.5,
+        ),
+        (
+            "stop",
+            "transport.stop",
+            empty.clone(),
+            7,
+            "stopped",
+            240,
+            132.5,
+        ),
+    ] {
+        let request = tool_request(id.into(), route.into(), args, Some(revision - 1));
+        let response = session.dispatch(request.clone());
+        let expected = json!({"mode":mode,"positionTicks":tick,"bpm":bpm});
+        assert_eq!(response.result.as_ref(), Some(&expected));
+        applied(response.clone(), revision);
+        let count = calls.borrow().len();
+        assert_eq!(session.dispatch(request), response);
+        assert_eq!(calls.borrow().len(), count);
+        let snapshot = invoke(&mut session, "get", "project.get", empty.clone())
+            .result
+            .unwrap();
+        assert_eq!(snapshot["transport"], expected);
+        assert_eq!(snapshot["undoDepth"], 2);
+    }
+
+    applied(
+        invoke(&mut session, "undo", "project.undo", empty.clone()),
+        8,
+    );
+    let snapshot = invoke(&mut session, "get", "project.get", empty)
+        .result
+        .unwrap();
+    assert_eq!(snapshot["tracks"][DRUMS]["armed"], false);
+    assert_eq!(snapshot["undoDepth"], 1);
+    assert_eq!(
+        snapshot["transport"],
+        json!({"mode":"stopped","positionTicks":240,"bpm":132.5})
+    );
 }
