@@ -39,19 +39,41 @@ VirtualBox 7.1 and later has USB 2 and 3 controllers built in; no Extension Pack
 
 You can also attach them while the VM runs: **Devices > USB** in the VM window, tick each one.
 
-## 2. Wire the loop on the Solo
+## 2. Plug the Solo into itself
 
-The impulse and record checks play a test signal out of the Solo and record it back in.
+The audio checks play a test tone out of the Solo and record it straight back in. You need
+**one** 1/4" (6.35 mm) jack cable, a guitar cable is fine. **Both ends plug into the Solo**;
+nothing else is connected to it.
 
-1. Turn **Direct Monitor off**, and turn speakers and headphones down. With Direct Monitor on,
-   the loop below feeds back.
-2. Run a 1/4" (6.35 mm) cable from **Line Output L** on the back to **Input 2** (the 1/4"
-   instrument/line jack) on the front.
-3. Input 2: **INST off** (line level), **gain fully down**. The halo should stay green during the
-   test; if it goes red, lower the output or gain.
+```
+        BACK OF THE SOLO
+   +---------------------------------+
+   |  [USB]      (Out R)    (Out L) <-------+  cable end A
+   +---------------------------------+     |
+                                           |
+        FRONT OF THE SOLO                  |
+   +---------------------------------+     |
+   |  (Input 1)      (Input 2) <-----------+  cable end B
+   |   XLR, unused    1/4" jack      |
+   +---------------------------------+
+```
 
-Input 2 is capture channel 2, which the commands below select with `--input-port 1` (counted
-from 0). If you loop into Input 1 instead, use `--input-port 0`.
+1. Turn speakers and headphones down. If your left speaker is plugged into **Line Output L**
+   on the back, unplug it for the test.
+2. Press **Direct Monitor** so it is **off** (light out). Left on, the loop squeals.
+3. Plug cable end A into **Line Output L** on the back.
+4. Plug cable end B into **Input 2** on the front. That is the small 1/4" jack, not the big
+   XLR socket of Input 1.
+5. Press **INST** so it is **off** (light out).
+6. Turn the **Input 2 gain** knob all the way down (fully left).
+
+During the test the ring around the Input 2 gain knob should stay green. If it goes red, turn
+that knob down further.
+
+The commands below record from Input 2 with `--input-port 1` (inputs are counted from 0).
+
+No cable, or you'd rather skip the audio part? Do steps 3 to 5, then only the MIDI check at the
+end of step 6. It needs no cable at all.
 
 ## 3. Check the guest sees both devices
 
