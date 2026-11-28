@@ -39,9 +39,12 @@ macro_rules! routes {
 
 routes! {
     ProjectGet(Empty) => "project.get",
+    ProjectUndo(Empty) => "project.undo",
+    ProjectRedo(Empty) => "project.redo",
     ProjectTransaction(Transaction) => "project.transaction",
     TrackCreate(TrackCreate) => "track.create",
     TrackSet(TrackSet) => "track.set",
+    TrackRemove(TrackRemove) => "track.remove",
     FxAdd(FxAdd) => "fx.add",
     FxMove(FxMove) => "fx.move",
     FxBypass(FxBypass) => "fx.bypass",
@@ -69,6 +72,7 @@ pub struct TrackSet {
     pub track_id: String,
     pub arm: Option<bool>,
     pub gain_db: Option<f32>,
+    pub gesture_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -123,6 +127,7 @@ pub struct FxSetParam {
     pub parameter_id: String,
     /// Normalized parameter value in the inclusive range 0–1.
     pub value: f32,
+    pub gesture_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,4 +214,10 @@ pub struct TransactionCommand {
     pub command: String,
     #[serde(default)]
     pub args: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrackRemove {
+    pub track_id: String,
 }

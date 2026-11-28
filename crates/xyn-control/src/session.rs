@@ -6,6 +6,7 @@ use xyn_protocol::{
     PluginInstance, PluginParameter, Request, Response, Status, Transaction, tool_request,
 };
 
+use crate::history::{Gesture, History};
 use crate::project::{Project, error};
 
 const RECEIPTS: usize = 128;
@@ -31,6 +32,15 @@ pub trait EngineControl {
         ))
     }
 
+    /// Atomically replace the engine state with a validated project snapshot.
+    /// On failure the engine is unchanged. Used for history and project restore.
+    fn restore_project(&mut self, _snapshot: &Value) -> Result<(), Error> {
+        Err(error(
+            ErrorCode::Unsupported,
+            "engine project restore unavailable",
+        ))
+    }
+
     /// Discover the IDs that `fx.setParam` accepts for this instance, off the audio thread.
     fn plugin_parameters(
         &mut self,
@@ -49,6 +59,7 @@ pub struct Session<E> {
     engine: E,
     project: Project,
     revision: u64,
+    history: History,
     receipts: VecDeque<(Request, Response)>,
 }
 
@@ -58,6 +69,7 @@ impl<E: EngineControl> Session<E> {
             engine,
             project: Project::default(),
             revision: 0,
+            history: History::default(),
             receipts: VecDeque::new(),
         }
     }
@@ -143,7 +155,11 @@ impl<E: EngineControl> Session<E> {
             ));
         }
         if matches!(command, Command::ProjectGet(_)) {
-            return project_payload(&self.project).map(Some);
+            let mut snapshot = project_payload(&self.project)?;
+            let (undo, redo) = self.history.depth();
+            snapshot["undoDepth"] = undo.into();
+            snapshot["redoDepth"] = redo.into();
+            return Ok(Some(snapshot));
         }
 
         if let Command::FxParameters(instance) = command {
@@ -166,6 +182,17 @@ impl<E: EngineControl> Session<E> {
             .revision
             .checked_add(1)
             .ok_or_else(|| error(ErrorCode::ResourceLimit, "project revision exhausted"))?;
+        if matches!(command, Command::ProjectUndo(_) | Command::ProjectRedo(_)) {
+            let undo = matches!(command, Command::ProjectUndo(_));
+            let target = self
+                .history
+                .target(undo)
+                .ok_or_else(|| error(ErrorCode::NotFound, "history is empty"))?;
+            self.engine.restore_project(&project_payload(target)?)?;
+            self.history.apply(undo, &mut self.project);
+            self.revision = next;
+            return Ok(None);
+        }
         if let Command::ProjectTransaction(transaction) = command {
             let (staged, commands) = self.stage_transaction(request, transaction)?;
             self.engine
@@ -174,7 +201,7 @@ impl<E: EngineControl> Session<E> {
                     Some(index) => indexed_error(index, err),
                     None => err,
                 })?;
-            self.project = staged;
+            self.commit_edit(staged, None);
             self.revision = next;
             return Ok(None);
         }
@@ -182,9 +209,15 @@ impl<E: EngineControl> Session<E> {
         staged.apply(command)?;
         check_snapshot(&staged)?;
         self.engine.apply(command)?;
-        self.project = staged;
+        self.commit_edit(staged, Gesture::from_command(command));
         self.revision = next;
         Ok(None)
+    }
+
+    /// O(1) project ownership transfer once validation and engine application finish.
+    fn commit_edit(&mut self, staged: Project, gesture: Option<Gesture>) {
+        self.history
+            .record(std::mem::replace(&mut self.project, staged), gesture);
     }
 
     /// O(project size + input size + sum of edit costs), with one staged project.
@@ -228,6 +261,7 @@ impl<E: EngineControl> Session<E> {
             if !matches!(
                 command,
                 Command::TrackCreate(_)
+                    | Command::TrackRemove(_)
                     | Command::TrackSet(_)
                     | Command::FxAdd(_)
                     | Command::FxMove(_)

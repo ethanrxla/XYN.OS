@@ -90,7 +90,11 @@ impl Project {
     /// O((tracks + routes) log tracks) time and O(tracks + routes) temporary space.
     pub(crate) fn apply(&mut self, command: &Command) -> Result<(), Error> {
         match command {
-            Command::ProjectGet(_) | Command::ProjectTransaction(_) | Command::FxParameters(_) => {}
+            Command::ProjectGet(_)
+            | Command::ProjectUndo(_)
+            | Command::ProjectRedo(_)
+            | Command::ProjectTransaction(_)
+            | Command::FxParameters(_) => {}
             Command::TrackCreate(args) => {
                 validate_id(&args.track_id)?;
                 validate_label(&args.name)?;
@@ -109,7 +113,22 @@ impl Project {
                     },
                 );
             }
+            Command::TrackRemove(args) => {
+                self.track_mut(&args.track_id)?;
+                if self.routes.values().any(|route| destination_track(&route.destination) == args.track_id
+                    || matches!(&route.source, OutputPort::Track { track_id, .. } if track_id == &args.track_id))
+                {
+                    return Err(invalid("disconnect incoming and outgoing routes before removing the track"));
+                }
+                self.tracks.remove(&args.track_id);
+            }
             Command::TrackSet(args) => {
+                if let Some(gesture) = &args.gesture_id {
+                    validate_label(gesture)?;
+                    if args.arm.is_some() {
+                        return Err(invalid("gain gestures cannot change arm state"));
+                    }
+                }
                 let track = self.track_mut(&args.track_id)?;
                 if args.arm.is_none() && args.gain_db.is_none() {
                     return Err(invalid("supply arm or gainDb"));
@@ -186,6 +205,9 @@ impl Project {
             }
             Command::FxSetParam(args) => {
                 validate_label(&args.parameter_id)?;
+                if let Some(gesture) = &args.gesture_id {
+                    validate_label(gesture)?;
+                }
                 if !(0.0..=1.0).contains(&args.value) {
                     return Err(invalid("parameter value must be in 0–1"));
                 }

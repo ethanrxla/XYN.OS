@@ -181,6 +181,13 @@ fn tool(route: &str) -> Value {
                           "required": ["command"], "additionalProperties": false}}}),
             json!(["transactionId", "commands"]),
         ),
+        "project.undo" => ("Undo the last reversible edit", json!({}), json!([])),
+        "project.redo" => ("Redo the last undone edit", json!({}), json!([])),
+        "track.remove" => (
+            "Remove a track after disconnecting its routes",
+            json!({"trackId": id}),
+            json!(["trackId"]),
+        ),
         "track.create" => (
             "Create an independent project track",
             json!({"trackId": id, "name": label}),
@@ -188,7 +195,7 @@ fn tool(route: &str) -> Value {
         ),
         "track.set" => (
             "Set recording arm or track gain",
-            json!({"trackId": id, "arm": {"type": "boolean"}, "gainDb": {"type": "number", "minimum": -144, "maximum": 24}}),
+            json!({"trackId": id, "arm": {"type": "boolean"}, "gainDb": {"type": "number", "minimum": -144, "maximum": 24}, "gestureId": label}),
             json!(["trackId"]),
         ),
         "fx.add" => (
@@ -218,7 +225,7 @@ fn tool(route: &str) -> Value {
         ),
         "fx.setParam" => (
             "Set a normalized parameter on one plugin instance",
-            json!({"trackId": id, "instanceId": id, "parameterId": label, "value": {"type": "number", "minimum": 0, "maximum": 1}}),
+            json!({"trackId": id, "instanceId": id, "parameterId": label, "value": {"type": "number", "minimum": 0, "maximum": 1}, "gestureId": label}),
             json!(["trackId", "instanceId", "parameterId", "value"]),
         ),
         "route.connect" => (
