@@ -61,3 +61,10 @@ Effect chain edits retain stable instance IDs and use zero-based processing slot
 - Rust 1.99.1 in Codex Cloud. Formatting, Clippy with warnings denied, and the locked workspace build exited 0. The locked workspace suite passed 27 tests, zero failed. The suite covers model round-trip, refused restore, corrupt and future-version files, escapes, and interruption after temporary-file sync before rename.
 - Dependency: `rustix` 1.1.6 (MIT option) supplies safe Unix filesystem operations. Checked the manifests for locked transitive dependencies `bitflags`, `errno`, `libc`, `linux-raw-sys`, `windows-link`, and `windows-sys`; each offers MIT. No licence changes for XYN-owned code.
 - Pending: Claude runs `scripts/check` and opens the stacked draft PR. macOS and real engine restore remain unverified. No new decision needed from Ethan. Roll back by reverting the implementation commit and retaining user project files. Paused after 05 as scoped in this session.
+
+### Chain 06 done
+
+- Branch `codex/c1-patterns`, based on 05 at `392ce4e`. Implementation `82ec1ba`. Updated the project timeline and checkpoint modules, session, MCP, protocol routes, tests and Control API contract.
+- Patterns use 960 ticks per quarter note and support 1–256 sixteenth-note steps and up to 64 explicit notes. Clips use a tick or zero-based 4/4 bar. Clips on the same track cannot overlap. Version 1 checkpoints open with empty timeline maps and save as version 2.
+- Rust 1.99.1 in Codex Cloud. Formatting, Clippy with warnings denied and the locked build passed. The locked suite passed 29 tests, zero failed. Tests cover undo/redo for each timeline route, overlap and bounds, the two-clip kick model round-trip and version 1 migration.
+- No new dependencies or engine trait changes. Playback was outside this model-only package. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Paused before 07 for Ethan to raise reasoning effort.
