@@ -20,4 +20,7 @@ case "$config" in
   xyn-vm|xyn-vbox) ;;
   *) echo "deploy-vm: only test guests (xyn-vm, xyn-vbox) may be deployed by script" >&2; exit 2 ;;
 esac
-exec nixos-rebuild "$mode" --flake ".#$config" --target-host "$target" --use-remote-sudo
+# Use the flake's own pinned nixos-rebuild, so the flags match whatever WSL has installed.
+rebuild="$(nix build --no-link --print-out-paths ".#nixosConfigurations.$config.config.system.build.nixos-rebuild")"
+# Guest sudo needs the developer password (modules/security), so prompt for it locally.
+exec "$rebuild/bin/nixos-rebuild" "$mode" --flake ".#$config" --target-host "$target" --ask-sudo-password

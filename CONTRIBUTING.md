@@ -34,7 +34,7 @@ Day to day inside `nix develop`, the usual Cargo loop works:
 | `Cargo.toml`, `crates/` | Rust workspace (docs/13): `xyn-model` (project types), `xyn-protocol` (Control API envelopes) |
 | `rust-toolchain.toml`, `rust.nix` | pinned toolchain (must equal nixpkgs rustc) and offline Nix builds of the workspace |
 | `modules/` | reusable NixOS modules: `base`, `audio`, `desktop`, `security` (`xyn.*` options) |
-| `hosts/` | `vm` (QEMU), `vbox` (VirtualBox OVA), `iso` (live/installer), `desktop` (native, not deployable yet) |
+| `hosts/` | `vm` (QEMU), `vbox` (VirtualBox OVA), `iso` (live only for now), `desktop` (native, not deployable yet) |
 | `tests/` | `fixtures/` generated audio, `nixos/` VM tests |
 | `scripts/` | build, test and guarded deploy helpers |
 | `docs/` | spec (01–12), `adr/`, `runbooks/`, `status.md` |

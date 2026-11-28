@@ -1,5 +1,7 @@
-# Installer / live ISO. Build: `nix build .#nixosConfigurations.xyn-iso.config.system.build.isoImage`
-# Installs only to the disk the human selects (T20). Never run against a physical disk without approval.
+# Live ISO. Build: `nix build .#nixosConfigurations.xyn-iso.config.system.build.isoImage`
+# Live-only for now: the bundled Calamares installer writes a stock NixOS configuration, not XynOS.
+# Don't install from it. A XynOS install profile (imports sharedModules plus generated hardware,
+# boot and user settings) is installer work for T20; until then deploy guests from the flake.
 { lib, modulesPath, ... }:
 {
   imports = [ (modulesPath + "/installer/cd-dvd/installation-cd-graphical-calamares-plasma6.nix") ];

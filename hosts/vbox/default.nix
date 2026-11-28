@@ -21,6 +21,8 @@
   };
 
   xyn.desktop.autoLogin = true;
+  # Disposable guest: let `passwd` changes survive reboot and activation (base default is immutable).
+  users.mutableUsers = true;
   # Test guest only; SSH stays key-only. Change after first boot with `passwd`.
   users.users.developer = {
     initialPassword = "xyn";

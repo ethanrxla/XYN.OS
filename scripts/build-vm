@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Build and optionally run the QEMU development VM (Plasma desktop, user developer / xyn).
 # Usage: scripts/build-vm [--run]
+# Guest sound goes to the host's PulseAudio server; set XYN_VM_AUDIO=none (or pipewire, alsa) to change it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 nix build -L -o result-vm .#nixosConfigurations.xyn-vm.config.system.build.vm
 if [ "${1:-}" = "--run" ]; then
+  # QEMU's PulseAudio backend exits at start when there is no server, so fall back to silence.
+  if [ -z "${XYN_VM_AUDIO:-}" ] && [ -z "${PULSE_SERVER:-}" ] && [ ! -S "${XDG_RUNTIME_DIR:-/nonexistent}/pulse/native" ]; then
+    echo "build-vm: no PulseAudio server found, running with XYN_VM_AUDIO=none (no guest sound)" >&2
+    export XYN_VM_AUDIO=none
+  fi
   exec ./result-vm/bin/run-xyn-vm-vm
 fi
 echo "built: ./result-vm/bin/run-xyn-vm-vm"

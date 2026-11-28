@@ -17,7 +17,7 @@ Spec: rev 0.3 (Rust-first, music-only). Branch `claude/d01-flake-skeleton`.
 | Nix lint (nixfmt, statix, deadnix, shellcheck) | Pass (cloud) | `checks.lint` |
 | CI workflow | Written, not yet run on GitHub | `.github/workflows/ci.yml` |
 | VirtualBox appliance boot on Windows (T01) | Pending | needs a run on the founder's PC per the runbook |
-| ISO build | Evaluates; not built | `isoImage` derivation evaluates |
+| ISO build | Evaluates; not built. Live only: its Calamares installer writes stock NixOS, not XynOS | `isoImage` derivation evaluates |
 | Native desktop host | Not deployable | placeholder hardware config; needs `nixos-generate-config` on the machine plus approval |
 | Audible check, real interface, latency | Pending | VM audio is functional only; latency numbers need native hardware (T07/T10) |
 
