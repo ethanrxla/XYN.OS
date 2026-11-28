@@ -26,11 +26,13 @@ macro_rules! routes {
                     _ => return Err(Error {
                         code: ErrorCode::Unsupported,
                         message: "unknown command".into(),
+                        cycle_path: Vec::new(),
                     }),
                 }
                 .map_err(|error| Error {
                     code: ErrorCode::InvalidArgument,
                     message: error.to_string(),
+                    cycle_path: Vec::new(),
                 })
             }
         }
@@ -44,6 +46,10 @@ routes! {
     ProjectUndo(Empty) => "project.undo",
     ProjectRedo(Empty) => "project.redo",
     ProjectTransaction(Transaction) => "project.transaction",
+    BusCreate(BusCreate) => "bus.create",
+    SendAdd(SendAdd) => "send.add",
+    SendSet(SendSet) => "send.set",
+    SendRemove(SendRemove) => "send.remove",
     TrackCreate(TrackCreate) => "track.create",
     TrackClone(TrackClone) => "track.clone",
     TrackSet(TrackSet) => "track.set",
@@ -91,6 +97,55 @@ pub struct Empty {}
 pub struct TrackCreate {
     pub track_id: String,
     pub name: String,
+    #[serde(default)]
+    pub kind: SourceTrackKind,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SourceTrackKind {
+    #[default]
+    Audio,
+    Instrument,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BusCreate {
+    pub track_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SendTap {
+    PreFader,
+    PostFader,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SendAdd {
+    pub send_id: String,
+    pub source_track_id: String,
+    pub target_bus_id: String,
+    pub tap: SendTap,
+    pub gain_db: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SendSet {
+    pub send_id: String,
+    pub target_bus_id: Option<String>,
+    pub tap: Option<SendTap>,
+    pub gain_db: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SendRemove {
+    pub send_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

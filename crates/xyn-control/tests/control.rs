@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufReader, Cursor, Read, Write};
 use std::os::unix::{fs::PermissionsExt, net::UnixStream};
@@ -22,6 +23,12 @@ const ROUTE_A: &str = "5f845e90-2f87-4832-89ca-373045cfee05";
 const ROUTE_B: &str = "5f845e90-2f87-4832-89ca-373045cfee06";
 const ROUTE_C: &str = "5f845e90-2f87-4832-89ca-373045cfee07";
 
+fn master_only() -> Value {
+    json!({"00000000-0000-0000-0000-000000000000":{
+        "kind":"master","name":"Master","armed":false,"gainDb":0.0,"effects":{},"effectChain":[]
+    }})
+}
+
 #[derive(Debug, Default)]
 struct MockEngine {
     applied: Rc<RefCell<Vec<Command>>>,
@@ -30,6 +37,7 @@ struct MockEngine {
     transport: TransportState,
     transport_calls: Rc<RefCell<Vec<TransportCommand>>>,
     refuse_transport: Rc<Cell<bool>>,
+    latencies: Rc<RefCell<BTreeMap<String, u32>>>,
 }
 
 impl EngineControl for MockEngine {
@@ -38,6 +46,7 @@ impl EngineControl for MockEngine {
             return Err(Error {
                 code: ErrorCode::RtBusy,
                 message: "queue full".into(),
+                cycle_path: Vec::new(),
             });
         }
         self.applied.borrow_mut().push(command.clone());
@@ -46,7 +55,7 @@ impl EngineControl for MockEngine {
 
     fn apply_transaction(&mut self, commands: &[Command]) -> Result<(), (Option<usize>, Error)> {
         if let Some(index) = commands.iter().position(|command| matches!(command, Command::FxSetParam(args) if args.parameter_id == "engine-busy")) {
-            return Err((Some(index), Error { code: ErrorCode::RtBusy, message: "queue full".into() }));
+            return Err((Some(index), Error { code: ErrorCode::RtBusy, message: "queue full".into(), cycle_path: Vec::new() }));
         }
         self.applied.borrow_mut().extend_from_slice(commands);
         Ok(())
@@ -58,6 +67,7 @@ impl EngineControl for MockEngine {
             return Err(Error {
                 code: ErrorCode::RtBusy,
                 message: "transport busy".into(),
+                cycle_path: Vec::new(),
             });
         }
         match action {
@@ -76,10 +86,19 @@ impl EngineControl for MockEngine {
             return Err(Error {
                 code: ErrorCode::RtBusy,
                 message: "graph busy".into(),
+                cycle_path: Vec::new(),
             });
         }
         self.restored.borrow_mut().push(snapshot.clone());
         Ok(())
+    }
+
+    fn plugin_latency_samples(&mut self, instance: &PluginInstance) -> u32 {
+        self.latencies
+            .borrow()
+            .get(&instance.instance_id)
+            .copied()
+            .unwrap_or_default()
     }
 
     fn plugin_parameters(&mut self, _: &PluginInstance) -> Result<Vec<PluginParameter>, Error> {
@@ -654,7 +673,7 @@ fn transactions_apply_once_or_fail_with_the_command_index() {
             invoke(&mut session, "get", "project.get", json!({}))
                 .result
                 .unwrap()["tracks"],
-            json!({})
+            master_only()
         );
     }
     failed(
@@ -933,7 +952,7 @@ fn malformed_transaction_entries_report_their_index_without_applying() {
             invoke(&mut session, "snapshot", "project.get", json!({}))
                 .result
                 .unwrap()["tracks"],
-            json!({})
+            master_only()
         );
     }
 }
@@ -1013,7 +1032,7 @@ fn transaction_undo_and_redo_wait_for_engine_restore() {
             snapshot["tracks"]
         );
     }
-    assert_eq!(restored.borrow()[0]["tracks"], json!({}));
+    assert_eq!(restored.borrow()[0]["tracks"], master_only());
     assert_eq!(restored.borrow()[1]["tracks"][DRUMS]["gainDb"], -6.0);
 }
 
@@ -1058,7 +1077,7 @@ fn project_checkpoint_roundtrips_model_and_clears_history_after_restore() {
         0o600
     );
     let document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(document["schemaVersion"], 2);
+    assert_eq!(document["schemaVersion"], 3);
     assert!(document["project"].get("undoDepth").is_none());
 
     applied(invoke(&mut session, "undo", "project.undo", json!({})), 8);
@@ -1136,7 +1155,7 @@ fn invalid_project_files_and_path_escapes_leave_the_session_untouched() {
     let bad_file = directory.0.join("invalid.json");
     for (case, bytes, code) in [
         ("malformed", b"{".as_slice(), ErrorCode::LoadFailed),
-        ("future", br#"{"schemaVersion":3,"project":{}}"#.as_slice(), ErrorCode::Unsupported),
+        ("future", br#"{"schemaVersion":4,"project":{}}"#.as_slice(), ErrorCode::Unsupported),
         ("invalid-id", br#"{"schemaVersion":2,"project":{"tracks":{"invalid":{"name":"Track","gainDb":0,"armed":false,"effects":{},"effectChain":[]}},"routes":{},"patterns":{},"clips":{}}}"#.as_slice(), ErrorCode::LoadFailed),
     ] {
         fs::write(&bad_file, bytes).unwrap();
@@ -1277,7 +1296,7 @@ fn kick_pattern_and_clips_survive_undo_and_project_roundtrip() {
 }
 
 #[test]
-fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v2() {
+fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v3() {
     use xyn_control::storage::RootedProjectStore;
 
     let root = TestDirectory::new();
@@ -1318,7 +1337,7 @@ fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v2() {
         1,
     );
     let migrated: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(migrated["schemaVersion"], 2);
+    assert_eq!(migrated["schemaVersion"], 3);
     assert_eq!(migrated["project"]["clips"], json!({}));
     fs::remove_file(file).unwrap();
 }
@@ -1744,7 +1763,7 @@ fn transaction_resolves_display_values_against_new_instances_in_the_staged_proje
                 invoke(&mut session, "get", "project.get", json!({}))
                     .result
                     .unwrap()["tracks"],
-                json!({})
+                master_only()
             );
         } else {
             applied(response, 1);
@@ -1753,4 +1772,292 @@ fn transaction_resolves_display_values_against_new_instances_in_the_staged_proje
             );
         }
     }
+}
+
+fn transaction(id: &str, commands: Vec<Value>) -> xyn_protocol::Request {
+    let mut request = tool_request(
+        id.into(),
+        "project.transaction".into(),
+        json!({"commands": commands}),
+        None,
+    );
+    request.transaction_id = Some(id.into());
+    request
+}
+
+#[test]
+fn mixer_sends_are_reversible_and_cycles_report_the_combined_path() {
+    let mock = MockEngine::default();
+    let observed = mock.applied.clone();
+    let mut session = Session::new(mock);
+    let mut setup = transaction(
+        "mixer-setup",
+        vec![
+            json!({"command":"track.create","args":{"trackId":DRUMS,"name":"Drums","kind":"instrument"}}),
+            json!({"command":"bus.create","args":{"trackId":BASS,"name":"Bus A"}}),
+            json!({"command":"bus.create","args":{"trackId":ROUTE_C,"name":"Bus B"}}),
+            json!({"command":"fx.add","args":{"trackId":DRUMS,"instanceId":SNARE,"pluginId":"fixture"}}),
+            json!({"command":"send.add","args":{"sendId":ROUTE_A,"sourceTrackId":DRUMS,"targetBusId":BASS,"tap":"preFader","gainDb":-6}}),
+            json!({"command":"send.add","args":{"sendId":ROUTE_B,"sourceTrackId":ROUTE_C,"targetBusId":BASS,"tap":"postFader","gainDb":-3}}),
+        ],
+    );
+    setup.expected_revision = Some(0);
+    applied(session.dispatch(setup), 1);
+    let snapshot = invoke(&mut session, "mixer-snapshot", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(snapshot["tracks"][DRUMS]["kind"], "instrument");
+    assert_eq!(snapshot["tracks"][BASS]["kind"], "bus");
+    assert_eq!(snapshot["sends"][ROUTE_A]["tap"], "preFader");
+    assert_eq!(snapshot["sends"][ROUTE_B]["tap"], "postFader");
+    let master = snapshot["mixerLatency"]["masterTrackId"].as_str().unwrap();
+    failed(
+        invoke(
+            &mut session,
+            "remove-master",
+            "track.remove",
+            json!({"trackId": master}),
+        ),
+        ErrorCode::InvalidArgument,
+        1,
+    );
+    failed(
+        invoke(
+            &mut session,
+            "remove-bus",
+            "track.remove",
+            json!({"trackId": BASS}),
+        ),
+        ErrorCode::InvalidArgument,
+        1,
+    );
+
+    let connect = |from, to, sidechain| {
+        json!({
+            "routeId":BASS_FX,"source":{"kind":"track","trackId":from,"channel":0},
+            "destination": if sidechain {
+                json!({"kind":"sidechain","trackId":to,"instanceId":SNARE,"bus":0,"channel":0})
+            } else { json!({"kind":"track","trackId":to,"channel":0}) }
+        })
+    };
+    for (id, args, path) in [
+        ("direct-cycle", connect(BASS, BASS, false), vec![BASS, BASS]),
+        (
+            "send-cycle",
+            connect(BASS, ROUTE_C, false),
+            vec![BASS, ROUTE_C, BASS],
+        ),
+        (
+            "sidechain-cycle",
+            connect(BASS, DRUMS, true),
+            vec![BASS, DRUMS, BASS],
+        ),
+    ] {
+        let response = invoke(&mut session, id, "route.connect", args);
+        assert_eq!(response.status, Status::Failed, "{response:?}");
+        assert_eq!(response.revision, 1);
+        assert_eq!(response.error.unwrap().cycle_path, path);
+    }
+    let response = session.dispatch(transaction(
+        "failed-cycle",
+        vec![
+            json!({"command":"send.set","args":{"sendId":ROUTE_A,"gainDb":-9}}),
+            json!({"command":"route.connect","args":connect(BASS, DRUMS, true)}),
+        ],
+    ));
+    assert_eq!(response.status, Status::Failed);
+    let error = response.error.unwrap();
+    assert!(error.message.starts_with("command[1]"));
+    assert_eq!(error.cycle_path, [BASS, DRUMS, BASS]);
+    assert_eq!(observed.borrow().len(), 6);
+    assert_eq!(
+        invoke(&mut session, "unchanged-mixer", "project.get", json!({}))
+            .result
+            .unwrap(),
+        snapshot
+    );
+
+    applied(
+        invoke(
+            &mut session,
+            "retarget",
+            "send.set",
+            json!({"sendId":ROUTE_A,"targetBusId":ROUTE_C,"gainDb":-9,"tap":"postFader"}),
+        ),
+        2,
+    );
+    applied(
+        invoke(
+            &mut session,
+            "remove",
+            "send.remove",
+            json!({"sendId":ROUTE_B}),
+        ),
+        3,
+    );
+    let edited = invoke(&mut session, "edited-mixer", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(edited["sends"][ROUTE_A]["targetBusId"], ROUTE_C);
+    assert_eq!(edited["sends"][ROUTE_A]["gainDb"], -9.0);
+    assert_eq!(edited["sends"][ROUTE_A]["tap"], "postFader");
+    assert!(edited["sends"].get(ROUTE_B).is_none());
+    applied(
+        invoke(&mut session, "undo-remove", "project.undo", json!({})),
+        4,
+    );
+    applied(
+        invoke(&mut session, "undo-set", "project.undo", json!({})),
+        5,
+    );
+    assert_eq!(
+        invoke(&mut session, "undone-mixer", "project.get", json!({}))
+            .result
+            .unwrap()["sends"],
+        snapshot["sends"]
+    );
+}
+
+#[test]
+fn mixer_latency_aligns_three_branches_and_recomputes_after_plugin_changes() {
+    let mock = MockEngine::default();
+    let latencies = mock.latencies.clone();
+    let mut session = Session::new(mock);
+    let bus = ROUTE_C;
+    let third = "00000000-0000-4000-8000-000000000020";
+    let third_fx = "00000000-0000-4000-8000-000000000021";
+    let third_route = "00000000-0000-4000-8000-000000000022";
+    let bus_fx = "00000000-0000-4000-8000-000000000023";
+    let mut commands = vec![
+        json!({"command":"bus.create","args":{"trackId":bus,"name":"Sum"}}),
+        json!({"command":"fx.add","args":{"trackId":bus,"instanceId":bus_fx,"pluginId":"fixture"}}),
+    ];
+    latencies.borrow_mut().insert(bus_fx.into(), 12);
+    for (track, effect, route, samples) in [
+        (DRUMS, SNARE, ROUTE_A, 10),
+        (BASS, BASS_FX, ROUTE_B, 70),
+        (third, third_fx, third_route, 30),
+    ] {
+        commands.extend([
+            json!({"command":"track.create","args":{"trackId":track,"name":"Branch"}}),
+            json!({"command":"fx.add","args":{"trackId":track,"instanceId":effect,"pluginId":"fixture"}}),
+            json!({"command":"route.connect","args":{"routeId":route,
+                "source":{"kind":"track","trackId":track,"channel":0},
+                "destination":{"kind":"track","trackId":bus,"channel":0}}}),
+        ]);
+        latencies.borrow_mut().insert(effect.into(), samples);
+    }
+    applied(session.dispatch(transaction("latency-graph", commands)), 1);
+    let latency = |session: &mut Session<MockEngine>| {
+        invoke(session, "get-latency", "project.get", json!({}))
+            .result
+            .unwrap()["mixerLatency"]
+            .clone()
+    };
+    let initial = latency(&mut session);
+    assert_eq!(
+        initial["routeDelaySamples"],
+        json!({(ROUTE_A):60,(ROUTE_B):0,(third_route):40})
+    );
+    assert_eq!(initial["tracks"][DRUMS]["pathLatencySamples"], 22);
+    assert_eq!(initial["tracks"][third]["pathLatencySamples"], 42);
+    assert_eq!(initial["tracks"][BASS]["pathLatencySamples"], 82);
+    assert_eq!(initial["tracks"][bus]["outputLatencySamples"], 82);
+
+    latencies.borrow_mut().insert(third_fx.into(), 100);
+    let updated = latency(&mut session);
+    assert_eq!(updated["pluginLatencySamples"][third_fx], 100);
+    assert_eq!(
+        updated["routeDelaySamples"],
+        json!({(ROUTE_A):90,(ROUTE_B):30,(third_route):0})
+    );
+    applied(
+        invoke(
+            &mut session,
+            "bypass",
+            "fx.bypass",
+            json!({"trackId":third,"instanceId":third_fx,"bypass":true}),
+        ),
+        2,
+    );
+    assert_eq!(latency(&mut session)["routeDelaySamples"][third_route], 70);
+    applied(
+        invoke(&mut session, "undo-bypass", "project.undo", json!({})),
+        3,
+    );
+    assert_eq!(latency(&mut session), updated);
+}
+
+#[test]
+fn mixer_schema_two_migration_preserves_ids_and_roundtrips_sends() {
+    use xyn_control::storage::RootedProjectStore;
+    let directory = TestDirectory::new();
+    fs::create_dir(&directory.0).unwrap();
+    let existing = "00000000-0000-0000-0000-000000000000";
+    fs::write(directory.0.join("v2.json"), serde_json::to_vec(&json!({
+        "schemaVersion":2,"project":{
+            "tracks":{(existing):{"name":"Legacy","armed":false,"gainDb":0,"effects":{},"effectChain":[]}},
+            "routes":{},"patterns":{},"clips":{}
+        }
+    })).unwrap()).unwrap();
+    let mut session = Session::new(MockEngine::default())
+        .with_project_store(RootedProjectStore::new(&directory.0).unwrap());
+    applied(
+        invoke(
+            &mut session,
+            "migrate",
+            "project.open",
+            json!({"path":"v2.json"}),
+        ),
+        1,
+    );
+    let snapshot = invoke(&mut session, "legacy", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(snapshot["tracks"][existing]["kind"], "audio");
+    assert_ne!(snapshot["mixerLatency"]["masterTrackId"], existing);
+    applied(
+        invoke(
+            &mut session,
+            "bus",
+            "bus.create",
+            json!({"trackId":BASS,"name":"Bus"}),
+        ),
+        2,
+    );
+    applied(
+        invoke(
+            &mut session,
+            "send",
+            "send.add",
+            json!({"sendId":ROUTE_A,"sourceTrackId":existing,"targetBusId":BASS,"tap":"postFader","gainDb":-4}),
+        ),
+        3,
+    );
+    let file = json!({"path":"v3.json"});
+    applied(
+        invoke(&mut session, "save-mixer", "project.save", file.clone()),
+        3,
+    );
+    let document: Value =
+        serde_json::from_slice(&fs::read(directory.0.join("v3.json")).unwrap()).unwrap();
+    assert_eq!(document["schemaVersion"], 3);
+    applied(
+        invoke(
+            &mut session,
+            "drop-send",
+            "send.remove",
+            json!({"sendId":ROUTE_A}),
+        ),
+        4,
+    );
+    applied(
+        invoke(&mut session, "restore-mixer", "project.open", file),
+        5,
+    );
+    let reopened = invoke(&mut session, "opened-mixer", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(reopened["sends"], document["project"]["sends"]);
+    assert_eq!(reopened["tracks"], document["project"]["tracks"]);
 }

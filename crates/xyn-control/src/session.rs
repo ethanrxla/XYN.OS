@@ -57,6 +57,12 @@ pub trait EngineControl {
         ))
     }
 
+    /// Return the currently applied instance latency in samples, off the audio thread.
+    /// Adapters with latency-producing plugins must report updated values after application.
+    fn plugin_latency_samples(&mut self, _instance: &PluginInstance) -> u32 {
+        0
+    }
+
     /// Discover the IDs that `fx.setParam` accepts for this instance, off the audio thread.
     fn plugin_parameters(
         &mut self,
@@ -196,6 +202,9 @@ impl<E: EngineControl> Session<E> {
             let (undo, redo) = self.history.depth();
             snapshot["undoDepth"] = undo.into();
             snapshot["redoDepth"] = redo.into();
+            snapshot["mixerLatency"] = self
+                .project
+                .mixer_latency(|instance| self.engine.plugin_latency_samples(instance));
             snapshot["transport"] = serde_json::json!(self.transport);
             return Ok(Some(snapshot));
         }
@@ -348,6 +357,10 @@ impl<E: EngineControl> Session<E> {
             if !matches!(
                 command,
                 Command::TrackCreate(_)
+                    | Command::BusCreate(_)
+                    | Command::SendAdd(_)
+                    | Command::SendSet(_)
+                    | Command::SendRemove(_)
                     | Command::TrackClone(_)
                     | Command::TrackRemove(_)
                     | Command::TrackSet(_)
@@ -410,20 +423,35 @@ fn file_error(err: io::Error, fallback: ErrorCode) -> Error {
 }
 
 fn indexed_error(index: usize, err: Error) -> Error {
-    error(err.code, format!("command[{index}]: {}", err.message))
+    Error {
+        message: format!("command[{index}]: {}", err.message),
+        ..err
+    }
 }
 
 fn check_snapshot(staged: &Project) -> Result<(), Error> {
     // Keep an accepted project small enough to retrieve as a single native response.
-    if serde_json::to_vec(&project_payload(staged)?)
-        .map_or(true, |bytes| bytes.len() > MAX_MESSAGE_BYTES - 4096)
-    {
+    let mut payload = project_payload(staged)?;
+    // Reserve the worst wire width for every derived sample count. The engine can
+    // change a latency after the edit, so current timings cannot set this bound.
+    let mut latency = staged.mixer_latency(|_| 0);
+    reserve_latency_width(&mut latency);
+    payload["mixerLatency"] = latency;
+    if serde_json::to_vec(&payload).map_or(true, |bytes| bytes.len() > MAX_MESSAGE_BYTES - 4096) {
         return Err(error(
             ErrorCode::ResourceLimit,
             "project snapshot exceeds response limit",
         ));
     }
     Ok(())
+}
+
+fn reserve_latency_width(value: &mut Value) {
+    match value {
+        Value::Object(fields) => fields.values_mut().for_each(reserve_latency_width),
+        Value::Number(_) => *value = u64::MAX.into(),
+        _ => {}
+    }
 }
 
 // The frame writer serializes the Value in Response. Measure that same

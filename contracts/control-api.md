@@ -62,9 +62,9 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. It caps file reads and writes at 1 MiB.
 
-Save serializes tracks, effects, normalized parameters, bypass, effect order and routes under `project` and the timeline in a JSON envelope with `schemaVersion: 2`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
+Save serializes tracks, effects, normalized parameters, bypass, effect order and routes under `project` and the timeline in a JSON envelope with `schemaVersion: 3`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
-Open rejects corrupt files, unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes version 2. Undo history, request receipts and opaque plugin state are outside this model format.
+Open rejects corrupt files, unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes version 3. Undo history, request receipts and opaque plugin state are outside this model format.
 
 ### Transport and integration
 
@@ -149,3 +149,21 @@ request once. REPL undo and redo use `project.undo` and `project.redo` on the
 same live session. Quoted track labels resolve by unique snapshot name.
 For socket selection and the host-supplied bindings format, see the
 [Xyn CLI guide](../crates/xyn-cli/README.md).
+
+### Mixer buses, sends and latency
+
+| Route | Arguments and result |
+|---|---|
+| `track.create` | `trackId`, `name`, optional `kind` of `audio` (default) or `instrument`. |
+| `bus.create` | `trackId`, `name`. Creates a bus with the usual insert chain and fader. |
+| `send.add` | `sendId`, `sourceTrackId`, `targetBusId`, `tap` (`preFader` or `postFader`), `gainDb` (−144 through +24 dB). |
+| `send.set` | `sendId` plus one or more of `targetBusId`, `tap`, and `gainDb`. |
+| `send.remove` | `sendId`. |
+
+Every project has one master. Its ID is in `project.get.result.mixerLatency.masterTrackId`. The master is the final output and cannot be removed, cloned or used as a route or send source. Buses and master cannot be record-armed. A track or bus without an explicit normal output routes to master. Sends and sidechains leave that main output intact. Both send taps are after the source inserts. The adapter uses the tap to take the signal before or after the fader. Remove a track's incoming and outgoing sends before removing it. Clones retain the source track kind and copy explicit output routes under fresh IDs. Sends stay with the source.
+
+All mixer edits are reversible and can be batched. Normal track routes, plugin input routes, sidechains and sends share one directed graph. A rejected cycle returns `INVALID_ARGUMENT` with `error.cyclePath`, a closed sequence of track UUIDs beginning with the proposed edge's source. Batch errors retain this field with an indexed message. Cycle checking is O((tracks + edges) log tracks), with linear temporary space.
+
+`EngineControl::plugin_latency_samples` supplies current instance latency off the audio thread. Adapters report current samples after an acknowledged edit and after a runtime latency change. The model treats bypassed instances as zero-delay. `project.get` recomputes the estimate on each read. `mixerLatency` contains `pluginLatencySamples` by instance ID, `routeDelaySamples` and `sendDelaySamples` by edge ID, and `tracks` by track ID. Each track reports `pathLatencySamples` (longest uncompensated path from its input to master output), `outputLatencySamples` (compensated arrival at its output), `inputDelaySamples` (delay for local input), and `masterDelaySamples` (delay on its implicit master edge, or null). Routes into a plugin align at that insert's input, including sidechains. Device sources enter the model at sample zero. The pass uses topological order in O((tracks + edges) log tracks + (effects + edges) log effects), with linear temporary space. This is control-plane alignment data for the adapter.
+
+Schema 3 stores track kinds and sends. Opening schema 1 or 2 preserves existing IDs and assigns legacy tracks the audio kind, finds an unused ID for the master, and starts with no sends. Graph latency is derived from the engine and stays out of checkpoints.

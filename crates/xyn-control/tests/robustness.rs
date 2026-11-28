@@ -35,6 +35,7 @@ impl EngineControl for MockEngine {
                 Error {
                     code: ErrorCode::RtBusy,
                     message: "mock refused edit".into(),
+                    cycle_path: Vec::new(),
                 },
             ));
         }
