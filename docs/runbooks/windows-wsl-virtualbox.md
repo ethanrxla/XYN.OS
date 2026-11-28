@@ -56,8 +56,9 @@ The first build downloads several GB from cache.nixos.org and takes a while.
 4. Optional shared folder for your own test audio: Settings → Shared Folders → add
    `C:\XynOS\audio`, name `audio`, tick **Auto-mount**. It appears in the guest at `/media/sf_audio`.
 5. Optional SSH from Windows: Settings → Network → Adapter 1 (NAT) → Port Forwarding → host
-   `127.0.0.1:2222` → guest `22`. SSH is key-only, so it works only after your public key is added
-   to `xyn.base.authorizedKeys` in the flake.
+   `127.0.0.1:2222` → guest `22`. SSH is key-only. Keys trusted on the test guests live in
+   `hosts/test-guest-keys.nix`; add yours there (public key only) and rebuild the OVA, or deploy to the
+   running guest with `scripts/deploy-vm`.
 
 If the VirtualBox status bar shows a green turtle, VirtualBox is running on top of Hyper-V (needed by
 WSL2). That is expected and slower; it's fine for functional tests, not for timing.
