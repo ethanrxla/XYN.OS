@@ -140,3 +140,12 @@ Saved projects store normalized values. The host associates manifests with insta
 The supported subset includes insert, FX add/remove/replace, track routing, manifested compression, channel clone with optional exclusions, and the quick forms `ch2 vol -6`, `ch2 add egg` and `bpm 140`. Model edits become one `project.transaction` with one undo record. The planner limits scripts to 32 statements and 32 emitted edits and checks a cooperative 250 ms planning deadline. The native transaction retains its existing byte limit. `bpm` is a standalone `transport.setTempo` request because transport actions are outside transaction history. Channel slots and plugin aliases are supplied by the host, and channels cloned within a script are available to its later statements.
 
 The parser records half-open UTF-8 byte spans. It treats compact fractions as durations in named `duration` and `length` arguments (and quick `recall` syntax). Elsewhere fractions follow division precedence and associativity. Spaced slash always divides. Parsing a construct does not imply an executable Control API operation.
+
+### Xyn CLI
+
+The `xyn` client uses the native socket and the current `project.get`
+snapshot. `xyn run` and `xyn -c` dispatch the planner's revision-checked
+request once. REPL undo and redo use `project.undo` and `project.redo` on the
+same live session. Quoted track labels resolve by unique snapshot name.
+For socket selection and the host-supplied bindings format, see the
+[Xyn CLI guide](../crates/xyn-cli/README.md).

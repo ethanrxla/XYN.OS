@@ -15,7 +15,8 @@ use crate::{
 
 /// Host-resolved channel slots and plugin names. Plugins are registry descriptors;
 /// a script cannot introduce a new descriptor by supplying a filesystem path.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Bindings {
     pub channels: BTreeMap<u16, String>,
     pub plugins: BTreeMap<String, PluginBinding>,
@@ -23,7 +24,8 @@ pub struct Bindings {
     pub default_compressor: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginBinding {
     pub plugin_id: String,
     pub manifest: Option<PluginManifest>,
@@ -263,6 +265,22 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
             .ok_or_else(|| at(span, "channel slot is not bound to a track"))
     }
 
+    /// Resolve a snapshot label in O(number of tracks).
+    fn named_track(&self, name: &str, span: Span) -> Result<String, LowerError> {
+        let mut matches = self
+            .model
+            .tracks
+            .iter()
+            .filter(|(_, track)| track.name.eq_ignore_ascii_case(name));
+        let (id, _) = matches
+            .next()
+            .ok_or_else(|| at(span, "unknown track name"))?;
+        if matches.next().is_some() {
+            return Err(at(span, "ambiguous track name"));
+        }
+        Ok(id.clone())
+    }
+
     fn track(&mut self, expr: &Expr<'_>) -> Result<String, LowerError> {
         match &expr.kind {
             ExprKind::Identifier(name) => {
@@ -272,19 +290,9 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
                 if let Some(track) = self.aliases.get(name) {
                     return Ok(track.clone());
                 }
-                let mut matches = self
-                    .model
-                    .tracks
-                    .iter()
-                    .filter(|(_, track)| track.name.eq_ignore_ascii_case(name));
-                let (id, _) = matches
-                    .next()
-                    .ok_or_else(|| at(expr.span, "unknown track alias"))?;
-                if matches.next().is_some() {
-                    return Err(at(expr.span, "ambiguous track alias"));
-                }
-                Ok(id.clone())
+                self.named_track(name, expr.span)
             }
+            ExprKind::Literal(Literal::String(name)) => self.named_track(name, expr.span),
             ExprKind::Index { object, index }
                 if matches!(object.kind, ExprKind::Identifier("mixer")) =>
             {
