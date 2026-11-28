@@ -22,7 +22,7 @@ bounded fix.
 | Reproducible pinned Linux build | Pass | Pass | `nix build .#maolan-spike` builds offline from the crates.io checksum pin (`Cargo.lock`). Upstream has no git tags. |
 | Audio playback | Pass (VM) | Pass (VM) | `vm-run2.jsonl`: tone played to snd-aloop and PipeWire and captured back at exact level. |
 | Render (bounce) | **Fail** | Pass | `host-null-stock.jsonl`: under load, stock bounces come out partly or fully silent. `host-null-patched-engine.jsonl`: 24/24 checks pass over 3 runs under the same load (F4, patch A). |
-| MIDI input (record) | Pass (VM) | Not run | `vm-midi.jsonl`: notes from a kernel virtual MIDI port (snd-virmidi) record into an armed MIDI track; the take holds 8 note-ons and 8 note-offs. A real controller is not tested yet ([HARDWARE-TEST.md](HARDWARE-TEST.md)). |
+| MIDI input (record) | Pass (VM) | Not run | `vm-midi.jsonl`: notes from a kernel virtual MIDI port (snd-virmidi) record into an armed MIDI track; the take holds the 8 sent pitches, in order, as note-ons and note-offs. A real controller is not tested yet ([HARDWARE-TEST.md](HARDWARE-TEST.md)). |
 | MIDI playback/render | Not tested | Not tested | Out of time in this spike. |
 | Native VST3 editor and parameter change | **Fail** | Pass, with caveats | Stock plugin host segfaults on Dragonfly Reverb (F6). With patch C: plugin loads, an accepted parameter write moves the 1 kHz level by -9.7 dB (baseline and result each rendered twice and agreeing within 0.2 dB), editor renders (`vst3-editor-dragonfly-room.png`, `host-vst3-patched-host.jsonl`). Caveats F7, F8, F9. |
 | State roundtrip | Pass | Pass | Xyn's project model owns state and replays it into a fresh engine (ADR 008). Fails only when the stock render itself drops out (F4). |

@@ -138,9 +138,9 @@ pub fn max_abs_diff(a: &[f32], b: &[f32], lag: usize) -> f32 {
         .fold(0f32, |m, (x, y)| m.max((x - y).abs()))
 }
 
-/// Note counts from a Standard MIDI File. Single pass over the bytes: O(n), no allocation
-/// beyond the result.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+/// Note counts and pitches from a Standard MIDI File. Single pass over the bytes: O(n), no
+/// allocation beyond the result.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct MidiSummary {
     pub tracks: u16,
     pub ticks_per_quarter: u16,
@@ -149,6 +149,10 @@ pub struct MidiSummary {
     pub note_offs: usize,
     pub controllers: usize,
     pub last_tick: u64,
+    /// Note-on pitches in file order (events within one track; merged in chunk order).
+    pub note_on_pitches: Vec<u8>,
+    /// Note-off pitches in file order, including velocity-0 note-ons.
+    pub note_off_pitches: Vec<u8>,
 }
 
 pub fn summarise_midi(bytes: &[u8]) -> Result<MidiSummary, String> {
@@ -222,8 +226,14 @@ pub fn summarise_midi(bytes: &[u8]) -> Result<MidiSummary, String> {
                         };
                         let d = bytes.get(i..i + data_len).ok_or("truncated data")?;
                         match s & 0xf0 {
-                            0x90 if d[1] > 0 => sum.note_ons += 1,
-                            0x90 | 0x80 => sum.note_offs += 1,
+                            0x90 if d[1] > 0 => {
+                                sum.note_ons += 1;
+                                sum.note_on_pitches.push(d[0]);
+                            }
+                            0x90 | 0x80 => {
+                                sum.note_offs += 1;
+                                sum.note_off_pitches.push(d[0]);
+                            }
                             0xb0 => sum.controllers += 1,
                             _ => {}
                         }
@@ -288,6 +298,10 @@ mod tests {
         f.extend_from_slice(trk);
         let m = summarise_midi(&f).unwrap();
         assert_eq!((m.note_ons, m.note_offs, m.controllers), (2, 2, 1));
+        assert_eq!(
+            (m.note_on_pitches, m.note_off_pitches),
+            (vec![60, 64], vec![60, 64])
+        );
         assert_eq!(m.ticks_per_quarter, 480);
         assert_eq!(m.last_tick, 0x60 + 0xc0 + 0x10);
         assert!(summarise_midi(b"RIFF").is_err());

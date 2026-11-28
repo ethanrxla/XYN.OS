@@ -146,7 +146,9 @@ them in **Settings > USB** if you'd rather attach by hand.
 ## Reading the results
 
 - `midi.record_from_controller` pass means Maolan opened the MiniLab, armed a MIDI track and
-  wrote a take with your 8 notes. The `summary` field shows the counts it found.
+  wrote a take with 8 note-ons and 8 note-offs. For a live player it checks counts only;
+  `summary.note_on_pitches` lists the notes it recorded (60 is middle C), so check they match
+  what you played.
 - `record.alignment_vm` reports `timeline_offset_frames`: how far the recorded impulse lands
   from where it was played. On the snd-aloop VM run this was minus half a period; on hardware it
   also includes the Solo's converter and USB delay plus VirtualBox's own. A pass needs Maolan to

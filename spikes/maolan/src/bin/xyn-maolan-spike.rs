@@ -1,6 +1,7 @@
 //! D04 scenario runner. Usage:
 //!   xyn-maolan-spike <scenario> --out DIR --fixture SINE_WAV [--device PCM] [--input-device PCM]
-//!     [--period FRAMES] [--input-port N] [--plugin VST3] [--midi RAWMIDI --notes N --seconds S]
+//!     [--period FRAMES] [--input-port N] [--plugin VST3]
+//!     [--midi RAWMIDI --notes N --seconds S [--expect-pitches 60,62,...]]
 //! Scenarios: see `SCENARIOS`. `all` runs render, restart and protocol; device-loop and
 //! hardware scenarios (latency, play-record, impulse-record, midi-record, ...) are named explicitly.
 
@@ -35,6 +36,8 @@ struct Opts {
     midi_notes: usize,
     /// How long `midi-record` records, in seconds.
     midi_seconds: u64,
+    /// Exact note pitches `midi-record` expects, in order, for a scripted sender.
+    midi_pitches: Option<Vec<u8>>,
 }
 
 const SCENARIOS: &[&str] = &[
@@ -60,7 +63,7 @@ fn parse() -> Result<Opts, String> {
         ));
     }
     let (mut out, mut fixture, mut plugin, mut midi) = (None, None, None, None);
-    let (mut midi_notes, mut midi_seconds) = (8usize, 20u64);
+    let (mut midi_notes, mut midi_seconds, mut midi_pitches) = (8usize, 20u64, None);
     let mut device = DeviceSpec {
         device: "null".into(),
         input_device: None,
@@ -78,6 +81,18 @@ fn parse() -> Result<Opts, String> {
             "--midi" => midi = Some(value()?),
             "--notes" => midi_notes = value()?.parse().map_err(|e| format!("{e}"))?,
             "--seconds" => midi_seconds = value()?.parse().map_err(|e| format!("{e}"))?,
+            "--expect-pitches" => {
+                let pitches = value()?
+                    .split(',')
+                    .map(|p| {
+                        p.trim()
+                            .parse::<u8>()
+                            .map_err(|e| format!("pitch {p}: {e}"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                midi_notes = pitches.len();
+                midi_pitches = Some(pitches);
+            }
             "--device" => device.device = value()?,
             "--input-device" => device.input_device = Some(value()?),
             "--period" => device.period_frames = value()?.parse().map_err(|e| format!("{e}"))?,
@@ -94,6 +109,7 @@ fn parse() -> Result<Opts, String> {
         midi,
         midi_notes,
         midi_seconds,
+        midi_pitches,
     })
 }
 
@@ -653,15 +669,30 @@ async fn scenario_midi_record(log: &mut Log, o: &Opts) -> Result<(), String> {
     if let Some((_, path)) = take {
         let _ = std::fs::copy(path, o.out.join("midi-take.mid"));
     }
-    let counts = summary.as_ref().and_then(|r| r.as_ref().ok()).copied();
+    let got = summary.as_ref().and_then(|r| r.as_ref().ok());
+    let counts_ok = got.is_some_and(|m| m.note_ons == o.midi_notes && m.note_offs == o.midi_notes);
+    // With a scripted sender the exact pitches are known, so a substituted or reordered note
+    // fails. A person's playing is only counted; the pitches are reported for them to compare.
+    let (expected, pitches_ok, note) = match &o.midi_pitches {
+        Some(want) => (
+            "a MIDI take holds exactly the notes sent, in order: the same note-on and note-off pitches",
+            got.is_some_and(|m| m.note_on_pitches == *want && m.note_off_pitches == *want),
+            "scripted sender; pitches and order checked",
+        ),
+        None => (
+            "a MIDI take holds exactly N note-ons and N note-offs (pitches reported, not checked)",
+            true,
+            "needs a person at the controller; extra or missed notes fail it; compare summary.note_on_pitches with what was played",
+        ),
+    };
     record(
         log,
         o,
         "midi.record_from_controller",
-        "a MIDI take holds exactly the notes played on the controller: N note-ons and N note-offs",
-        json!({ "device": midi, "expected_notes": o.midi_notes, "steps": steps, "takes": takes, "summary": summary, "xruns": xruns, "audio": info }),
-        counts.is_some_and(|m| m.note_ons == o.midi_notes && m.note_offs == o.midi_notes),
-        "needs a person at the controller; extra or missed notes from the player also fail it",
+        expected,
+        json!({ "device": midi, "expected_notes": o.midi_notes, "expected_pitches": o.midi_pitches, "steps": steps, "takes": takes, "summary": summary, "xruns": xruns, "audio": info }),
+        counts_ok && pitches_ok,
+        note,
     );
     Ok(())
 }
@@ -977,9 +1008,21 @@ async fn scenario_vst3(log: &mut Log, o: &Opts) -> Result<(), String> {
                 best = delta_db;
             }
             prev = after_repeat;
-        }
-        if counted && delta_db.abs() > 1.0 {
-            break;
+            if delta_db.abs() > 1.0 {
+                break;
+            }
+        } else {
+            // An uncounted write may still have changed the plugin (Maolan forwards even
+            // rejected raw-ID writes), so the old level no longer describes it. Measure the
+            // current state twice before the next trial, or stop if it won't hold still.
+            let again = render_amp(&mut s, &format!("param{id}-rebase")).await?;
+            let again_repeat = render_amp(&mut s, &format!("param{id}-rebase-repeat")).await?;
+            let rebased = db(again_repeat, again).abs() < STABLE_DB;
+            attempts.push(json!({ "rebaseline_after": id, "tone_amp": again, "tone_amp_repeat": again_repeat, "stable": rebased }));
+            if !rebased {
+                break;
+            }
+            prev = again_repeat;
         }
     }
     steps.insert("attempts".into(), json!(attempts));

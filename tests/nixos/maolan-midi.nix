@@ -3,7 +3,8 @@
 # snd-virmidi gives two rawmidi nodes, each backed by an ALSA sequencer port. With port A
 # subscribed to port B, bytes written to midiC1D0 come out of midiC1D1, which is what a USB
 # controller looks like to Maolan. The test arms a MIDI track on midiC1D1, writes 8 generated
-# notes into midiC1D0 with amidi, and checks the take holds 8 note-ons and 8 note-offs.
+# notes into midiC1D0 with amidi, and checks the take holds those 8 pitches, in order, as
+# note-ons and note-offs.
 # Functional evidence only: no timing claims from a VM (AGENTS.md).
 #
 # Run: nix build .#maolan-midi-vm -L
@@ -91,7 +92,7 @@ pkgs.testers.runNixOSTest {
         as_dev(
             "xyn-maolan-spike midi-record --out /tmp/ev/midi --fixture " + FIX
             + " --device hw:Loopback,0,0 --input-device hw:Loopback,1,0"
-            + " --period 1024 --midi /dev/snd/midiC1D1 --notes 8 --seconds 30"
+            + " --period 1024 --midi /dev/snd/midiC1D1 --expect-pitches 60,62,64,65,67,69,71,72 --seconds 30"
             + " >/tmp/ev/midi.out 2>/tmp/ev/midi.log &"
         )
         machine.wait_until_succeeds("grep -q RECORDING /tmp/ev/midi.log", timeout=timedelta(minutes=5))
