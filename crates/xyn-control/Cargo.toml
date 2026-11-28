@@ -16,7 +16,13 @@ xyn-model.workspace = true
 xyn-protocol = { path = "../xyn-protocol" }
 
 [dev-dependencies]
+allocation-counter = "0.8"
+criterion = { version = "0.8", default-features = false }
 proptest = { version = "1", default-features = false, features = ["std"] }
+
+[[bench]]
+name = "control_latency"
+harness = false
 
 [lints]
 workspace = true
