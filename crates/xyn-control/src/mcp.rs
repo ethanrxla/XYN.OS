@@ -301,6 +301,11 @@ fn tool(route: &str) -> Value {
             json!({"trackId": id, "instanceId": id}),
             json!(["trackId", "instanceId"]),
         ),
+        "fx.setParamValue" => (
+            "Set a manifested parameter from its display value and unit",
+            json!({"trackId":id,"instanceId":id,"parameterId":label,"value":label,"gestureId":label}),
+            json!(["trackId", "instanceId", "parameterId", "value"]),
+        ),
         "fx.setParam" => (
             "Set a normalized parameter on one plugin instance",
             json!({"trackId": id, "instanceId": id, "parameterId": label, "value": {"type": "number", "minimum": 0, "maximum": 1}, "gestureId": label}),

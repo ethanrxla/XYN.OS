@@ -411,7 +411,10 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
     let socket = listener.path().to_owned();
     let server = thread::spawn(move || {
         let mut session = Session::new(MockEngine::default());
-        for _ in 0..5 {
+        session
+            .register_plugin_manifest(plugin_manifest(COMPRESSOR_MANIFEST), "1.0.0")
+            .unwrap();
+        for _ in 0..8 {
             unix::serve_client(listener.accept().unwrap(), &mut session).unwrap();
         }
     });
@@ -430,6 +433,13 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"xyn_track_set","arguments":{
             "trackId":DRUMS,"arm":true,"gainDb":-6,"expectedRevision":1
         }}}),
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"xyn_fx_add","arguments":{
+            "trackId":DRUMS,"instanceId":SNARE,"pluginId":"fixture:orbit-compressor","expectedRevision":2
+        }}}),
+        json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"xyn_fx_setParamValue","arguments":{
+            "trackId":DRUMS,"instanceId":SNARE,"parameterId":"ratio","value":"5:1","expectedRevision":3
+        }}}),
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"xyn_project_get"}}),
     ];
     let data = messages
         .iter()
@@ -444,7 +454,7 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(replies.len(), 7);
+    assert_eq!(replies.len(), 10);
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(
         replies[1]["result"]["tools"].as_array().unwrap().len(),
@@ -479,6 +489,14 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
     assert_eq!(replies[5]["result"]["structuredContent"]["revision"], 1);
     assert_eq!(replies[6]["result"]["isError"], false);
     assert_eq!(replies[6]["result"]["structuredContent"]["revision"], 2);
+    assert_eq!(replies[7]["result"]["isError"], false);
+    assert_eq!(replies[8]["result"]["isError"], false);
+    assert_eq!(replies[8]["result"]["structuredContent"]["revision"], 4);
+    assert_eq!(
+        replies[9]["result"]["structuredContent"]["result"]["tracks"][DRUMS]["effects"][SNARE]["parameters"]
+            ["ratio"],
+        0.5
+    );
 
     let track_set = tools
         .iter()
@@ -1457,4 +1475,282 @@ fn transport_reports_engine_acknowledgments_and_is_skipped_by_undo() {
         snapshot["transport"],
         json!({"mode":"stopped","positionTicks":240,"bpm":132.5})
     );
+}
+
+fn plugin_manifest(source: &str) -> xyn_protocol::PluginManifest {
+    serde_json::from_str(source).expect("valid fixture manifest JSON")
+}
+
+const COMPRESSOR_MANIFEST: &str = include_str!("manifests/orbit-compressor.json");
+const EQ_MANIFEST: &str = include_str!("manifests/prism-eq.json");
+
+#[test]
+fn manifested_units_normalize_before_engine_apply_and_preserve_instance_isolation() {
+    let mock = MockEngine::default();
+    let observed = mock.applied.clone();
+    let mut session = Session::new(mock);
+    session
+        .register_plugin_manifest(plugin_manifest(COMPRESSOR_MANIFEST), "1.1.0")
+        .unwrap();
+    session
+        .register_plugin_manifest(plugin_manifest(EQ_MANIFEST), "1.0.0")
+        .unwrap();
+    let mut revision = 0;
+    for (route, args) in [
+        ("track.create", json!({"trackId":DRUMS,"name":"Drums"})),
+        ("track.create", json!({"trackId":BASS,"name":"Bass"})),
+        (
+            "fx.add",
+            json!({"trackId":DRUMS,"instanceId":SNARE,"pluginId":"fixture:orbit-compressor"}),
+        ),
+        (
+            "fx.add",
+            json!({"trackId":BASS,"instanceId":BASS_FX,"pluginId":"fixture:prism-eq"}),
+        ),
+        (
+            "fx.add",
+            json!({"trackId":BASS,"instanceId":ROUTE_A,"pluginId":"fixture:orbit-compressor"}),
+        ),
+    ] {
+        revision += 1;
+        applied(
+            invoke(&mut session, &format!("setup-{revision}"), route, args),
+            revision,
+        );
+    }
+    for (track, instance, id, display, normalized) in [
+        (DRUMS, SNARE, "threshold", "-24 dB", 0.5),
+        (DRUMS, SNARE, "ratio", "5:1", 0.5),
+        (DRUMS, SNARE, "attack", "10ms", 0.5),
+        (DRUMS, SNARE, "attack", "0.01 s", 0.5),
+        (DRUMS, SNARE, "mix", "100 %", 1.0),
+        (BASS, BASS_FX, "frequency", "20 Hz", 0.0),
+        (BASS, BASS_FX, "frequency", "20kHz", 1.0),
+        (BASS, BASS_FX, "q", "1.5", 0.5),
+        (BASS, BASS_FX, "transpose", "6 st", 0.75),
+        (BASS, ROUTE_A, "threshold", "-48db", 0.0),
+    ] {
+        revision += 1;
+        applied(
+            invoke(
+                &mut session,
+                &format!("display-{revision}"),
+                "fx.setParamValue",
+                json!({"trackId":track,"instanceId":instance,"parameterId":id,"value":display}),
+            ),
+            revision,
+        );
+        let actual = observed.borrow();
+        let Command::FxSetParam(command) = actual.last().unwrap() else {
+            panic!("engine should receive a normalized edit");
+        };
+        assert_eq!(
+            (
+                &*command.track_id,
+                &*command.instance_id,
+                &*command.parameter_id
+            ),
+            (track, instance, id)
+        );
+        assert!((command.value - normalized).abs() < 1e-6);
+    }
+    let snapshot = invoke(&mut session, "get", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(
+        snapshot["tracks"][DRUMS]["effects"][SNARE]["parameters"]["threshold"],
+        0.5
+    );
+    assert_eq!(
+        snapshot["tracks"][BASS]["effects"][ROUTE_A]["parameters"]["threshold"],
+        0.0
+    );
+    applied(
+        invoke(&mut session, "undo", "project.undo", json!({})),
+        revision + 1,
+    );
+    let undone = invoke(&mut session, "get", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(
+        undone["tracks"][BASS]["effects"][ROUTE_A]["parameters"],
+        json!({})
+    );
+    assert_eq!(
+        undone["tracks"][DRUMS]["effects"][SNARE]["parameters"]["threshold"],
+        0.5
+    );
+}
+
+#[test]
+fn manifest_registration_and_display_value_errors_preserve_state() {
+    let mock = MockEngine::default();
+    let observed = mock.applied.clone();
+    let mut session = Session::new(mock);
+    let compressor = plugin_manifest(COMPRESSOR_MANIFEST);
+    let eq = plugin_manifest(EQ_MANIFEST);
+    let mut future = compressor.clone();
+    future.schema_version = xyn_protocol::PLUGIN_MANIFEST_SCHEMA_VERSION + 1;
+    assert_eq!(
+        session
+            .register_plugin_manifest(future, "1.0.0")
+            .unwrap_err()
+            .code,
+        ErrorCode::Unsupported
+    );
+    assert_eq!(
+        session
+            .register_plugin_manifest(compressor.clone(), "2.0.0")
+            .unwrap_err()
+            .code,
+        ErrorCode::Unsupported
+    );
+    let mut invalid = eq.clone();
+    invalid.parameters.get_mut("frequency").unwrap().min = 0.0;
+    assert_eq!(
+        session
+            .register_plugin_manifest(invalid, "1.0.0")
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+    session
+        .register_plugin_manifest(compressor.clone(), "1.0.0")
+        .unwrap();
+    assert_eq!(
+        session
+            .register_plugin_manifest(compressor, "1.0.0")
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+    session.register_plugin_manifest(eq, "1.0.0").unwrap();
+
+    applied(
+        invoke(
+            &mut session,
+            "track",
+            "track.create",
+            json!({"trackId":DRUMS,"name":"Drums"}),
+        ),
+        1,
+    );
+    for (index, (instance, plugin)) in [
+        (SNARE, "fixture:orbit-compressor"),
+        (BASS_FX, "fixture:prism-eq"),
+        (ROUTE_A, "fixture:unmanifested"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        applied(
+            invoke(
+                &mut session,
+                &format!("plugin-{index}"),
+                "fx.add",
+                json!({"trackId":DRUMS,"instanceId":instance,"pluginId":plugin}),
+            ),
+            index as u64 + 2,
+        );
+    }
+    let before = invoke(&mut session, "get", "project.get", json!({}))
+        .result
+        .unwrap();
+    for (index, (instance, parameter, display, code)) in [
+        (SNARE, "threshold", "-24", ErrorCode::InvalidArgument),
+        (SNARE, "threshold", "24 ms", ErrorCode::InvalidArgument),
+        (SNARE, "threshold", "-48.01 dB", ErrorCode::InvalidArgument),
+        (SNARE, "threshold", "NaN dB", ErrorCode::InvalidArgument),
+        (SNARE, "threshold", "inf dB", ErrorCode::InvalidArgument),
+        (SNARE, "ratio", "5:0", ErrorCode::InvalidArgument),
+        (SNARE, "ratio", "10:1", ErrorCode::InvalidArgument),
+        (SNARE, "mix", "100.01 %", ErrorCode::InvalidArgument),
+        (SNARE, "unknown", "5 dB", ErrorCode::NotFound),
+        (BASS_FX, "transpose", "0.5 st", ErrorCode::InvalidArgument),
+        (
+            BASS_FX,
+            "frequency",
+            "1e308 kHz",
+            ErrorCode::InvalidArgument,
+        ),
+        (ROUTE_A, "mix", "40 %", ErrorCode::Unsupported),
+        (ROUTE_B, "mix", "40 %", ErrorCode::NotFound),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        failed(
+            invoke(
+                &mut session,
+                &format!("bad-{index}"),
+                "fx.setParamValue",
+                json!({"trackId":DRUMS,"instanceId":instance,"parameterId":parameter,"value":display}),
+            ),
+            code,
+            4,
+        );
+    }
+    assert_eq!(observed.borrow().len(), 4);
+    assert_eq!(
+        invoke(&mut session, "get", "project.get", json!({}))
+            .result
+            .unwrap(),
+        before
+    );
+    applied(
+        invoke(
+            &mut session,
+            "normalized",
+            "fx.setParam",
+            json!({"trackId":DRUMS,"instanceId":ROUTE_A,"parameterId":"mix","value":0.4}),
+        ),
+        5,
+    );
+}
+
+#[test]
+fn transaction_resolves_display_values_against_new_instances_in_the_staged_project() {
+    let mock = MockEngine::default();
+    let observed = mock.applied.clone();
+    let mut session = Session::new(mock);
+    session
+        .register_plugin_manifest(plugin_manifest(COMPRESSOR_MANIFEST), "1.0.0")
+        .unwrap();
+    for (id, value) in [("bad", "5 dB"), ("good", "5:1")] {
+        let mut batch = tool_request(
+            id.into(),
+            "project.transaction".into(),
+            json!({"commands":[
+                {"command":"track.create","args":{"trackId":DRUMS,"name":"Drums"}},
+                {"command":"fx.add","args":{"trackId":DRUMS,"instanceId":SNARE,"pluginId":"fixture:orbit-compressor"}},
+                {"command":"fx.setParamValue","args":{"trackId":DRUMS,"instanceId":SNARE,"parameterId":"ratio","value":value}}
+            ]}),
+            Some(0),
+        );
+        batch.transaction_id = Some(id.into());
+        let response = session.dispatch(batch);
+        if id == "bad" {
+            assert!(
+                response
+                    .error
+                    .as_ref()
+                    .unwrap()
+                    .message
+                    .starts_with("command[2]:")
+            );
+            failed(response, ErrorCode::InvalidArgument, 0);
+            assert!(observed.borrow().is_empty());
+            assert_eq!(
+                invoke(&mut session, "get", "project.get", json!({}))
+                    .result
+                    .unwrap()["tracks"],
+                json!({})
+            );
+        } else {
+            applied(response, 1);
+            assert!(
+                matches!(observed.borrow().last(), Some(Command::FxSetParam(args)) if args.value == 0.5)
+            );
+        }
+    }
 }

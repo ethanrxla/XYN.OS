@@ -1,0 +1,198 @@
+//! Host-registered descriptors and control-thread parameter normalization.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use xyn_protocol::{
+    Command, Error, ErrorCode, FxSetParam, FxSetParamValue, PLUGIN_MANIFEST_SCHEMA_VERSION,
+    ParameterConversion, ParameterSpec, ParameterType, ParameterUnit, PluginInputKind,
+    PluginManifest,
+};
+
+use crate::project::{MAX_LABEL_CHARS, MAX_PARAMETERS_PER_EFFECT, Project, error, validate_label};
+
+#[derive(Debug, Default)]
+pub(crate) struct Manifests(BTreeMap<String, PluginManifest>);
+
+impl Manifests {
+    /// O(versions + parameters + inputs log inputs) validation plus catalog insertion.
+    pub(crate) fn register(
+        &mut self,
+        manifest: PluginManifest,
+        version: &str,
+    ) -> Result<(), Error> {
+        if manifest.schema_version != PLUGIN_MANIFEST_SCHEMA_VERSION {
+            return Err(error(
+                ErrorCode::Unsupported,
+                "unsupported plugin manifest schema version",
+            ));
+        }
+        validate_label(&manifest.plugin_id)?;
+        validate_label(&manifest.display_name)?;
+        validate_label(version)?;
+        for compatible in &manifest.compatible_plugin_versions {
+            validate_label(compatible)?;
+        }
+        if !manifest
+            .compatible_plugin_versions
+            .iter()
+            .any(|compatible| compatible == version)
+        {
+            return Err(error(
+                ErrorCode::Unsupported,
+                "installed plugin version is not compatible with manifest",
+            ));
+        }
+        if self.0.contains_key(&manifest.plugin_id) {
+            return Err(invalid(
+                "a manifest is already registered for this plugin ID",
+            ));
+        }
+        if manifest.parameters.len() > MAX_PARAMETERS_PER_EFFECT {
+            return Err(error(
+                ErrorCode::ResourceLimit,
+                "plugin manifest has too many parameters",
+            ));
+        }
+        for (id, parameter) in &manifest.parameters {
+            validate_label(id)?;
+            validate_label(&parameter.display_name)?;
+            validate_spec(parameter)?;
+        }
+        let mut ports = BTreeSet::new();
+        for input in &manifest.inputs {
+            validate_label(&input.name)?;
+            let sidechain = input.kind == PluginInputKind::Sidechain;
+            if input.channels == 0 || !ports.insert((sidechain, input.bus)) {
+                return Err(invalid(
+                    "plugin input buses must have channels and unique IDs within their namespace",
+                ));
+            }
+        }
+        self.0.insert(manifest.plugin_id.clone(), manifest);
+        Ok(())
+    }
+
+    /// O(log tracks + log effects + log manifests + log parameters + value length).
+    pub(crate) fn normalize(
+        &self,
+        project: &Project,
+        args: &FxSetParamValue,
+    ) -> Result<Command, Error> {
+        let plugin_id = project.plugin_id(&args.track_id, &args.instance_id)?;
+        let manifest = self.0.get(plugin_id).ok_or_else(|| {
+            error(
+                ErrorCode::Unsupported,
+                "plugin has no compatible manifest; use fx.setParam",
+            )
+        })?;
+        let spec = manifest.parameters.get(&args.parameter_id).ok_or_else(|| {
+            error(
+                ErrorCode::NotFound,
+                "parameter ID not found in plugin manifest",
+            )
+        })?;
+        let (unit, value) = parse_display(&args.value)?;
+        if unit != spec.unit {
+            return Err(invalid("display unit does not match the plugin parameter"));
+        }
+        if !(spec.min..=spec.max).contains(&value) {
+            return Err(invalid(
+                "display value is outside the declared parameter range",
+            ));
+        }
+        if spec.value_type == ParameterType::Integer && value.fract() != 0.0 {
+            return Err(invalid("parameter requires an integer display value"));
+        }
+        let value = match spec.conversion {
+            ParameterConversion::Linear => (value - spec.min) / (spec.max - spec.min),
+            ParameterConversion::Logarithmic => {
+                (value.ln() - spec.min.ln()) / (spec.max.ln() - spec.min.ln())
+            }
+        };
+        Ok(Command::FxSetParam(FxSetParam {
+            track_id: args.track_id.clone(),
+            instance_id: args.instance_id.clone(),
+            parameter_id: args.parameter_id.clone(),
+            value: value as f32,
+            gesture_id: args.gesture_id.clone(),
+        }))
+    }
+}
+
+fn validate_spec(spec: &ParameterSpec) -> Result<(), Error> {
+    if !spec.min.is_finite() || !spec.max.is_finite() || spec.min >= spec.max {
+        return Err(invalid(
+            "manifest parameter requires a finite increasing range",
+        ));
+    }
+    if spec.value_type == ParameterType::Integer
+        && (spec.min.fract() != 0.0 || spec.max.fract() != 0.0)
+    {
+        return Err(invalid("integer parameter requires integer range bounds"));
+    }
+    if spec.unit == ParameterUnit::Ratio && spec.min <= 0.0 {
+        return Err(invalid("ratio parameters require positive range bounds"));
+    }
+    match spec.conversion {
+        ParameterConversion::Linear if !(spec.max - spec.min).is_finite() => {
+            Err(invalid("parameter span is too large"))
+        }
+        ParameterConversion::Logarithmic if spec.min <= 0.0 || spec.min.ln() == spec.max.ln() => {
+            Err(invalid(
+                "logarithmic parameters require distinct positive log bounds",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn parse_display(value: &str) -> Result<(ParameterUnit, f64), Error> {
+    if value.chars().count() > MAX_LABEL_CHARS {
+        return Err(invalid("display value exceeds length limit"));
+    }
+    let value = value.trim();
+    if let Some((left, right)) = value.split_once(':') {
+        let left = finite_number(left)?;
+        let right = finite_number(right)?;
+        let ratio = left / right;
+        if left <= 0.0 || right <= 0.0 || !ratio.is_finite() || ratio <= 0.0 {
+            return Err(invalid(
+                "expected two positive finite ratio terms and a finite ratio",
+            ));
+        }
+        return Ok((ParameterUnit::Ratio, ratio));
+    }
+    let lower = value.to_ascii_lowercase();
+    let units = [
+        ("khz", ParameterUnit::Hertz, 1000.0),
+        ("hz", ParameterUnit::Hertz, 1.0),
+        ("db", ParameterUnit::Decibels, 1.0),
+        ("ms", ParameterUnit::Milliseconds, 1.0),
+        ("s", ParameterUnit::Milliseconds, 1000.0),
+        ("st", ParameterUnit::Semitones, 1.0),
+        ("%", ParameterUnit::Percent, 1.0),
+    ];
+    for (suffix, unit, scale) in units {
+        if let Some(number) = lower.strip_suffix(suffix) {
+            let scaled = finite_number(number)? * scale;
+            if !scaled.is_finite() {
+                return Err(invalid("display value overflows its unit conversion"));
+            }
+            return Ok((unit, scaled));
+        }
+    }
+    Ok((ParameterUnit::Unitless, finite_number(value)?))
+}
+
+fn finite_number(value: &str) -> Result<f64, Error> {
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| invalid("expected a finite number and an optional supported unit"))
+}
+
+fn invalid(message: &str) -> Error {
+    error(ErrorCode::InvalidArgument, message)
+}
