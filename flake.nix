@@ -63,6 +63,13 @@
       packages.${system} = {
         fixtures = pkgs.callPackage ./tests/fixtures { };
         xyn-workspace = rust.workspace;
+        # D04 spike (not a check: it records verdicts instead of failing, and boots a VM).
+        maolan-spike = pkgs.callPackage ./spikes/maolan { };
+        maolan-spike-vm = import ./tests/nixos/maolan-spike.nix {
+          inherit pkgs sharedModules;
+          fixtures = self.packages.${system}.fixtures;
+          spike = self.packages.${system}.maolan-spike;
+        };
         default = self.nixosConfigurations.xyn-vm.config.system.build.toplevel;
       };
 
