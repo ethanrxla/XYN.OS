@@ -1,0 +1,51 @@
+name: ci
+
+# Lean on purpose: Linux runners only, Nix files only, superseded runs cancelled.
+# The VM audio test is manual (workflow_dispatch) because it is the expensive job.
+on:
+  pull_request:
+    paths: ["**.nix", "flake.lock", "statix.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/**", "scripts/**", "tests/**", ".github/workflows/**"]
+  push:
+    branches: [main]
+    paths: ["**.nix", "flake.lock", "statix.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/**", "scripts/**", "tests/**", ".github/workflows/**"]
+  workflow_dispatch:
+    inputs:
+      vm_test:
+        description: "Also run the audio-smoke VM test"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - name: Evaluate, Nix lint, Rust fmt/clippy/test, fixtures
+        run: scripts/check
+
+  vm-test:
+    if: github.event_name == 'workflow_dispatch' && inputs.vm_test
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
+      - name: Audio smoke test
+        run: nix build --no-link -L .#checks.x86_64-linux.audio-smoke

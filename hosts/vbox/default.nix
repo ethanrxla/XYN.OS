@@ -1,0 +1,32 @@
+# VirtualBox appliance. Build: `nix build .#nixosConfigurations.xyn-vbox.config.system.build.virtualBoxOVA`
+{ lib, modulesPath, ... }:
+{
+  imports = [ (modulesPath + "/virtualisation/virtualbox-image.nix") ];
+
+  networking.hostName = "xyn-vbox";
+
+  image.baseName = lib.mkForce "xynos";
+
+  # docs/08-development.md sizing for a 32 GB host: 6 vCPU, 8 GB RAM. Upstream defaults already set
+  # ICH AC97 audio, audio out, USB/EHCI, VMSVGA and NAT; we add audio in for recording tests.
+  virtualbox = {
+    vmName = "XynOS";
+    vmDerivationName = "xynos-vbox";
+    memorySize = 8192;
+    params = {
+      cpus = 6;
+      audioin = "on";
+      vram = 128;
+    };
+  };
+
+  xyn.desktop.autoLogin = true;
+  # Disposable guest: let `passwd` changes survive reboot and activation (base default is immutable).
+  users.mutableUsers = true;
+  # Test guest only; SSH stays key-only. Change after first boot with `passwd`.
+  users.users.developer = {
+    initialPassword = "xyn";
+    # Read VirtualBox shared folders (/media/sf_*) for test audio copied from the host.
+    extraGroups = [ "vboxsf" ];
+  };
+}

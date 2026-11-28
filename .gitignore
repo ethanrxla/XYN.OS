@@ -1,0 +1,24 @@
+# Nix build links
+result
+result-*
+
+# VM and image artefacts
+*.qcow2
+*.vdi
+*.vmdk
+*.ova
+*.iso
+nixos.qcow2
+
+# Local-only material (personal audio, notes, keys). Never commit.
+local/
+
+# Editor/direnv
+.direnv/
+.envrc.local
+*.swp
+.vscode/
+.idea/
+
+# Cargo
+target/

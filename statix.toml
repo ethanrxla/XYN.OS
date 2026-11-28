@@ -1,0 +1,4 @@
+disabled = [
+  # Dotted option paths (services.foo.x = ...; services.bar.y = ...;) are idiomatic NixOS.
+  "repeated_keys",
+]
