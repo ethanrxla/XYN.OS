@@ -12,8 +12,8 @@ XynOS is an open-source digital audio operating system (DAOS) built from NixOS m
 Status: the Nix foundation (D01–D03) is in progress; there is no DAW yet. See [docs/status.md](docs/status.md).
 
 ```
-nix develop          # dev shell (any Linux with Nix, including WSL2)
-scripts/check        # evaluate, lint, build generated audio fixtures
+nix develop          # dev shell (any Linux with Nix, including WSL2); pinned Rust toolchain
+scripts/check        # evaluate, Nix lint, cargo fmt/clippy/test, generated audio fixtures
 scripts/test-vm      # headless VM: PipeWire plays and captures audio, pw-jack sees the graph (needs KVM)
 scripts/build-vm --run   # QEMU desktop VM (login developer / xyn)
 scripts/build-vbox   # VirtualBox .ova for Windows

@@ -1,0 +1,6 @@
+# Must match the rustc in the pinned nixpkgs (flake checks enforce this).
+# Nix users get this toolchain from `nix develop`; rustup users get it from this file.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy", "rust-src"]
+profile = "minimal"

@@ -38,6 +38,7 @@
           inherit system;
           modules = sharedModules ++ [ hostModule ];
         };
+      rust = pkgs.callPackage ./rust.nix { };
     in
     {
       nixosModules = {
@@ -61,6 +62,7 @@
 
       packages.${system} = {
         fixtures = pkgs.callPackage ./tests/fixtures { };
+        xyn-workspace = rust.workspace;
         default = self.nixosConfigurations.xyn-vm.config.system.build.toplevel;
       };
 
@@ -84,6 +86,9 @@
               touch $out
             '';
         fixtures = self.packages.${system}.fixtures;
+        rust-fmt = rust.fmt;
+        rust-clippy = rust.clippy;
+        rust-test = rust.workspace;
         # Boots a headless XynOS guest and checks the PipeWire/JACK audio path (D02). Needs KVM to be fast.
         audio-smoke = import ./tests/nixos/audio-smoke.nix {
           inherit pkgs sharedModules;
@@ -107,17 +112,21 @@
           # Audio inspection and fixture generation
           sox
           pipewire
-          # Proposed implementation stack (ADR 005): C++20 engine adapter, Rust services/XynScript
-          cmake
-          ninja
-          pkg-config
-          clang-tools
+          # Rust-first workspace (ADR 005, docs/13); toolchain pinned to rust-toolchain.toml
           rustc
           cargo
           rustfmt
           clippy
+          rust-analyzer
+          cargo-deny
+          # Native audio libraries for bindings, plus C/C++ tools for upstream deps and RXLA plugins
+          pkg-config
           alsa-lib
           libjack2
+          pipewire.dev
+          cmake
+          ninja
+          clang-tools
         ];
         shellHook = ''
           echo "xyn-dev shell: nixpkgs ${nixpkgs.shortRev or "dirty"}. Run scripts/check before pushing."

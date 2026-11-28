@@ -4,10 +4,10 @@ name: ci
 # The VM audio test is manual (workflow_dispatch) because it is the expensive job.
 on:
   pull_request:
-    paths: ["**.nix", "flake.lock", "statix.toml", "scripts/**", "tests/**", ".github/workflows/**"]
+    paths: ["**.nix", "flake.lock", "statix.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/**", "scripts/**", "tests/**", ".github/workflows/**"]
   push:
     branches: [main]
-    paths: ["**.nix", "flake.lock", "statix.toml", "scripts/**", "tests/**", ".github/workflows/**"]
+    paths: ["**.nix", "flake.lock", "statix.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/**", "scripts/**", "tests/**", ".github/workflows/**"]
   workflow_dispatch:
     inputs:
       vm_test:
@@ -29,10 +29,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: cachix/install-nix-action@v31
-      - name: Evaluate all outputs
-        run: nix flake check --no-build
-      - name: Lint and fixtures
-        run: nix build --no-link -L .#checks.x86_64-linux.lint .#checks.x86_64-linux.fixtures
+      - name: Evaluate, Nix lint, Rust fmt/clippy/test, fixtures
+        run: scripts/check
 
   vm-test:
     if: github.event_name == 'workflow_dispatch' && inputs.vm_test

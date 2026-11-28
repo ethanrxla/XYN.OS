@@ -19,3 +19,6 @@ local/
 *.swp
 .vscode/
 .idea/
+
+# Cargo
+target/

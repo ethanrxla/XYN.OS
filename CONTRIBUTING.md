@@ -8,23 +8,31 @@ Read [AGENTS.md](AGENTS.md) first. It is binding for people and agents alike. Th
   and merged by the founder; nothing merges automatically.
 - Never touch the host OS, Windows, Pop!_OS or disk partitions from scripts or tests.
 - Report only results you actually ran. VM/GUI checks nobody observed are marked pending.
+- New Xyn-owned code is Rust (AGENTS rule 7). No `unsafe` outside small reviewed modules; the
+  workspace forbids it by default. Nothing that allocates, locks or blocks runs on an audio thread.
 
 ## Environment
 
 Any Linux with Nix (flakes enabled), including WSL2 Ubuntu. Then:
 
 ```
-nix develop        # toolchain: Nix linters, C/C++ and Rust, PipeWire/JACK headers, sox
-scripts/check      # evaluate everything, lint, build fixtures (seconds to minutes, no VM)
+nix develop        # pinned Rust toolchain, Nix linters, PipeWire/JACK/ALSA headers, sox
+scripts/check      # evaluate everything, Nix lint, Rust fmt/clippy/test, fixtures (no VM)
 scripts/test-vm    # headless VM audio test (needs /dev/kvm)
 nix fmt            # format Nix files
+cargo fmt --all    # format Rust
 ```
+
+Day to day inside `nix develop`, the usual Cargo loop works:
+`cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `flake.nix` | inputs (ADR 016), hosts, checks, dev shell |
+| `Cargo.toml`, `crates/` | Rust workspace (docs/13): `xyn-model` (project types), `xyn-protocol` (Control API envelopes) |
+| `rust-toolchain.toml`, `rust.nix` | pinned toolchain (must equal nixpkgs rustc) and offline Nix builds of the workspace |
 | `modules/` | reusable NixOS modules: `base`, `audio`, `desktop`, `security` (`xyn.*` options) |
 | `hosts/` | `vm` (QEMU), `vbox` (VirtualBox OVA), `iso` (live/installer), `desktop` (native, not deployable yet) |
 | `tests/` | `fixtures/` generated audio, `nixos/` VM tests |
@@ -33,8 +41,8 @@ nix fmt            # format Nix files
 
 ## Pull requests
 
-CI runs `nix flake check --no-build`, lint and fixtures on every PR that touches Nix, scripts or
-tests. The VM test is started by hand (Actions → ci → Run workflow → vm_test) to save minutes.
+CI runs `nix flake check --no-build` and `scripts/check` on every PR that touches Nix, Rust,
+scripts or tests. The VM test is started by hand (Actions → ci → Run workflow → vm_test) to save minutes.
 
 Every PR description lists: task ID, what changed, tests run with the exact command and result,
 known failures, licence impact, and how to roll back (AGENTS.md handoff).
