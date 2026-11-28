@@ -43,6 +43,7 @@ routes! {
     TrackSet(TrackSet) => "track.set",
     FxAdd(FxAdd) => "fx.add",
     FxSetParam(FxSetParam) => "fx.setParam",
+    FxParameters(PluginInstance) => "fx.parameters",
     RouteConnect(RouteConnect) => "route.connect",
     RouteDisconnect(RouteDisconnect) => "route.disconnect",
 }
@@ -72,6 +73,22 @@ pub struct FxAdd {
     pub track_id: String,
     pub instance_id: String,
     pub plugin_id: String,
+}
+
+/// Select one independent instance on its owning track.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginInstance {
+    pub track_id: String,
+    pub instance_id: String,
+}
+
+/// A parameter advertised by an engine or plugin adapter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginParameter {
+    pub parameter_id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
