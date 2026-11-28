@@ -42,6 +42,9 @@ routes! {
     TrackCreate(TrackCreate) => "track.create",
     TrackSet(TrackSet) => "track.set",
     FxAdd(FxAdd) => "fx.add",
+    FxMove(FxMove) => "fx.move",
+    FxBypass(FxBypass) => "fx.bypass",
+    FxRemove(PluginInstance) => "fx.remove",
     FxSetParam(FxSetParam) => "fx.setParam",
     FxParameters(PluginInstance) => "fx.parameters",
     RouteConnect(RouteConnect) => "route.connect",
@@ -73,6 +76,26 @@ pub struct FxAdd {
     pub track_id: String,
     pub instance_id: String,
     pub plugin_id: String,
+    /// Zero-based insertion slot. Omit to append.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FxMove {
+    pub track_id: String,
+    pub instance_id: String,
+    /// Zero-based position in the final chain.
+    pub slot: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FxBypass {
+    pub track_id: String,
+    pub instance_id: String,
+    pub bypass: bool,
 }
 
 /// Select one independent instance on its owning track.

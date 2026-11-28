@@ -39,10 +39,13 @@ Rust typed command/event structures are the implementation default; wire schema 
 
 | Route | Arguments and result |
 |---|---|
-| `project.get` | Empty arguments. Returns the in-memory tracks and routes keyed by ID, with the revision in the response envelope. |
+| `project.get` | Empty arguments. Returns the in-memory tracks and routes keyed by ID, with the revision in the response envelope. Each track has an `effectChain` list of instance IDs in processing order. |
 | `track.create` | `trackId`, `name`. Creates a track with unity gain and recording disarmed. |
 | `track.set` | `trackId` and one or both of `arm`, `gainDb`. |
-| `fx.add` | `trackId`, `instanceId`, `pluginId`. Creates one plugin instance owned by the named track. |
+| `fx.add` | `trackId`, `instanceId`, `pluginId`. Creates one plugin instance owned by the named track. Optional zero-based `slot` inserts at that position. The default appends. |
+| `fx.move` | `trackId`, `instanceId`, `slot`. Moves an instance to a zero-based position in the resulting chain. |
+| `fx.bypass` | `trackId`, `instanceId`, `bypass`. Sets the bypass state and preserves the instance, parameters, order and routes. |
+| `fx.remove` | `trackId`, `instanceId`. Disconnect all plugin input and sidechain routes targeting the instance first. |
 | `fx.parameters` | `trackId`, `instanceId`. Returns the adapter's list of `parameterId` and `name` pairs for that instance. |
 | `fx.setParam` | `trackId`, `instanceId`, `parameterId`, normalized `value` from 0 through 1. |
 | `route.connect` | `routeId`, `source`, `destination`. A source is a `device` or `track` port. A destination is a `track`, `plugin`, or `sidechain` port. All carry `channel`; plugin and sidechain ports also carry `instanceId` and `bus`. |

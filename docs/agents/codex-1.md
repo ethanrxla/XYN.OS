@@ -14,8 +14,10 @@ Preserve the existing envelope. Decode command arguments at the session boundary
 
 Open questions for review include RXLA parameter ID discovery, bus numbering and the engine's audio-boundary acknowledgment contract.
 
-The draft includes eight routes and an MCP 2025-06-18 stdio bridge. The native service uses one bounded request/response per Unix connection. The adapter confirms application before the session publishes a new revision. Adapter handoff uses fixed-capacity command and acknowledgment queues from `rtrb` 0.3.6 (MIT option).
+The draft includes eleven routes and an MCP 2025-06-18 stdio bridge. The native service uses one bounded request/response per Unix connection. The adapter confirms application before the session publishes a new revision. Adapter handoff uses fixed-capacity command and acknowledgment queues from `rtrb` 0.3.6 (MIT option).
 
-Verified on Codex Cloud with Rust 1.99.1. Formatting, Clippy, build and 15 tests passed. Full `scripts/check` needs Nix. No native audio or RXLA plugin was exercised.
+Verified on Codex Cloud with Rust 1.99.1. Formatting, Clippy, build and 16 tests passed. Full `scripts/check` needs Nix. No native audio or RXLA plugin was exercised.
 
 The remote branch exists. Draft PR creation is blocked by an HTTP 403 from the cloud proxy for `api.github.com`. There is no PR number yet.
+
+Effect chain edits retain stable instance IDs and use zero-based processing slots. Bypass preserves instance state and routes. Removal rejects connected plugin inputs and sidechains so clients can explicitly unpatch them first.

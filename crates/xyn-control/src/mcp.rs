@@ -166,6 +166,7 @@ fn tools() -> Vec<Value> {
 fn tool(route: &str) -> Value {
     let id = json!({"type": "string", "format": "uuid"});
     let label = json!({"type": "string", "minLength": 1, "maxLength": 128});
+    let slot = json!({"type": "integer", "minimum": 0, "maximum": 65535});
     let (description, properties, required) = match route {
         "project.get" => ("Read the active project and revision", json!({}), json!([])),
         "track.create" => (
@@ -180,8 +181,23 @@ fn tool(route: &str) -> Value {
         ),
         "fx.add" => (
             "Create a track-owned plugin instance",
-            json!({"trackId": id, "instanceId": id, "pluginId": label}),
+            json!({"trackId": id, "instanceId": id, "pluginId": label, "slot": slot}),
             json!(["trackId", "instanceId", "pluginId"]),
+        ),
+        "fx.move" => (
+            "Move an effect to a zero-based slot in its track's chain",
+            json!({"trackId": id, "instanceId": id, "slot": slot}),
+            json!(["trackId", "instanceId", "slot"]),
+        ),
+        "fx.bypass" => (
+            "Set whether one effect is bypassed",
+            json!({"trackId": id, "instanceId": id, "bypass": {"type": "boolean"}}),
+            json!(["trackId", "instanceId", "bypass"]),
+        ),
+        "fx.remove" => (
+            "Remove an effect after disconnecting its input routes",
+            json!({"trackId": id, "instanceId": id}),
+            json!(["trackId", "instanceId"]),
         ),
         "fx.parameters" => (
             "Discover parameter IDs for one instance",

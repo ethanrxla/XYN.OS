@@ -396,3 +396,101 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         "Dusty snare"
     );
 }
+
+#[test]
+fn edits_effect_chain_order_and_preserves_connected_instances() {
+    let mock = MockEngine::default();
+    let observed = mock.applied.clone();
+    let mut session = Session::new(mock);
+    let mut request = 0;
+    let mut call = |route, args| {
+        request += 1;
+        invoke(&mut session, &request.to_string(), route, args)
+    };
+    applied(
+        call("track.create", json!({"trackId": DRUMS, "name": "Drums"})),
+        1,
+    );
+    applied(
+        call(
+            "fx.add",
+            json!({"trackId": DRUMS, "instanceId": SNARE, "pluginId": "rxla:dust"}),
+        ),
+        2,
+    );
+    failed(
+        call(
+            "fx.add",
+            json!({"trackId": DRUMS, "instanceId": BASS_FX, "pluginId": "rxla:eq", "slot": 2}),
+        ),
+        ErrorCode::InvalidArgument,
+        2,
+    );
+    applied(
+        call(
+            "fx.add",
+            json!({"trackId": DRUMS, "instanceId": BASS_FX, "pluginId": "rxla:eq", "slot": 0}),
+        ),
+        3,
+    );
+    let snapshot = call("project.get", json!({})).result.unwrap();
+    assert_eq!(
+        snapshot["tracks"][DRUMS]["effectChain"],
+        json!([BASS_FX, SNARE])
+    );
+
+    failed(
+        call(
+            "fx.move",
+            json!({"trackId": DRUMS, "instanceId": SNARE, "slot": 2}),
+        ),
+        ErrorCode::InvalidArgument,
+        3,
+    );
+    applied(
+        call(
+            "fx.move",
+            json!({"trackId": DRUMS, "instanceId": BASS_FX, "slot": 1}),
+        ),
+        4,
+    );
+    applied(
+        call(
+            "fx.bypass",
+            json!({"trackId": DRUMS, "instanceId": SNARE, "bypass": true}),
+        ),
+        5,
+    );
+    let snapshot = call("project.get", json!({})).result.unwrap();
+    assert_eq!(
+        snapshot["tracks"][DRUMS]["effectChain"],
+        json!([SNARE, BASS_FX])
+    );
+    assert_eq!(snapshot["tracks"][DRUMS]["effects"][SNARE]["bypass"], true);
+
+    applied(
+        call(
+            "route.connect",
+            json!({
+                "routeId": ROUTE_A,
+                "source": {"kind": "device", "deviceId": "usb-interface", "channel": 0},
+                "destination": {"kind": "sidechain", "trackId": DRUMS, "instanceId": SNARE, "bus": 0, "channel": 0}
+            }),
+        ),
+        6,
+    );
+    failed(
+        call("fx.remove", json!({"trackId": DRUMS, "instanceId": SNARE})),
+        ErrorCode::InvalidArgument,
+        6,
+    );
+    applied(call("route.disconnect", json!({"routeId": ROUTE_A})), 7);
+    applied(
+        call("fx.remove", json!({"trackId": DRUMS, "instanceId": SNARE})),
+        8,
+    );
+    let snapshot = call("project.get", json!({})).result.unwrap();
+    assert_eq!(snapshot["tracks"][DRUMS]["effectChain"], json!([BASS_FX]));
+    assert!(snapshot["tracks"][DRUMS]["effects"].get(SNARE).is_none());
+    assert_eq!(observed.borrow().len(), 8);
+}

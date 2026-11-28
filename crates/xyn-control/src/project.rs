@@ -25,12 +25,14 @@ struct Track {
     armed: bool,
     gain_db: f32,
     effects: BTreeMap<String, Effect>,
+    effect_chain: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Effect {
     plugin_id: String,
+    bypass: bool,
     parameters: BTreeMap<String, f32>,
 }
 
@@ -77,7 +79,9 @@ fn require_space(count: usize, limit: usize) -> Result<(), Error> {
 }
 
 impl Project {
-    /// Stage a validated mutation on the control thread. Route cycle detection takes
+    /// Stage a validated mutation on the control thread. Effect chain edits take
+    /// O(effects) time, plus O(routes) to check removal or O(tracks log effects)
+    /// to check instance uniqueness on insertion. Route cycle detection takes
     /// O((tracks + routes) log tracks) time and O(tracks + routes) temporary space.
     pub(crate) fn apply(&mut self, command: &Command) -> Result<(), Error> {
         match command {
@@ -96,6 +100,7 @@ impl Project {
                         armed: false,
                         gain_db: GainDb::UNITY.db(),
                         effects: BTreeMap::new(),
+                        effect_chain: Vec::new(),
                     },
                 );
             }
@@ -125,13 +130,54 @@ impl Project {
                 }
                 let track = self.track_mut(&args.track_id)?;
                 require_space(track.effects.len(), MAX_EFFECTS_PER_TRACK)?;
+                let slot = args.slot.map_or(track.effect_chain.len(), usize::from);
+                if slot > track.effect_chain.len() {
+                    return Err(invalid("effect insertion slot is out of range"));
+                }
+                track.effect_chain.insert(slot, args.instance_id.clone());
                 track.effects.insert(
                     args.instance_id.clone(),
                     Effect {
                         plugin_id: args.plugin_id.clone(),
+                        bypass: false,
                         parameters: BTreeMap::new(),
                     },
                 );
+            }
+            Command::FxMove(args) => {
+                let chain = &mut self.track_mut(&args.track_id)?.effect_chain;
+                let previous = chain
+                    .iter()
+                    .position(|id| id == &args.instance_id)
+                    .ok_or_else(|| {
+                        error(ErrorCode::NotFound, "plugin instance not found on track")
+                    })?;
+                let slot = usize::from(args.slot);
+                if slot >= chain.len() {
+                    return Err(invalid("effect destination slot is out of range"));
+                }
+                let instance = chain.remove(previous);
+                chain.insert(slot, instance);
+            }
+            Command::FxBypass(args) => {
+                self.track_mut(&args.track_id)?
+                    .effect_mut(&args.instance_id)?
+                    .bypass = args.bypass;
+            }
+            Command::FxRemove(args) => {
+                self.require_instance(args)?;
+                if self.routes.values().any(|route| match &route.destination {
+                    InputPort::Plugin { instance_id, .. }
+                    | InputPort::Sidechain { instance_id, .. } => instance_id == &args.instance_id,
+                    InputPort::Track { .. } => false,
+                }) {
+                    return Err(invalid(
+                        "disconnect the plugin input routes before removing the instance",
+                    ));
+                }
+                let track = self.track_mut(&args.track_id)?;
+                track.effects.remove(&args.instance_id);
+                track.effect_chain.retain(|id| id != &args.instance_id);
             }
             Command::FxSetParam(args) => {
                 validate_label(&args.parameter_id)?;
@@ -140,11 +186,7 @@ impl Project {
                 }
                 let effect = self
                     .track_mut(&args.track_id)?
-                    .effects
-                    .get_mut(&args.instance_id)
-                    .ok_or_else(|| {
-                        error(ErrorCode::NotFound, "plugin instance not found on track")
-                    })?;
+                    .effect_mut(&args.instance_id)?;
                 if !effect.parameters.contains_key(&args.parameter_id) {
                     require_space(effect.parameters.len(), MAX_PARAMETERS_PER_EFFECT)?;
                 }
@@ -247,6 +289,14 @@ impl Project {
             }
         }
         false
+    }
+}
+
+impl Track {
+    fn effect_mut(&mut self, id: &str) -> Result<&mut Effect, Error> {
+        self.effects
+            .get_mut(id)
+            .ok_or_else(|| error(ErrorCode::NotFound, "plugin instance not found on track"))
     }
 }
 
