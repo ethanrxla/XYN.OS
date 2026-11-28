@@ -30,3 +30,7 @@ Effect chain edits retain stable instance IDs and use zero-based processing slot
 - Rust 1.99.1 in Codex Cloud. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, and `cargo build --workspace --locked --offline` exited 0. `cargo test --workspace --locked --offline` passed 17 tests, with 0 failures.
 - Pending: Claude runs `scripts/check`. macOS, production engine, RXLA and VM behavior were unexercised. No engine trait change or new dependency. No new P1 questions. RXLA parameter discovery, bus numbering and the audio-boundary acknowledgment contract remain open.
 - Next package: P2 transactions, undo/redo and channel clone. Start it on a separate branch from the latest `main`.
+
+### Chain 01 done
+
+`codex/c1-review-fixes` / PR #5. Implementation `36425c9`, handoff `8fc91e5`. Independently restoring each old behaviour made its regression test fail. Restoring both fixes passed fmt, Clippy and all 17 tests. Pending: Claude runs `scripts/check`. Starting chain 02 on the stacked transactions branch.
