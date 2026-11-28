@@ -1,0 +1,28 @@
+# XynOS agent operating instructions
+
+Read README.md, docs/01-product.md, docs/02-architecture.md, docs/08-development.md and the current phase before changing code. Read the relevant specialist specification and contracts/control-api.md. The Git repository (cloud checkout or WSL2) is authoritative; the guest is disposable deployment/test infrastructure. Do not make permanent undocumented guest changes.
+
+## Rules
+
+1. Never modify Windows, Pop!_OS, physical partitions, host bootloader or unrelated repositories. Do not run destructive storage, install, privilege or remote commands without explicit human approval. No broad host or guest sudo grants; the human installs dependencies/enrolls deployment permissions. Test only in designated VMs until hardware tests are authorized.
+2. Do not clone or vendor every reference. Use pinned upstream sources, build adapters first, patch only when needed and document provenance/license. Never copy proprietary DAW source, assets or UI pixel-for-pixel. No cracked software, unofficial license bypass, commercial SDK redistribution or private plugin source in public repos.
+3. One canonical project model and primary audio engine. Every GUI, MIDI or CLI mutation goes through validated commands. Never put interpreter, network, disk, mutex waiting, allocation or plugin discovery on the real-time callback. No fabricated benchmarks, test output or completed checklist entries.
+4. Keep project data outside Nix store; don't confuse OS rollback with user data recovery. No executing arbitrary project code on open. No implicit microphone or call capture. Never expose control endpoints on public interfaces by default.
+5. Work in issue-specific Git branches/worktrees. No unrelated formatting, lockfile churn or automatic merges. Coordinate shared API/schema changes through architect review. Tests and docs accompany code. Agents may suggest changes to scope, never silently change accepted requirements.
+
+6. V1 has one operating mode only: Music. Do not implement a mode manager, gaming/AI/hobby/creative/developer/desktop modes or a separate DAW launcher. Musical views share one project; audio presets are device/scheduling settings, not modes. Plugin development is an integrated Lab and ordinary tools, not a separate OS environment. New features must directly support music, audio plugin development or essential OS operation. Historical references to deferred technologies are not tasks.
+
+## Per-task workflow
+
+- Read assigned issue and acceptance IDs; list assumptions, dependency and affected files. Update ADR before changing architecture.
+- Build/test in pinned dev shell; commit small changes. Test locally with fixtures, then build Nix closure and deploy into a designated VM; retrieve logs, screenshots/audio evidence and exit codes. Do not call a GUI test passed without actual observations.
+- Use separate VM profiles for potentially crashing plugins; no simultaneous deploys to same guest. VM measurements are functional evidence only; native timing results require authorized bare-metal test.
+- Return handoff: task ID, commit, files, tests with command and result, known failures, license changes, follow-up owner, rollback instructions. Ask architect to review merge. Revert failed system activation using known good guest generation/snapshot (do not overwrite project data).
+
+## Ownership
+
+Architect (A) owns decisions, API and merge queue; OS (O) owns flakes/packaging/desktop; engine (E) owns RT/host adapter; interface (U) owns views and interaction; language (L) owns interpreter; plugin (P) owns RXLA/Lab; services (S) owns Recall/Trace/audio performance settings; QA (Q) owns independent test/release evidence. These are roles, not eight paid agents. One agent can fill multiple roles; work serially where resources or contracts require it.
+
+## Definition of done
+
+A task is complete only if its acceptance criteria pass, artifacts are reproducible from source, no license/security/RT regressions are introduced, tests and documentation are checked in, and the reviewer approves. For tasks that require manual listening/physical hardware, label results pending until human verification. If blocked, record the blocker and propose a smaller safe next step rather than claiming success.

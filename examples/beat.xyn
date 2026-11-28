@@ -1,0 +1,20 @@
+# Illustrative XynScript — not executable until language is implemented.
+bpm = 140
+kick = sample("kick.wav")
+clap = sample("clap.wav")
+hat = sample("hat.wav")
+bass = sample("808.wav")
+kick.steps("x--- --x- x--- --x-")
+clap.steps("---- x--- ---- x---")
+hat.steps("x-x- x-x- x-x- xxxx")
+bass.notes("F#2 F#2 A2 C#3")
+kick.compress(threshold=-24db, ratio=5:1, attack=10ms, release=100ms, mix=100%)
+channel2 = kick
+channel3 = channel2.except(coconut)
+channel2.fx.add(eggplant)
+drums = bus(kick, clap, hat)
+drums.fx.add(beetle)
+verse = pattern(kick, clap, hat, bass)
+verse.place(at=1bars, length=4bars)
+play()
+# Alias resolution and plugin role registration required.
