@@ -1,3 +1,5 @@
+Effort: high (block B, prompts 11 to 14)
+
 # 13: XynScript lowering to the Control API (L2)
 
 Branch: `codex/c1-xynscript-lowering`, from 12's branch.

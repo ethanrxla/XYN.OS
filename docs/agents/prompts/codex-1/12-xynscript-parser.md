@@ -1,3 +1,5 @@
+Effort: high (block B, prompts 11 to 14)
+
 # 12: XynScript parser and AST (L1, part 2)
 
 Branch: `codex/c1-xynscript-parser`, from 11's branch.

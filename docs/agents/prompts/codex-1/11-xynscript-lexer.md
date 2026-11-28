@@ -1,3 +1,5 @@
+Effort: high (block B, prompts 11 to 14)
+
 # 11: XynScript lexer and units (L1, part 1)
 
 Branch: `codex/c1-xynscript-lexer`, from 10's branch. New crate `crates/xyn-script`.
