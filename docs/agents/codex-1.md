@@ -110,3 +110,10 @@ The mock p95 was below the 50 ms guideline in all three runs.
 - Rust 1.99.1 formatting, Clippy with warnings denied, and locked build passed. The locked workspace suite passed 38 tests, including all units, version mismatch, refusal, instance isolation, atomic transaction rollback and an MCP/Unix round trip.
 - Pending: Claude runs `scripts/check` and opens the stacked draft PR. Real RXLA behavior remains unverified. Open RXLA questions include the source of the installed version and stable parameter IDs, which conversion curves and quantization real plugins need, and normal/sidechain bus numbering and MCP capability discovery.
 - Roll back by reverting the implementation commit. Paused before 11.
+
+### Chain 11 done
+
+- Branch `codex/c1-xynscript-lexer`, stacked on 10 at `4b0983e`. Implementation `a9cb4da`. Added `crates/xyn-script`, lexer golden tests, and the workspace lockfile entry. No external dependencies or engine changes.
+- Tokens carry half-open UTF-8 byte spans. The lexer preserves comments and newline tokens and recognizes typed units, compact ratios, compact integer fractions, notes, keys, escapes, keywords and punctuation. Compact fractions remain candidates for contextual interpretation in Prompt 12. Spaced slashes are division punctuation. Leading minus is separate from numeric literals.
+- Rust 1.99.1 fmt, Clippy with warnings denied, and the locked build passed. All 41 locked workspace tests passed, including three lexer golden tests.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PR. Parser and execution coverage belong to later prompts. Paused before 12.
