@@ -32,3 +32,39 @@ Result `{requestId, status: accepted|applied|failed, revision, result?, error?}`
 Batch operations stage all reversible changes, validate and commit as one revision; if any validation/load fails, revert staged state and preserve live graph. Side effects (record, export, external file write) must not occur inside reversible atomic batch. `expectedRevision` handles concurrent GUI/terminal operations. Tests: duplicate ID, stale revision, plugin ambiguity, cancellation, graph cycles, undo/redo and save/reopen, engine restart, GUI/CLI parity, bounded message size and unauthorized access. Ratify engine capabilities and protocol schema before implementation. No implemented endpoint is implied by this file.
 
 Rust typed command/event structures are the implementation default; wire schema stays language-neutral and versioned. All clients, including Ratatui TUI, use the same snapshot/delta, command IDs and undo semantics. No Rust ABI across process boundaries; use versioned IPC or narrow reviewed C ABI.
+
+## Implemented v1 preview
+
+`xyn-control` provides the single-writer session, Unix transport and MCP stdio bridge. The route set below is the implemented draft. The wider method table above describes the target contract.
+
+| Route | Arguments and result |
+|---|---|
+| `project.get` | Empty arguments. Returns the in-memory tracks and routes keyed by ID, with the revision in the response envelope. Each track has an `effectChain` list of instance IDs in processing order. |
+| `track.create` | `trackId`, `name`. Creates a track with unity gain and recording disarmed. |
+| `track.set` | `trackId` and one or both of `arm`, `gainDb`. |
+| `fx.add` | `trackId`, `instanceId`, `pluginId`. Creates one plugin instance owned by the named track. Optional zero-based `slot` inserts at that position. The default appends. |
+| `fx.move` | `trackId`, `instanceId`, `slot`. Moves an instance to a zero-based position in the resulting chain. |
+| `fx.bypass` | `trackId`, `instanceId`, `bypass`. Sets the bypass state and preserves the instance, parameters, order and routes. |
+| `fx.remove` | `trackId`, `instanceId`. Disconnect all plugin input and sidechain routes targeting the instance first. |
+| `fx.parameters` | `trackId`, `instanceId`. Returns the adapter's list of `parameterId` and `name` pairs for that instance. |
+| `fx.setParam` | `trackId`, `instanceId`, `parameterId`, normalized `value` from 0 through 1. |
+| `route.connect` | `routeId`, `source`, `destination`. A source is a `device` or `track` port. A destination is a `track`, `plugin`, or `sidechain` port. All carry `channel`; plugin and sidechain ports also carry `instanceId` and `bus`. |
+| `route.disconnect` | `routeId`. Removes one connection. |
+
+Clients supply canonical lowercase UUIDs for tracks, instances and routes. A plugin instance can accept multiple routes on distinct inputs. An instance on a different track has its own ID and parameter state. The engine adapter validates available devices, descriptors, parameter IDs and bus/channel bounds. The session validates ownership and rejects track cycles, including cycles through sidechains.
+
+A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CONFLICT` with the current revision. The session remembers the last 128 mutation receipts. A caller can retry a lost response using the same request ID and identical request; if a transient failure needs another execution, send a new request ID after refreshing state. Transactions, persistence and event streaming are pending.
+
+### Transport and integration
+
+The native service uses `LocalListener::bind` with a private runtime directory, normally `$XDG_RUNTIME_DIR/xyn`. It binds `control.sock` with mode 0600 inside the mode 0700 directory. Run the accept loop on the control side and call `serve_client` with the stream and a single `Session<Engine>`. A connection carries one request and one response. Each frame has a four-byte unsigned big-endian payload length followed by UTF-8 JSON, with a 1 MiB payload limit.
+
+The adapter implements `EngineControl`. Application must be atomic from the session's perspective. Only acknowledge a mutation after the adapter has applied it. An adapter error must guarantee the command cannot apply later. For callback-bound changes, prepare resources on the control side and pass fixed-size, `Copy` commands and acknowledgments through the preallocated `rt::channel`. The audio endpoint processes at most one command per call in O(1) queue work. A full acknowledgment queue leaves the command pending. The adapter owns any pool of prepared graph resources and reclaims them off the audio thread.
+
+Run `xyn-control-mcp [/absolute/path/to/control.sock]` as a local MCP stdio subprocess after starting the native service. It speaks MCP 2025-06-18 and maps tool calls to the same native routes. Tool names prefix the route with `xyn_` and replace dots with underscores, for example `xyn_fx_setParam`. Mutating tools accept optional `expectedRevision` and `requestId`. Native and MCP clients share the same revision. This preview ships only Unix socket and stdio transports. A non-local transport would require explicit configuration and token authentication.
+
+This branch tests against a mock adapter. A production engine or RXLA MCP adapter supplies device, plugin and audio behavior. Creating a track called “Dusty snare” and configuring an effect exercises the control workflow. Rendering or recording audio requires that adapter.
+
+### Dependency provenance
+
+`rtrb` 0.3.6 provides the bounded SPSC queue. Its crate manifest declares MIT OR Apache-2.0. The MIT option is compatible with AGPL-3.0-or-later. The registry checksum is pinned in `Cargo.lock`. [Upstream source](https://github.com/mgeier/rtrb)

@@ -1,7 +1,10 @@
 //! Wire envelopes for the Xyn Control API, draft v0 (contracts/control-api.md).
 //!
-//! Only the request/response envelope and error codes from the draft contract are defined.
-//! Commands stay untyped (`command` + JSON `args`) until the contract is ratified in December.
+//! The wire envelope stays compatible with the draft contract. Decode its command and arguments
+//! into a typed route before dispatch.
+
+mod routes;
+pub use routes::*;
 
 use serde::{Deserialize, Serialize};
 

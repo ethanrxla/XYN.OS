@@ -1,0 +1,263 @@
+//! MCP stdio mapping into the same versioned Unix Control API.
+
+use std::io::{self, BufRead, Read, Write};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use xyn_protocol::{MAX_MESSAGE_BYTES, ROUTES, tool_request};
+
+use crate::unix;
+
+const PROTOCOL_VERSION: &str = "2025-06-18";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    New,
+    Initializing,
+    Ready,
+}
+
+/// Run a local MCP bridge. I/O, JSON processing and socket calls run on the control plane.
+pub fn serve(socket: &Path, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    let mut phase = Phase::default();
+    let epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    let mut sequence = 0u64;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = (&mut input)
+            .take(MAX_MESSAGE_BYTES as u64 + 2)
+            .read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Ok(());
+        }
+        if line.last() == Some(&b'\n') {
+            line.pop();
+        }
+        if line.len() > MAX_MESSAGE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "MCP message exceeds size limit",
+            ));
+        }
+
+        let response = match serde_json::from_slice::<Value>(&line) {
+            Ok(request) => {
+                sequence = sequence
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("MCP request sequence exhausted"))?;
+                let request_id = format!("mcp-{}-{epoch}-{sequence}", std::process::id());
+                dispatch(socket, &mut phase, &request, request_id)
+            }
+            Err(_) => Some(rpc_error(Value::Null, -32700, "Parse error")),
+        };
+        if let Some(response) = response {
+            serde_json::to_writer(&mut output, &response).map_err(io::Error::other)?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+        }
+    }
+}
+
+fn dispatch(
+    socket: &Path,
+    phase: &mut Phase,
+    request: &Value,
+    request_id: String,
+) -> Option<Value> {
+    let id = request.get("id").cloned();
+    let method = request["method"].as_str();
+    if request["jsonrpc"] != "2.0"
+        || method.is_none()
+        || id
+            .as_ref()
+            .is_some_and(|value| !value.is_string() && !value.is_i64() && !value.is_u64())
+    {
+        return Some(rpc_error(Value::Null, -32600, "Invalid Request"));
+    }
+    let method = method.expect("validated method");
+    let params = &request["params"];
+    if method == "notifications/initialized" && id.is_none() && *phase == Phase::Initializing {
+        *phase = Phase::Ready;
+    }
+    let id = id?;
+    let result = match method {
+        "initialize" if *phase == Phase::New => {
+            if params["protocolVersion"].as_str().is_none()
+                || !params["clientInfo"].is_object()
+                || !params["capabilities"].is_object()
+            {
+                return Some(rpc_error(id, -32602, "Invalid initialize parameters"));
+            }
+            *phase = Phase::Initializing;
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "xyn-control", "version": env!("CARGO_PKG_VERSION")}
+            })
+        }
+        "ping" => json!({}),
+        _ if *phase != Phase::Ready => return Some(rpc_error(id, -32002, "Server not ready")),
+        "tools/list" => json!({"tools": tools()}),
+        "tools/call" => match call_tool(socket, params, request_id) {
+            Some(result) => result,
+            None => return Some(rpc_error(id, -32602, "Invalid tool name or arguments")),
+        },
+        _ => return Some(rpc_error(id, -32601, "Method not found")),
+    };
+    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+}
+
+fn rpc_error(id: Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn call_tool(socket: &Path, params: &Value, generated_id: String) -> Option<Value> {
+    let name = params["name"].as_str()?;
+    let route = ROUTES.iter().find(|route| tool_name(route) == name)?;
+    let mut args = match params.get("arguments") {
+        None => json!({}).as_object()?.clone(),
+        Some(value) => value.as_object()?.clone(),
+    };
+    let request_id = match args.remove("requestId") {
+        Some(value) => value.as_str()?.to_owned(),
+        None => generated_id,
+    };
+    let revision = match args.remove("expectedRevision") {
+        Some(value) => Some(value.as_u64()?),
+        None => None,
+    };
+    let request = tool_request(
+        request_id,
+        (*route).to_owned(),
+        Value::Object(args),
+        revision,
+    );
+    let (structured, failed) = match unix::call(socket, &request) {
+        Ok(response) => {
+            let failed = response.status == xyn_protocol::Status::Failed;
+            (serde_json::to_value(response).ok()?, failed)
+        }
+        Err(err) => (
+            json!({"error": {"code": "IO_ERROR", "message": err.to_string()}}),
+            true,
+        ),
+    };
+    Some(json!({
+        "content": [{"type": "text", "text": structured.to_string()}],
+        "structuredContent": structured,
+        "isError": failed
+    }))
+}
+
+fn tool_name(route: &str) -> String {
+    format!("xyn_{}", route.replace('.', "_"))
+}
+
+fn tools() -> Vec<Value> {
+    ROUTES.iter().map(|route| tool(route)).collect()
+}
+
+fn tool(route: &str) -> Value {
+    let id = json!({"type": "string", "format": "uuid"});
+    let label = json!({"type": "string", "minLength": 1, "maxLength": 128});
+    let slot = json!({"type": "integer", "minimum": 0, "maximum": 65535});
+    let (description, properties, required) = match route {
+        "project.get" => ("Read the active project and revision", json!({}), json!([])),
+        "track.create" => (
+            "Create an independent project track",
+            json!({"trackId": id, "name": label}),
+            json!(["trackId", "name"]),
+        ),
+        "track.set" => (
+            "Set recording arm or track gain",
+            json!({"trackId": id, "arm": {"type": "boolean"}, "gainDb": {"type": "number", "minimum": -144, "maximum": 24}}),
+            json!(["trackId"]),
+        ),
+        "fx.add" => (
+            "Create a track-owned plugin instance",
+            json!({"trackId": id, "instanceId": id, "pluginId": label, "slot": slot}),
+            json!(["trackId", "instanceId", "pluginId"]),
+        ),
+        "fx.move" => (
+            "Move an effect to a zero-based slot in its track's chain",
+            json!({"trackId": id, "instanceId": id, "slot": slot}),
+            json!(["trackId", "instanceId", "slot"]),
+        ),
+        "fx.bypass" => (
+            "Set whether one effect is bypassed",
+            json!({"trackId": id, "instanceId": id, "bypass": {"type": "boolean"}}),
+            json!(["trackId", "instanceId", "bypass"]),
+        ),
+        "fx.remove" => (
+            "Remove an effect after disconnecting its input routes",
+            json!({"trackId": id, "instanceId": id}),
+            json!(["trackId", "instanceId"]),
+        ),
+        "fx.parameters" => (
+            "Discover parameter IDs for one instance",
+            json!({"trackId": id, "instanceId": id}),
+            json!(["trackId", "instanceId"]),
+        ),
+        "fx.setParam" => (
+            "Set a normalized parameter on one plugin instance",
+            json!({"trackId": id, "instanceId": id, "parameterId": label, "value": {"type": "number", "minimum": 0, "maximum": 1}}),
+            json!(["trackId", "instanceId", "parameterId", "value"]),
+        ),
+        "route.connect" => (
+            "Patch a device or track output into a track, plugin input or sidechain",
+            json!({"routeId": id, "source": port_schema(true), "destination": port_schema(false)}),
+            json!(["routeId", "source", "destination"]),
+        ),
+        "route.disconnect" => (
+            "Remove a patch by its ID",
+            json!({"routeId": id}),
+            json!(["routeId"]),
+        ),
+        _ => unreachable!("missing MCP tool definition for {route}"),
+    };
+    let mut properties = properties.as_object().expect("properties object").clone();
+    properties.insert(
+        "requestId".into(),
+        json!({"type": "string", "minLength": 1, "maxLength": 128}),
+    );
+    properties.insert(
+        "expectedRevision".into(),
+        json!({"type": "integer", "minimum": 0}),
+    );
+    let mut schema = json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false});
+    if route == "track.set" {
+        schema["anyOf"] = json!([{"required": ["arm"]}, {"required": ["gainDb"]}]);
+    }
+    json!({"name": tool_name(route), "description": description, "inputSchema": schema})
+}
+
+fn port_schema(source: bool) -> Value {
+    let index = json!({"type": "integer", "minimum": 0, "maximum": 65535});
+    let id = json!({"type": "string", "format": "uuid"});
+    let port = |kind: &str, extra: Value, required: &[&str]| {
+        let mut properties = extra.as_object().expect("properties object").clone();
+        properties.insert("kind".into(), json!({"const": kind}));
+        properties.insert("channel".into(), index.clone());
+        let mut fields = vec!["kind", "channel"];
+        fields.extend_from_slice(required);
+        json!({"type": "object", "properties": properties, "required": fields, "additionalProperties": false})
+    };
+    let track = port("track", json!({"trackId": id}), &["trackId"]);
+    if source {
+        return json!({"oneOf": [track, port("device", json!({"deviceId": {"type": "string", "minLength": 1, "maxLength": 128}}), &["deviceId"])]});
+    }
+    let plugin = |kind| {
+        port(
+            kind,
+            json!({"trackId": id, "instanceId": id, "bus": index}),
+            &["trackId", "instanceId", "bus"],
+        )
+    };
+    json!({"oneOf": [track, plugin("plugin"), plugin("sidechain")]})
+}
