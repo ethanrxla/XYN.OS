@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
-use std::io::{self, BufReader, Cursor, Write};
+use std::io::{self, BufReader, Cursor, Read, Write};
 use std::os::unix::{fs::PermissionsExt, net::UnixStream};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -386,11 +386,20 @@ fn unix_socket_is_private_and_rejects_oversized_header() {
     client
         .write_all(&(MAX_MESSAGE_BYTES as u32 + 1).to_be_bytes())
         .unwrap();
-    let result = unix::serve_client(
+    unix::serve_client(
         listener.accept().unwrap(),
         &mut Session::new(MockEngine::default()),
+    )
+    .unwrap();
+    let mut header = [0; 4];
+    client.read_exact(&mut header).unwrap();
+    let mut payload = vec![0; u32::from_be_bytes(header) as usize];
+    client.read_exact(&mut payload).unwrap();
+    failed(
+        serde_json::from_slice(&payload).unwrap(),
+        ErrorCode::ResourceLimit,
+        0,
     );
-    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
     drop(listener);
     assert!(!path.exists());
 }

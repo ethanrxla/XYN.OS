@@ -13,6 +13,7 @@ use crate::history::{Gesture, History};
 use crate::project::{MAX_LABEL_CHARS, Project, error};
 use crate::storage::{ProjectStore, validate_path};
 
+const MAX_ERROR_MESSAGE_BYTES: usize = 512;
 const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
 
@@ -360,7 +361,10 @@ impl<E: EngineControl> Session<E> {
             .ok_or_else(|| error(ErrorCode::Unsupported, "project storage is not configured"))
     }
 
-    pub(crate) fn failed(&self, request_id: String, error: Error) -> Response {
+    pub(crate) fn failed(&self, request_id: String, mut error: Error) -> Response {
+        error
+            .message
+            .truncate(error.message.floor_char_boundary(MAX_ERROR_MESSAGE_BYTES));
         Response {
             request_id,
             status: Status::Failed,
