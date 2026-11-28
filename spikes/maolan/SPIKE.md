@@ -8,8 +8,8 @@ results are functional evidence only. Audio is generated test signals from the r
 ## Verdict
 
 **No-go for Maolan 0.4.29 as shipped. Go to keep Maolan as the lead candidate**, on a pinned fork carrying the three
-patches in `patches/` while they go upstream, with three items still to prove before ADR 004 can accept it: MIDI,
-capture alignment on native hardware, and a correct editor acknowledgement from the engine.
+patches in `patches/` while they go upstream, with three items still to prove before ADR 004 can accept it: MIDI (input records in the VM;
+playback/render and a real controller are untested), capture alignment on native hardware, and a correct editor acknowledgement from the engine.
 
 Stock 0.4.29 fails two hard gates on its own (deterministic render, native VST3 editor). Both failures are small,
 local bugs with working patches here, not design problems, and everything else the gates ask for works or has a
@@ -22,6 +22,7 @@ bounded fix.
 | Reproducible pinned Linux build | Pass | Pass | `nix build .#maolan-spike` builds offline from the crates.io checksum pin (`Cargo.lock`). Upstream has no git tags. |
 | Audio playback | Pass (VM) | Pass (VM) | `vm-run2.jsonl`: tone played to snd-aloop and PipeWire and captured back at exact level. |
 | Render (bounce) | **Fail** | Pass | `host-null-stock.jsonl`: under load, stock bounces come out partly or fully silent. `host-null-patched-engine.jsonl`: 24/24 checks pass over 3 runs under the same load (F4, patch A). |
+| MIDI input (record) | Pass (VM) | Not run | `vm-midi.jsonl`: notes from a kernel virtual MIDI port (snd-virmidi) record into an armed MIDI track; the take holds 8 note-ons and 8 note-offs. A real controller is not tested yet ([HARDWARE-TEST.md](HARDWARE-TEST.md)). |
 | MIDI playback/render | Not tested | Not tested | Out of time in this spike. |
 | Native VST3 editor and parameter change | **Fail** | Pass, with caveats | Stock plugin host segfaults on Dragonfly Reverb (F6). With patch C: plugin loads, an accepted parameter write moves the 1 kHz level by -9.7 dB (baseline and result each rendered twice and agreeing within 0.2 dB), editor renders (`vst3-editor-dragonfly-room.png`, `host-vst3-patched-host.jsonl`). Caveats F7, F8, F9. |
 | State roundtrip | Pass | Pass | Xyn's project model owns state and replays it into a fresh engine (ADR 008). Fails only when the stock render itself drops out (F4). |
@@ -103,7 +104,13 @@ result/bin/xyn-maolan-spike all --out /tmp/ev --fixture fixtures-out/sine-1k-18d
 
 # VM: playback, capture, impulse alignment, MTDM, PipeWire, JACK probe (no KVM here, so allow TCG)
 nix build .#maolan-spike-vm --option extra-system-features kvm -L
+
+# VM: MIDI record from a kernel virtual MIDI port (snd-virmidi) standing in for a controller
+nix build .#maolan-midi-vm --option extra-system-features kvm -L
 ```
+
+Real interface and controller (Scarlett Solo, Arturia MiniLab) in the VirtualBox guest: see
+[HARDWARE-TEST.md](HARDWARE-TEST.md).
 
 VST3 (host, virtual display, software GL). Needs a plugin host built from `maolan-plugin-host` 0.1.3 with patch C, and
 a real (non-symlinked) copy of the bundle in a directory the scanner searches:
@@ -136,6 +143,7 @@ screenshot:
 - `vm-run2.jsonl`, `vm-run3.jsonl`: NixOS VM (TCG), snd-aloop at periods 1024 and 256, PipeWire, JACK probe. Run 3
   shared the host with a parallel engine build, so its stock renders and period-256 capture (9 xruns) show load
   effects; the -period/2 alignment and the MTDM timeouts were identical in both runs.
+- `vm-midi.jsonl`: NixOS VM (TCG), `midi-record` at period 1024 from snd-virmidi (`.#maolan-midi-vm`).
 
 ## Rules kept
 

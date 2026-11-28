@@ -14,6 +14,9 @@ pub struct DeviceSpec {
     pub sample_rate_hz: u32,
     pub period_frames: usize,
     pub nperiods: usize,
+    /// Hardware capture channel that record and round-trip scenarios read (0-based).
+    #[serde(default)]
+    pub input_port: usize,
 }
 
 /// What the backend actually opened, which can differ from the request.

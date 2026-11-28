@@ -70,6 +70,11 @@
           fixtures = self.packages.${system}.fixtures;
           spike = self.packages.${system}.maolan-spike;
         };
+        maolan-midi-vm = import ./tests/nixos/maolan-midi.nix {
+          inherit pkgs sharedModules;
+          fixtures = self.packages.${system}.fixtures;
+          spike = self.packages.${system}.maolan-spike;
+        };
         default = self.nixosConfigurations.xyn-vm.config.system.build.toplevel;
       };
 

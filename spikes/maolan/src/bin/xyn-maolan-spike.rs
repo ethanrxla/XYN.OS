@@ -1,7 +1,8 @@
 //! D04 scenario runner. Usage:
 //!   xyn-maolan-spike <scenario> --out DIR --fixture SINE_WAV [--device PCM] [--input-device PCM]
-//! Scenarios: render | restart | protocol | latency | play-record | jack-probe | all
-//! `all` runs render, restart and protocol; device-loop scenarios are named explicitly.
+//!     [--period FRAMES] [--input-port N] [--plugin VST3] [--midi RAWMIDI --notes N --seconds S]
+//! Scenarios: see `SCENARIOS`. `all` runs render, restart and protocol; device-loop and
+//! hardware scenarios (latency, play-record, impulse-record, midi-record, ...) are named explicitly.
 
 use serde_json::{Value, json};
 use std::{
@@ -28,6 +29,12 @@ struct Opts {
     fixture: PathBuf,
     device: DeviceSpec,
     plugin: Option<PathBuf>,
+    /// Raw MIDI device node for `midi-record`, e.g. /dev/snd/midiC1D0.
+    midi: Option<String>,
+    /// Notes the person will play during `midi-record`.
+    midi_notes: usize,
+    /// How long `midi-record` records, in seconds.
+    midi_seconds: u64,
 }
 
 const SCENARIOS: &[&str] = &[
@@ -39,6 +46,7 @@ const SCENARIOS: &[&str] = &[
     "impulse-record",
     "play-record",
     "jack-probe",
+    "midi-record",
     "all",
 ];
 
@@ -51,13 +59,15 @@ fn parse() -> Result<Opts, String> {
             SCENARIOS.join(", ")
         ));
     }
-    let (mut out, mut fixture, mut plugin) = (None, None, None);
+    let (mut out, mut fixture, mut plugin, mut midi) = (None, None, None, None);
+    let (mut midi_notes, mut midi_seconds) = (8usize, 20u64);
     let mut device = DeviceSpec {
         device: "null".into(),
         input_device: None,
         sample_rate_hz: 48_000,
         period_frames: 256,
         nperiods: 2,
+        input_port: 0,
     };
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -65,9 +75,13 @@ fn parse() -> Result<Opts, String> {
             "--out" => out = Some(PathBuf::from(value()?)),
             "--fixture" => fixture = Some(PathBuf::from(value()?)),
             "--plugin" => plugin = Some(PathBuf::from(value()?)),
+            "--midi" => midi = Some(value()?),
+            "--notes" => midi_notes = value()?.parse().map_err(|e| format!("{e}"))?,
+            "--seconds" => midi_seconds = value()?.parse().map_err(|e| format!("{e}"))?,
             "--device" => device.device = value()?,
             "--input-device" => device.input_device = Some(value()?),
             "--period" => device.period_frames = value()?.parse().map_err(|e| format!("{e}"))?,
+            "--input-port" => device.input_port = value()?.parse().map_err(|e| format!("{e}"))?,
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -77,6 +91,9 @@ fn parse() -> Result<Opts, String> {
         fixture: fixture.ok_or("--fixture is required")?,
         device,
         plugin,
+        midi,
+        midi_notes,
+        midi_seconds,
     })
 }
 
@@ -527,6 +544,125 @@ async fn scenario_play_record(log: &mut Log, o: &Opts) -> Result<(), String> {
         "player track to device out, device in to armed track, through the loopback device",
     );
     std::fs::copy(&take.path, o.out.join("take.wav")).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// MIDI gate, input half: record notes played live on a hardware controller into a MIDI track.
+/// Needs a person at the controller, so it is never part of `all`.
+async fn scenario_midi_record(log: &mut Log, o: &Opts) -> Result<(), String> {
+    use maolan_engine::{kind::Kind, message::Action};
+    let midi = o
+        .midi
+        .clone()
+        .ok_or("--midi is required, e.g. /dev/snd/midiC1D0")?;
+    let mut b = MaolanBackend::start(&o.out.join("session-midi"))
+        .await
+        .map_err(|e| e.to_string())?;
+    let info = b.open_device(&o.device).await.map_err(|e| e.to_string())?;
+    let name = "xyn-midi-record".to_string();
+    let mut steps = serde_json::Map::new();
+    let mut step = |k: &str, r: &Result<Action, xyn_spike_maolan::port::BackendError>| {
+        steps.insert(
+            k.into(),
+            json!(r.as_ref().map(|_| "ok").map_err(ToString::to_string)),
+        );
+    };
+    let r = b
+        .engine_request(
+            Action::AddTrack {
+                name: name.clone(),
+                audio_ins: 0,
+                midi_ins: 1,
+                audio_outs: 2,
+                midi_outs: 0,
+                folder: false,
+                mixosc_addr: None,
+            },
+            "midi track",
+            |a| matches!(a, Action::AddTrack { .. }),
+        )
+        .await;
+    step("track", &r);
+    r.map_err(|e| format!("midi track: {e}"))?;
+    let r = b
+        .engine_request(
+            Action::OpenMidiInputDevice(midi.clone()),
+            "open midi input",
+            |a| matches!(a, Action::OpenMidiInputDevice(_)),
+        )
+        .await;
+    step("open_input", &r);
+    r.map_err(|e| format!("open {midi}: {e}"))?;
+    let r = b
+        .engine_request(
+            Action::Connect {
+                from_track: format!("midi:hw:in:{midi}"),
+                from_port: 0,
+                to_track: name.clone(),
+                to_port: 0,
+                kind: Kind::MIDI,
+            },
+            "connect midi",
+            |a| matches!(a, Action::Connect { .. }),
+        )
+        .await;
+    step("connect", &r);
+    r.map_err(|e| format!("connect: {e}"))?;
+    for (key, action) in [
+        ("arm", Action::TrackToggleArm(name.clone())),
+        ("transport_zero", Action::TransportPosition(0)),
+        ("record_enable", Action::SetRecordEnabled(true)),
+        ("play", Action::Play),
+    ] {
+        let want = std::mem::discriminant(&action);
+        let r = b
+            .engine_request(action, "record start", move |a| {
+                std::mem::discriminant(a) == want
+            })
+            .await;
+        step(key, &r);
+        r.map_err(|e| format!("{key}: {e}"))?;
+    }
+    eprintln!(
+        "\n>>> RECORDING: play exactly {} separate notes on the controller in the next {} s <<<\n",
+        o.midi_notes, o.midi_seconds
+    );
+    tokio::time::sleep(Duration::from_secs(o.midi_seconds)).await;
+    for (key, action) in [
+        ("stop", Action::Stop),
+        ("record_disable", Action::SetRecordEnabled(false)),
+    ] {
+        let want = std::mem::discriminant(&action);
+        let r = b
+            .engine_request(action, "record stop", move |a| {
+                std::mem::discriminant(a) == want
+            })
+            .await;
+        step(key, &r);
+    }
+    eprintln!(">>> stopped <<<");
+    let takes = b.wait_midi_takes(Duration::from_secs(5)).await;
+    let xruns = b.xruns().await;
+    let _ = b.shutdown().await;
+    let take = takes.iter().find(|(track, _)| *track == name);
+    let summary = take.map(|(_, path)| {
+        std::fs::read(path)
+            .map_err(|e| format!("read {}: {e}", path.display()))
+            .and_then(|bytes| analysis::summarise_midi(&bytes))
+    });
+    if let Some((_, path)) = take {
+        let _ = std::fs::copy(path, o.out.join("midi-take.mid"));
+    }
+    let counts = summary.as_ref().and_then(|r| r.as_ref().ok()).copied();
+    record(
+        log,
+        o,
+        "midi.record_from_controller",
+        "a MIDI take holds exactly the notes played on the controller: N note-ons and N note-offs",
+        json!({ "device": midi, "expected_notes": o.midi_notes, "steps": steps, "takes": takes, "summary": summary, "xruns": xruns, "audio": info }),
+        counts.is_some_and(|m| m.note_ons == o.midi_notes && m.note_offs == o.midi_notes),
+        "needs a person at the controller; extra or missed notes from the player also fail it",
+    );
     Ok(())
 }
 
@@ -1009,6 +1145,11 @@ async fn main() -> std::process::ExitCode {
         && let Err(e) = scenario_jack_probe(&mut log, &o).await
     {
         blocked(&mut log, &o, "jack.track_on_jack_backend", e);
+    }
+    if run("midi-record")
+        && let Err(e) = scenario_midi_record(&mut log, &o).await
+    {
+        blocked(&mut log, &o, "midi.record_from_controller", e);
     }
     let blocked_n = log
         .records

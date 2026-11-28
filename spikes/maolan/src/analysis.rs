@@ -138,6 +138,107 @@ pub fn max_abs_diff(a: &[f32], b: &[f32], lag: usize) -> f32 {
         .fold(0f32, |m, (x, y)| m.max((x - y).abs()))
 }
 
+/// Note counts from a Standard MIDI File. Single pass over the bytes: O(n), no allocation
+/// beyond the result.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct MidiSummary {
+    pub tracks: u16,
+    pub ticks_per_quarter: u16,
+    pub note_ons: usize,
+    /// Note-offs, counting note-ons with velocity 0.
+    pub note_offs: usize,
+    pub controllers: usize,
+    pub last_tick: u64,
+}
+
+pub fn summarise_midi(bytes: &[u8]) -> Result<MidiSummary, String> {
+    fn be16(b: &[u8], at: usize) -> Result<u16, String> {
+        b.get(at..at + 2)
+            .map(|x| u16::from_be_bytes([x[0], x[1]]))
+            .ok_or_else(|| "truncated".into())
+    }
+    fn be32(b: &[u8], at: usize) -> Result<usize, String> {
+        b.get(at..at + 4)
+            .map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]]) as usize)
+            .ok_or_else(|| "truncated".into())
+    }
+    fn varlen(b: &[u8], at: &mut usize) -> Result<u64, String> {
+        let mut v = 0u64;
+        for _ in 0..4 {
+            let byte = *b.get(*at).ok_or("truncated varlen")?;
+            *at += 1;
+            v = (v << 7) | u64::from(byte & 0x7f);
+            if byte & 0x80 == 0 {
+                return Ok(v);
+            }
+        }
+        Err("varlen longer than 4 bytes".into())
+    }
+    if bytes.get(0..4) != Some(b"MThd") {
+        return Err("not a Standard MIDI File".into());
+    }
+    let header_len = be32(bytes, 4)?;
+    let mut sum = MidiSummary {
+        tracks: be16(bytes, 10)?,
+        ticks_per_quarter: be16(bytes, 12)?,
+        ..MidiSummary::default()
+    };
+    let mut at = 8 + header_len;
+    while at + 8 <= bytes.len() {
+        let len = be32(bytes, at + 4)?;
+        let (start, end) = (at + 8, at + 8 + len);
+        if end > bytes.len() {
+            return Err("track chunk past end of file".into());
+        }
+        if &bytes[at..at + 4] == b"MTrk" {
+            let (mut i, mut tick, mut status) = (start, 0u64, 0u8);
+            while i < end {
+                tick += varlen(bytes, &mut i)?;
+                let mut byte = *bytes.get(i).ok_or("truncated event")?;
+                if byte & 0x80 != 0 {
+                    i += 1;
+                    if byte < 0xf0 {
+                        status = byte;
+                    }
+                } else {
+                    // Running status: this byte is the first data byte.
+                    byte = status;
+                }
+                match byte {
+                    0xff => {
+                        i += 1; // meta type
+                        let n = varlen(bytes, &mut i)? as usize;
+                        i += n;
+                    }
+                    0xf0 | 0xf7 => {
+                        let n = varlen(bytes, &mut i)? as usize;
+                        i += n;
+                    }
+                    s if s >= 0x80 => {
+                        let data_len = if matches!(s & 0xf0, 0xc0 | 0xd0) {
+                            1
+                        } else {
+                            2
+                        };
+                        let d = bytes.get(i..i + data_len).ok_or("truncated data")?;
+                        match s & 0xf0 {
+                            0x90 if d[1] > 0 => sum.note_ons += 1,
+                            0x90 | 0x80 => sum.note_offs += 1,
+                            0xb0 => sum.controllers += 1,
+                            _ => {}
+                        }
+                        i += data_len;
+                    }
+                    _ => return Err("data byte with no running status".into()),
+                }
+                sum.last_tick = sum.last_tick.max(tick);
+            }
+        }
+        at = end;
+    }
+    Ok(sum)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +269,28 @@ mod tests {
         assert!(r.dropouts[0].0 >= 1000 && r.dropouts[0].1 >= 48);
         assert!(r.trailing_silence >= 480);
         assert!(r.tone_purity > 0.9, "{}", r.tone_purity);
+    }
+
+    #[test]
+    fn midi_summary_counts_notes_with_running_status() {
+        let mut f = b"MThd\x00\x00\x00\x06\x00\x00\x00\x01\x01\xe0".to_vec();
+        let trk: &[u8] = &[
+            0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20, // tempo meta
+            0x00, 0x90, 60, 100, // note on
+            0x60, 64, 90, // running status note on
+            0x81, 0x40, 60, 0, // running status, velocity 0 = off
+            0x10, 0x80, 64, 0, // note off
+            0x00, 0xb0, 1, 64, // controller
+            0x00, 0xff, 0x2f, 0x00, // end of track
+        ];
+        f.extend_from_slice(b"MTrk");
+        f.extend_from_slice(&(trk.len() as u32).to_be_bytes());
+        f.extend_from_slice(trk);
+        let m = summarise_midi(&f).unwrap();
+        assert_eq!((m.note_ons, m.note_offs, m.controllers), (2, 2, 1));
+        assert_eq!(m.ticks_per_quarter, 480);
+        assert_eq!(m.last_tick, 0x60 + 0xc0 + 0x10);
+        assert!(summarise_midi(b"RIFF").is_err());
     }
 
     #[test]

@@ -44,6 +44,9 @@ pub struct MaolanBackend {
     session_dir: PathBuf,
     own_clips: HashSet<String>,
     takes: Vec<RecordedTake>,
+    /// MIDI takes by engine track name; MIDI tracks are engine-direct in the spike.
+    midi_takes: Vec<(String, PathBuf)>,
+    input_port: usize,
     device: Option<DeviceInfo>,
     xruns: u64,
     reply_timeout: Duration,
@@ -66,6 +69,8 @@ impl MaolanBackend {
             session_dir: session_dir.to_path_buf(),
             own_clips: HashSet::new(),
             takes: Vec::new(),
+            midi_takes: Vec::new(),
+            input_port: 0,
             device: None,
             xruns: 0,
             reply_timeout: Duration::from_secs(10),
@@ -114,6 +119,21 @@ impl MaolanBackend {
                         length: *length,
                     });
                 }
+            }
+            Message::Response(Ok(Action::AddClip {
+                clip_id,
+                name,
+                track_name,
+                kind: Kind::MIDI,
+                ..
+            })) if !self.own_clips.contains(clip_id) => {
+                let path = Path::new(name);
+                let path = if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    self.session_dir.join(path)
+                };
+                self.midi_takes.push((track_name.clone(), path));
             }
             _ => {}
         }
@@ -247,6 +267,14 @@ impl MaolanBackend {
         self.query(action, what, pick).await
     }
 
+    /// Waits up to `within` for the engine to announce MIDI takes, then returns them all.
+    pub async fn wait_midi_takes(&mut self, within: Duration) -> Vec<(String, PathBuf)> {
+        let deadline = Instant::now() + within;
+        self.drain();
+        while self.midi_takes.is_empty() && self.recv_until(deadline).await.is_some() {}
+        std::mem::take(&mut self.midi_takes)
+    }
+
     fn device(&self) -> BackendResult<DeviceInfo> {
         self.device
             .ok_or(BackendError::Rejected("no audio device open".into()))
@@ -291,6 +319,13 @@ impl EngineBackend for MaolanBackend {
         else {
             unreachable!("echo matcher only accepts OpenAudioDevice");
         };
+        if spec.input_port >= input_channels.max(1) {
+            return Err(BackendError::Rejected(format!(
+                "input port {} but the device has {input_channels} capture channels",
+                spec.input_port
+            )));
+        }
+        self.input_port = spec.input_port;
         let info = DeviceInfo {
             sample_rate_hz: sample_rate_hz as u32,
             period_frames: actual_period_frames,
@@ -407,7 +442,7 @@ impl EngineBackend for MaolanBackend {
     async fn route_from_device(&mut self, track: Uuid) -> BackendResult<()> {
         let name = self.engine_name(track)?;
         self.device()?;
-        self.connect(HW_IN, 0, &name, 0).await
+        self.connect(HW_IN, self.input_port, &name, 0).await
     }
 
     async fn set_armed(&mut self, track: Uuid, armed: bool) -> BackendResult<()> {
@@ -526,7 +561,7 @@ impl EngineBackend for MaolanBackend {
         )
         .await?;
         self.connect(IODELAY, 0, HW_OUT, 0).await?;
-        self.connect(HW_IN, 0, IODELAY, 0).await?;
+        self.connect(HW_IN, self.input_port, IODELAY, 0).await?;
         let deadline = Instant::now() + within;
         let mut last = None;
         let (mut reports, mut last_status) = (0usize, String::from("no report"));
@@ -543,7 +578,7 @@ impl EngineBackend for MaolanBackend {
         }
         self.last_iodelay = format!("{reports} reports; last: {last_status}");
         // Best-effort teardown; the measurement result stands either way.
-        let _ = self.disconnect(HW_IN, 0, IODELAY, 0).await;
+        let _ = self.disconnect(HW_IN, self.input_port, IODELAY, 0).await;
         let _ = self.disconnect(IODELAY, 0, HW_OUT, 0).await;
         let _ = self
             .request(
