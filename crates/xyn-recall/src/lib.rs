@@ -8,6 +8,9 @@
 //! Only push and toggling pause are callback operations. Create, drain, read, clear and drop
 //! endpoints off the audio thread. Read segments borrow the ring and allocate no snapshots.
 
+pub mod export;
+pub mod registry;
+
 use std::{
     alloc::Layout,
     collections::{VecDeque, vec_deque},
@@ -205,6 +208,7 @@ impl Drop for Reservation {
 #[derive(Debug)]
 struct Shared {
     published: AtomicU64,
+    capturing: AtomicBool,
     disconnected: AtomicBool,
     _reservation: Reservation,
 }
@@ -242,14 +246,7 @@ impl CapturePool {
         self.budget.reserved.load(Ordering::Relaxed)
     }
 
-    /// Preallocate the capture ring and SPSC queue off the callback thread.
-    /// Space is O(ring blocks + queue blocks) for a fixed block size.
-    pub fn add_source<const SAMPLES: usize>(
-        &self,
-        config: SourceConfig,
-    ) -> Result<(CaptureProducer<SAMPLES>, CaptureWorker<SAMPLES>), BudgetError> {
-        let geometry = Geometry::new::<SAMPLES>(config)?;
-        let bytes = geometry.allocation.total_bytes();
+    fn reserve(&self, bytes: usize) -> Result<Reservation, BudgetError> {
         let cap = self.budget.cap;
         self.budget
             .reserved
@@ -261,10 +258,21 @@ impl CapturePool {
                 reserved_bytes,
                 cap_bytes: cap,
             })?;
-        let reservation = Reservation {
+        Ok(Reservation {
             budget: self.budget.clone(),
             bytes,
-        };
+        })
+    }
+
+    /// Preallocate the capture ring and SPSC queue off the callback thread.
+    /// Space is O(ring blocks + queue blocks) for a fixed block size.
+    pub fn add_source<const SAMPLES: usize>(
+        &self,
+        config: SourceConfig,
+    ) -> Result<(CaptureProducer<SAMPLES>, CaptureWorker<SAMPLES>), BudgetError> {
+        let geometry = Geometry::new::<SAMPLES>(config)?;
+        let bytes = geometry.allocation.total_bytes();
+        let reservation = self.reserve(bytes)?;
         let mut history = VecDeque::new();
         history
             .try_reserve_exact(geometry.ring_blocks)
@@ -273,6 +281,7 @@ impl CapturePool {
         zero_queue(&mut send, &mut receive);
         let shared = Arc::new(Shared {
             published: AtomicU64::new(0),
+            capturing: AtomicBool::new(true),
             disconnected: AtomicBool::new(false),
             _reservation: reservation,
         });
@@ -294,6 +303,7 @@ impl CapturePool {
                 end_frame: config.first_frame,
                 stats: CaptureStats::default(),
                 disconnect: None,
+                generation: 0,
             },
         ))
     }
@@ -357,11 +367,15 @@ impl<const SAMPLES: usize> CaptureProducer<SAMPLES> {
     /// O(1). Apply at a callback boundary using the producer's exclusive handle.
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+        self.shared
+            .capturing
+            .store(!paused && !self.disconnected, Ordering::Release);
     }
 
     /// End the source at its next frame boundary. Reconnection uses a new source.
     pub fn disconnect(&mut self) {
         self.disconnected = true;
+        self.shared.capturing.store(false, Ordering::Release);
         self.shared.disconnected.store(true, Ordering::Release);
     }
 }
@@ -413,6 +427,7 @@ pub struct CaptureWorker<const SAMPLES: usize> {
     end_frame: u64,
     stats: CaptureStats,
     disconnect: Option<Disconnect>,
+    generation: u128,
 }
 
 impl<const SAMPLES: usize> CaptureWorker<SAMPLES> {
@@ -508,6 +523,7 @@ impl<const SAMPLES: usize> CaptureWorker<SAMPLES> {
         self.shared.published.store(0, Ordering::Release);
         self.end_frame = producer.next_frame;
         self.stats = CaptureStats::default();
+        self.generation += 1;
         self.disconnect = producer.disconnected.then_some(Disconnect {
             sequence: 0,
             frame: self.end_frame,
