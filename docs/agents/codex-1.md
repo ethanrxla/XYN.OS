@@ -18,6 +18,15 @@ The draft includes eleven routes and an MCP 2025-06-18 stdio bridge. The native 
 
 Verified on Codex Cloud with Rust 1.99.1. Formatting, Clippy, build and 16 tests passed. Full `scripts/check` needs Nix. No native audio or RXLA plugin was exercised.
 
-The remote branch exists. Draft PR creation is blocked by an HTTP 403 from the cloud proxy for `api.github.com`. There is no PR number yet.
+PR #3 merged the initial Control API preview. Ethan opened draft PR #5 for Prompt 2 P1.
 
 Effect chain edits retain stable instance IDs and use zero-based processing slots. Bypass preserves instance state and routes. Removal rejects connected plugin inputs and sidechains so clients can explicitly unpatch them first.
+
+## Prompt 2 P1 handoff
+
+- Branch `codex/c1-review-fixes`, draft PR #5. Implementation commit `36425c9`. This notes update follows it.
+- Files changed: `crates/xyn-control/src/session.rs`, `project.rs`, `mcp.rs`, `crates/xyn-control/tests/control.rs`, `contracts/control-api.md`, and this note.
+- Snapshot validation and the wire response now share the JSON-value conversion. The boundary test checks every accepted edit in the final batch over Unix framing with non-exact 0.1 parameters. The MCP integration test accepts a 128-character multibyte name and rejects 129 characters.
+- Rust 1.99.1 in Codex Cloud. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, and `cargo build --workspace --locked --offline` exited 0. `cargo test --workspace --locked --offline` passed 17 tests, with 0 failures.
+- Pending: Claude runs `scripts/check`. macOS, production engine, RXLA and VM behavior were unexercised. No engine trait change or new dependency. No new P1 questions. RXLA parameter discovery, bus numbering and the audio-boundary acknowledgment contract remain open.
+- Next package: P2 transactions, undo/redo and channel clone. Start it on a separate branch from the latest `main`.
