@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Build the VirtualBox appliance (.ova) for import on Windows/macOS hosts.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+nix build -L -o result-vbox .#nixosConfigurations.xyn-vbox.config.system.build.virtualBoxOVA
+ls -lh result-vbox/*.ova

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Build and optionally run the QEMU development VM (Plasma desktop, user developer / xyn).
+# Usage: scripts/build-vm [--run]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+nix build -L -o result-vm .#nixosConfigurations.xyn-vm.config.system.build.vm
+if [ "${1:-}" = "--run" ]; then
+  exec ./result-vm/bin/run-xyn-vm-vm
+fi
+echo "built: ./result-vm/bin/run-xyn-vm-vm"

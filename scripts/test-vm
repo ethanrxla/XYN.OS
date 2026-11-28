@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Headless NixOS VM test of the audio stack (PipeWire, WirePlumber, pw-jack).
+# Uses KVM when /dev/kvm is usable; otherwise QEMU TCG, which is much slower.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -w /dev/kvm ] || echo "test-vm: /dev/kvm not usable, falling back to TCG (slow)" >&2
+nix build --no-link -L .#checks.x86_64-linux.audio-smoke "$@"

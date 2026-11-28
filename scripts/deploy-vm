@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Push the current flake to a running XynOS *test guest* over SSH.
+# Dry run by default; pass --apply to switch. Only hosts listed in
+# XYN_DEPLOY_ALLOW (space separated) are accepted, so this can't hit a real machine by accident.
+#
+# Usage: XYN_DEPLOY_ALLOW="xyn-vbox.local" scripts/deploy-vm developer@xyn-vbox.local xyn-vbox [--apply]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+target="${1:?usage: deploy-vm user@host config [--apply]}"
+config="${2:?usage: deploy-vm user@host config [--apply]}"
+mode="dry-activate"
+[ "${3:-}" = "--apply" ] && mode="switch"
+host="${target#*@}"
+allowed=" ${XYN_DEPLOY_ALLOW:-} "
+case "$allowed" in
+  *" $host "*) ;;
+  *) echo "deploy-vm: $host is not in XYN_DEPLOY_ALLOW; refusing" >&2; exit 2 ;;
+esac
+case "$config" in
+  xyn-vm|xyn-vbox) ;;
+  *) echo "deploy-vm: only test guests (xyn-vm, xyn-vbox) may be deployed by script" >&2; exit 2 ;;
+esac
+exec nixos-rebuild "$mode" --flake ".#$config" --target-host "$target" --use-remote-sudo

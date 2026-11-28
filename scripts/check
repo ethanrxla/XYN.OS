@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Fast local gate: evaluate every output, then build lint + fixtures. No VMs.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+nix flake check --no-build
+nix build --no-link .#checks.x86_64-linux.lint .#checks.x86_64-linux.fixtures
+echo "check: ok"

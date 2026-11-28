@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Build the live/installer ISO. Writing it to a USB stick or disk is a manual,
+# approved step and is not done by this script.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+nix build -L -o result-iso .#nixosConfigurations.xyn-iso.config.system.build.isoImage
+ls -lh result-iso/iso/*.iso

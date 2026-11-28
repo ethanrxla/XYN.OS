@@ -7,12 +7,31 @@
 
 XynOS is an open-source digital audio operating system (DAOS) built from NixOS modules. Its DAW is the desktop experience, not a separate branded product or app the user must launch. It is designed first for the founder's desktop: develop, compile, listen to, measure and use RXLA plugins without pirated software or additional commercial DAW purchases. It should grow into a fast beatmaking, recording, mixing and performance environment with an integrated musical programming language. **V1 has exactly one operating mode: Music.** Compose, Arrange, Mixer, Session, Patch, Recall, Lab and Terminal are views of that environment, not OS modes. Ordinary files, settings and application access support the studio; there is no separate desktop, developer, gaming, hobby, creative or AI mode.
 
+## Development quick start
+
+Status: the Nix foundation (D01–D03) is in progress; there is no DAW yet. See [docs/status.md](docs/status.md).
+
+```
+nix develop          # dev shell (any Linux with Nix, including WSL2)
+scripts/check        # evaluate, lint, build generated audio fixtures
+scripts/test-vm      # headless VM: PipeWire plays and captures audio, pw-jack sees the graph (needs KVM)
+scripts/build-vm --run   # QEMU desktop VM (login developer / xyn)
+scripts/build-vbox   # VirtualBox .ova for Windows
+scripts/build-iso    # live / installer ISO
+```
+
+Windows: build in WSL2, test in VirtualBox, per the [runbook](docs/runbooks/windows-wsl-virtualbox.md).
+How to contribute: [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Start here
 
 | File | Purpose |
 |---|---|
 | [AGENTS.md](AGENTS.md) | Mandatory development rules and handoff workflow |
 | [CLAUDE.md](CLAUDE.md) | Claude-specific entry point to the shared rules |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Dev environment, layout, PR checklist |
+| [Status](docs/status.md) | What is actually built and tested |
+| [ADRs 016+](docs/adr/README.md) | Decisions after the spec register |
 | [01 Product & scope](docs/01-product.md) | Vision, requirements, release scope, non-goals |
 | [02 Architecture & decisions](docs/02-architecture.md) | System boundaries, engine decision, reuse/fork strategy |
 | [03 DAW experience](docs/03-daw.md) | Track model, Compose, Arrange, Session, Mixer, Patch and UI |
