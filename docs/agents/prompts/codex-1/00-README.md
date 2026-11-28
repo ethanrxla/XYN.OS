@@ -1,6 +1,15 @@
 # Codex 1 prompt chain
 
-Run these prompts in order, one after the other, without waiting for Ethan between them: 01, then 02, and so on to 14, with 04a between 04 and 05. If Codex 1 runs out of limits, Codex 2 picks up the first unfinished prompt from this folder. Your first prompt still applies (project goal, Control API scope, engineering rules, agent memory, never push to main, never merge).
+Run these prompts in order, one after the other, without waiting for Ethan between them: 01, then 02, and so on to 14, with 04a between 04 and 05. Then the review-fix blocks below. If Codex 1 runs out of limits, Codex 2 picks up the first unfinished prompt from this folder. Your first prompt still applies (project goal, Control API scope, engineering rules, agent memory, never push to main, never merge).
+
+## Review-fix blocks (added 2026-11-28)
+
+| Block | Effort | Prompts | Status |
+|---|---|---|---|
+| A | high | 15a | not started |
+| B | medium | 15b (after 15a) | not started |
+
+Stop at the end of each block so Ethan can set the effort for the next one.
 
 ## How to run the chain
 

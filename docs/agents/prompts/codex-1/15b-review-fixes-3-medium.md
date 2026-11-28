@@ -1,0 +1,19 @@
+Effort: medium (block B, prompts 15b)
+
+# 15b: Devin review fixes for PRs #13, #16, #17, #18 and #19
+
+Branch: stay on `codex/c1-xyn-cli` after 15a. Commit each fix with its test. Each test must fail before its fix and pass after.
+
+1. Ratios at the range limit (PR #16, `manifests.rs` `parse_display`). `2.7:0.3` gives 9.000000000000002 in floating point, so it fails the Orbit compressor's 1 to 9 range, although `9:1` passes. Compare the terms against the bounds before dividing (`left <= max * right` and `left >= min * right`, using the decimal terms), with no blanket clamp. Test `2.7:0.3` and `9:1` (both accepted) and `9.1:1` (rejected).
+
+2. Seek with a whole decimal tick (PR #13, `transport.rs` `TransportSeek`). The MCP schema says integer, which JSON Schema meets with `240.0`, but `u32` rejects it. Accept finite, non-negative, whole-valued numbers up to `u32::MAX` and convert after checking. Add an MCP test for `240.0` and keep the tests that reject `240.5` and out-of-range ticks.
+
+3. Leading-dot ratio denominator (PR #17, `lexer.rs` `number`). `5:.5` lexes as Number, Colon, Number instead of one Ratio. Use the same number-start check for the colon denominator as for a standalone number, and keep the slash branch integer-only. Add a golden test for `5:.5` with its full span.
+
+4. Note lookahead eats decimal subtraction (PR #17, `lexer.rs` `word`). `A-1.5` lexes as note `A-1` then `.5`, and the minus disappears. Before accepting a negative octave, check whether a dot and a digit follow; if so, roll back so it lexes as `A`, `-`, `1.5`. Test that, and that `Bb-1` and member access after a note still work.
+
+5. Duration context leaks into nested calls (PR #18, `parser.rs` call arguments, around line 454). In `outer(duration=inner(scale=1/16))`, `scale` parses as a duration. Pass `false` for the duration flag when parsing a nested call's arguments. Test that `1/16` inside the inner call parses as division.
+
+6. Quoted exact track names and UUIDs (PR #19, `lowering.rs` `Planner::track`). docs/04-xynscript.md promises quoted exact names and UUIDs, but a string literal falls through to "expected a track reference". Add a string branch that tries the track ID first, then a unique exact name, and errors on duplicates. Test `channel2.route("Drum bus")`, the quoted UUID form, and a duplicate exact name.
+
+Done when: each test fails before its fix and passes after, and fmt, clippy with `-D warnings`, and `cargo test --workspace --locked` pass. Log as chain 15b in `docs/agents/codex-1.md`, with `scripts/check` marked "pending: Claude runs scripts/check".
