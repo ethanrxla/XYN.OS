@@ -72,7 +72,7 @@ The guest logs in to Plasma automatically as `developer` (console password `xyn`
 | Services up | `systemctl --user status pipewire wireplumber pipewire-pulse` | all `active (running)` |
 | One audio daemon | `pgrep -a pulseaudio` | prints nothing |
 | Graph | `wpctl status` | an output device under Sinks |
-| Clock | `pw-metadata -n settings` | `clock.rate` 48000, `clock.quantum` 128 |
+| Clock | `pw-metadata -n settings` | `clock.rate` 48000. Quantum shows 1024: PipeWire raises it on purpose inside any VM. Native hardware uses 128. |
 | Sound | `speaker-test -c 2 -t sine -l 1` | you hear a tone on both sides |
 | JACK view | `pw-jack jack_lsp` | lists system playback ports |
 | Your audio | `pw-play /media/sf_audio/<file>.wav` | plays cleanly |
