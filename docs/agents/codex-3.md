@@ -18,3 +18,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - No dependency or license changes. Four export and consent tests. The worker copies at most 4096 frames between drains, and the sealed snapshot can be written on a scoped I/O thread. The simulation exercises error cleanup before rename. Abrupt process termination can leave a private temporary file.
 - Pending: Claude runs scripts/check and VM validation and opens the stacked draft PR for architect review.
 - Roll back by reverting the implementation and notes commits.
+
+## Prompt 03 — done
+
+- Branch codex/c3-trace-graph. Implementation commit 7d87ad391ed67b0aee82f3d2a676d4811b158e20.
+- Rust 1.99.1 on Codex Cloud. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked passed 35 tests with 0 failures or ignored.
+- Reused the locked serde_json 1.0.154 dependency (MIT OR Apache-2.0). Six Trace tests. Semantic errors carry object and field positions. Input is capped at 1 MiB, stable key components at 512 bytes. Fixtures are CC0-1.0. No live PipeWire connection.
+- Pending: Claude runs scripts/check and VM validation and opens the stacked draft PR for architect review.
+- Roll back by reverting the implementation and notes commits.
