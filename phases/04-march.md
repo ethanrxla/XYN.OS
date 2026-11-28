@@ -16,3 +16,5 @@
 | Mar 29–31 | M10 A/Q | Beta tag, freeze scope, release candidate plan, no new major features after March. | Beta demo + test dashboard; go/no-go and April owner list. |
 
 **Dependencies:** M01/M02 use February engine; M03 depends on project save model; M04 conditional on stable transport; M07→M08. Native testing is indispensable for advertised latency, even though development occurs on Windows. Use external SSD only with backup and explicit human approval; no need to buy SSD before core development. If native install unavailable, release preview with no certified latency claims.
+
+Integrate Rust XynShell and optional TUI into the one Music session. Test graphical editor lifecycle and TUI reconnect without changing audio routing or project state. No new compositor or non-music mode. Pin Rust closure/toolchain in runtime and ISO.

@@ -28,3 +28,5 @@ Save new revision with immutable assets and plugin state snapshot, validate, ato
 ## Version history
 
 P0 autosave/undo and manual snapshot with timestamp/name, restore copy. P1 named revision snapshots, diff of track/plugin/automation metadata, content-addressed dedup of audio, compare old/new renders. P2 branches/merges (audio and opaque plugin state are not text-mergeable), remote collaboration and richer revision history. Nix pins software, not song changes; Git for source and small declarative manifests, not every large recording. Test missing assets, duplicate IDs, crash mid-save, schema migration, stale locks, recovery of recordings and export/import path portability.
+
+Pin the selected Rust toolchain, Cargo.lock, engine revision and target ABI along with Nix closure and plugin builds. Store no executable Rust or XynScript code in automatically executed project metadata. Preserve canonical schema independently of upstream engine crate types.

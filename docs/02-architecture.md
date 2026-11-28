@@ -4,12 +4,12 @@
 
 ```mermaid
 flowchart TD
-  UI[Integrated XynShell / DAW views] --> API[Xyn Control API]
-  CLI[XynScript REPL / xyn CLI] --> API
+  UI[Rust XynShell / graphical DAW views] --> API[Rust Xyn Control API]
+  CLI[Rust XynScript / CLI / TUI] --> API
   MIDI[MIDI mappings / authorized script clients] --> API
-  API --> MODEL[Canonical project service / undo / scheduler]
-  MODEL --> ADAPTER[Primary engine adapter]
-  ADAPTER --> RT[Real-time engine / plugin host]
+  API --> MODEL[Rust project service / undo / scheduler]
+  MODEL --> ADAPTER[Rust primary engine adapter]
+  ADAPTER --> RT[Selected engine / plugin host]
   RT <--> PW[PipeWire / JACK compatibility / ALSA]
   RECALL[XynRecall] <-->|opt-in taps| PW
   TRACE[XynTrace / Patch] <-->|graph and policy| PW
@@ -30,10 +30,10 @@ One persistent per-user service owns authoritative project state, commands, engi
 | 001 | Accepted direction | NixOS modules/flakes; do not fork nixpkgs wholesale. Upstream security fixes and reproducible build/rollback. |
 | 002 | Accepted direction | Import Musnix for realtime configuration; not a DAW engine. Verify compatibility with pinned NixOS release. |
 | 003 | Accepted direction | PipeWire + WirePlumber; ALSA devices and JACK compatibility. Avoid independent daemons competing for same hardware. |
-| 004 | Pending spike | Sushi fork/adaptor preferred to explore, Tracktion Engine alternative. One primary engine by Dec 15; criterion native plugin GUI and recording feasibility. |
-| 005 | Proposed | C++20 engine adapter, Qt6/QML or JUCE native shell, Rust for XynScript/services. Choose UI toolkit after editor integration; don't run two full UI frameworks unnecessarily. |
+| 004 | Pending spike | Maolan preferred; SoundCraft/Transit related alternatives; Tracktion fallback; Sushi reference/contingency. One primary engine by Dec 15; evidence gates below. |
+| 005 | Accepted direction | Rust-first Xyn-owned core, adapters, shell, TUI, language and services. Evaluate Iced/egui for GUI; Ratatui/Crossterm for TUI. C/C++ compatibility bridges require ADR and safe boundaries. |
 | 006 | Accepted direction | DAW is OS experience, not separate product. KDE/Wayland foundation with integrated Music shell; ordinary supporting app windows available without a separate desktop mode. Custom compositor deferred. |
-| 007 | Proposed | Local versioned control protocol (Unix socket, framed JSON-RPC or protobuf); gRPC adapter for Sushi; no direct remote engine port on LAN. |
+| 007 | Proposed | Local versioned control protocol (Unix socket, framed JSON-RPC or protobuf); gRPC only if Sushi selected; no direct remote engine port on LAN. |
 | 008 | Proposed | Canonical logical model with stable UUIDs and independent file format; backend maps IDs to engine IDs. Engine may own derived runtime state; never two authoritative project models. |
 | 009 | Accepted direction | Project version pins via Nix, separate mutable project/assets and backup; no automatic project code execution. |
 | 010 | Accepted direction | Open source, upstream-first; no embedded products, no mandatory proprietary DAW/paid dependency. Copyleft review before distributing. |
@@ -43,19 +43,22 @@ One persistent per-user service owns authoritative project state, commands, engi
 | 014 | Proposed | P0 functionality gate dominates date; April 30 candidate, preview if not ready. |
 | 015 | Accepted direction | One Music operating environment. Musical views share transport/project state; optional audio performance presets change audio settings only. No alternate OS modes or mode manager in v1. |
 
-## Engine selection
+## Engine selection — Rust-first (supersedes the earlier two-engine shortlist)
 
-### Sushi (Elk Audio)
+### Maolan (preferred spike)
+[Engine](https://github.com/maolan/engine) · [DAW](https://github.com/maolan/maolan) · [documentation](https://doc.maolan.rs/) · [crate](https://docs.rs/crate/maolan-engine/latest). Upstream describes a modular Rust engine with audio/MIDI tracks, recording/export, routing, automation and isolated CLAP/VST3/LV2 processes on Unix. Investigate reusing existing GUI/editor host and command-line components. Native Linux editors, X11/XWayland focus and resizing, shared-memory worker deadlines, transport, delay compensation and state cloning must be demonstrated. Do not infer production maturity from the README. Audit exact BSD license and all dependencies at the selected revision.
 
-Use the upstream Linux desktop build with JACK, RPC and test configurations. Sushi has an API-oriented headless host, VST3/LV2, native gRPC/OSC/MIDI control, timing facilities and desktop JACK backend. Upstream documentation explicitly says plugin native editors are not displayed. Existing Sushi GUI/Web UI are controllers, not embedded plugin editors. It is not a complete timeline editor or pattern DAW. Do not equate Elk embedded real-time results with x86 desktop. Prototype GUI editor ownership/lifecycle, transport, sample and MIDI playback, recording and latency compensation; budget for missing functionality. Avoid RASPA, Sensei, Yocto, embedded hardware in v1. Upstream links [R01–R09](11-references.md).
+### SoundCraft / Transit (second candidate family)
+[SoundCraft](https://github.com/storytold/soundcraft) · [roadmap](https://github.com/storytold/soundcraft/blob/main/ROADMAP.md) · [Transit](https://github.com/transit-audio/transit). Both are Rust DAWs; Transit identifies itself as a fork of SoundCraft with a diverging engine and inherited plugin hosts. Record shared lineage; do not count their shared code or tests as independent proof. First audit both crate layouts and Linux backend/editor support; run one full spike on the stronger candidate, and only a differential spike on the other when it can resolve a material gap. Verify recording, automation, MIDI, transport, compensation, rendering, native editor lifecycle and headless extraction. Roadmap items are not implemented capabilities. Transit explicitly calls itself alpha. Verify license at pin; assess SoundCraft clean-room provenance and avoid importing proprietary assets or reverse-engineered code of uncertain rights.
 
-### Tracktion Engine
+### Tracktion Engine (C++ fallback)
+[Tracktion](https://github.com/Tracktion/tracktion_engine), [JUCE](https://github.com/juce-framework/JUCE). Established sequenced document/clip/recording/automation and native hosting framework. Keep a bounded fallback spike. If Rust candidates fail hard gates, a narrow C ABI or separate C++ service may wrap Tracktion; Rust still owns Xyn API, UI, project orchestration and services. Tracktion GPLv3+ / commercial and JUCE pinned terms require review. No rewriting mature functionality solely for language purity.
 
-JUCE module with sequenced document model, recording, clips, automation, rendering, plugin hosting, delay compensation and clip launching documented upstream. Custom user-facing UI and control service required. Native editor lifecycle, process separation, state cloning and Linux Wayland/XWayland compatibility still need tests. Engine's GPLv3+ or commercial license and the chosen JUCE version must be evaluated. Reuse engine's timeline/undo/playback machinery rather than rewriting. Link [R10–R14](11-references.md).
+### Sushi / Firewheel and other building blocks
+[Elk Sushi](https://github.com/elk-audio/sushi) is a C++ API-oriented headless host with gRPC/OSC/JACK; upstream native plugin GUI gap and missing full DAW timeline make it a reference/contingency, not default. Preserve Elk links and upstream contribution opportunities. [Firewheel](https://github.com/BillyDM/firewheel) is a Rust audio graph building block, not a complete DAW; [CPAL](https://github.com/RustAudio/cpal) and [FunDSP](https://github.com/SamiPerttu/fundsp) may fill scoped gaps. Do not introduce a second engine or build a full engine from scratch for April. See [catalogue](11-references.md).
 
 ### Comparison plan (Dec 7–15)
-
-Same plugin binaries, same build machine/guest, reference WAV/MIDI, same sample rate/block size, logs and UI screenshot. First hard gates: build cleanly from pinned source; play/render sample and MIDI; host and display a Linux VST3 native editor and change a parameter; serialize/restore state; capture input; safe restart; license path documented. Score 0–5 on each criterion after gates, multiply by weight: native editor & plugin lab 25%, recording/timeline/automation 25%, persistent API architecture 20%, RT reliability/diagnostics 15%, maintenance and implementation effort 10%, licensing fit 5%. Scores require evidence, not assumptions; no winner declared yet. If neither passes, prototype Ardour adaptation or a JUCE AudioPluginHost-based minimal lab, and replan timeline. If Sushi fails GUI/timeline effort, prefer Tracktion with Xyn service wrapper. If Sushi succeeds, fork only missing pieces and submit general fixes upstream. Do not ship both engines unless an ADR demonstrates independent system processing use case, clock ownership, latency budgets and operational benefits.
+Same locked fixture plugins, WAV/MIDI, guest, rate, block and expected outputs. Hard gates: reproducible pinned Linux build; audio/MIDI playback and render; real native VST3 editor and parameter change; state roundtrip; input capture; restart/reconnect proof; viable license path. Record partial/blocked/failed separately, with log, screenshot, render and source commit. Evaluate sidechain, plugin delay compensation, automation/timeline, plugin crash isolation and deadline behavior; a gap must have a credible bounded implementation/test estimate before acceptance. Score only gate-passing engines 0–5, normalized weighted total: plugin/editor lab 25%, recording/timeline/automation 25%, persistent API 15%, RT reliability/diagnostics 15%, maintenance/delivery effort 10%, Rust integration and safety 5%, licensing fit 5%. No unmeasured scores. VM results are functional only. Prefer Rust when gates and practical workload are comparable; do not select an unusable Rust engine just for Rust. Architect records ADR 004 and obtains owner approval by Dec 15; otherwise select fallback if qualified, or release preview/replan if no candidate qualifies. Use one primary engine; any second requires explicit independent use case, timing budget, license and ADR. Keep shared API and project state independent of backend.
 
 ## Processes, data and ownership
 
@@ -74,13 +77,13 @@ Same plugin binaries, same build machine/guest, reference WAV/MIDI, same sample 
 ## Repository layout (target)
 
 ```
-flake.nix / flake.lock / AGENTS.md / CLAUDE.md
+flake.nix / flake.lock / Cargo.toml / Cargo.lock / rust-toolchain.toml / AGENTS.md / CLAUDE.md
 hosts/{vm,desktop,iso}/
 modules/{audio,desktop,services,security}/
 packages/{engine,shell,script,recall,trace,lab}/
 engine/{adapters,rt,tests}/
 core/{model,commands,storage}/
-shell/{compose,arrange,session,mixer,patch,terminal}/
+shell/{compose,arrange,session,mixer,patch,terminal,tui}/
 xynscript/{lexer,parser,units,runtime,repl}/
 services/{recall,trace,runtime,lab}/
 contracts/  docs/  phases/  examples/

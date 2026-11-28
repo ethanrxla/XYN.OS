@@ -29,13 +29,13 @@ flowchart LR
 
 ### Critical path and parallel work
 
-Boot/build → engine/native editor → control contract/model → mixer/step/piano roll → arrangement/recording → safe persistence/export → OS integration/installer → native validation. Recall/Trace, DSL parser, test fixture design and UI wireframes can start in parallel once contract and boundaries are agreed. Do not build complex live scenes before core tests pass. AI, Grid and non-musical OS modes are excluded from v1 regardless of schedule. By Jan 15 if core recording/timeline feasibility is weak, reduce UI complexity and prioritize supported engine features; by Feb 28 if no complete song workflow, cut P1s; Mar 31 freeze; Apr 30 label preview if P0 blockers remain. Engine selection should favor actual reuse and sustainable maintenance rather than aesthetic preference.
+Boot/build → engine/native editor → control contract/model → mixer/step/piano roll → arrangement/recording → safe persistence/export → OS integration/installer → native validation. Recall/Trace, DSL parser, test fixture design and UI wireframes can start in parallel once contract and boundaries are agreed. Do not build complex live scenes before core tests pass. AI, Grid and non-musical OS modes are excluded from v1 regardless of schedule. By Jan 15 if core recording/timeline feasibility is weak, reduce UI complexity and prioritize supported engine features; by Feb 28 if no complete song workflow, cut P1s; Mar 31 freeze; Apr 30 label preview if P0 blockers remain. Engine selection should favor qualified Rust engines, actual reuse and sustainable maintenance; Rust preference does not waive hard gates.
 
 ## Risks and mitigation
 
 | Risk | Trigger | Mitigation / owner |
 |---|---|---|
-| Sushi native editor gap | No native UI/recording path by Dec 15 | Tracktion or alternative; avoid rewriting host; A/E |
+| Rust engine maturity / native editor gap | No qualified Rust engine by Dec 15 | Qualified Tracktion fallback or preview/replan; avoid rewriting host; A/E |
 | License conflict with RXLA | No clear proprietary distribution path | open test plugin, private experiments, clarification/alternative; A/P |
 | Scope too wide | Two successive milestone misses | cut P1 (live, CLAP, MIDI Recall, advanced editing/audio presets), protect P0; A |
 | VM hides timing issues | native xruns / poor latency | native test by March, conservative buffer, characterize driver; E/Q |
@@ -49,3 +49,5 @@ Boot/build → engine/native editor → control contract/model → mixer/step/pi
 ## Milestone review template
 
 Date, tag/commit, owner, passed T IDs, pending T IDs, demo/video or logs, outstanding risks, licenses, decision (continue / reduce scope / preview / delay), next owner. P0 requirement traceability in docs/01-product.md and test matrix docs/10-verification.md. No milestone marked complete simply because calendar date arrived.
+
+December includes a Rust toolchain/ABI gate; January adds a basic keyboard-first TUI if core command parity passes. Keep graphical production workflow and audio reliability above TUI polish. T23–T26 are additional traceable checks. No new operating modes.

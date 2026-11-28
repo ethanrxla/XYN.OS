@@ -7,7 +7,7 @@ Research snapshot: 28 November 2026. **Verified** means the linked primary repos
 | ID | Project / links | Disposition / relevant capability | Status |
 |---|---|---|---|
 | R01 | [Elk Audio organization](https://github.com/elk-audio), [docs](https://elk-audio.github.io/elk-docs/), [forum](https://forum.elk.audio/) | upstream collaboration, not whole embedded OS | Verified docs |
-| R02 | [Sushi](https://github.com/elk-audio/sushi), [overview](https://elk-audio.github.io/elk-docs/html/sushi/sushi_overview.html), [releases](https://github.com/elk-audio/sushi/releases) | primary spike/fork candidate; headless JACK, gRPC/OSC, plugins | Verified |
+| R02 | [Sushi](https://github.com/elk-audio/sushi), [overview](https://elk-audio.github.io/elk-docs/html/sushi/sushi_overview.html), [releases](https://github.com/elk-audio/sushi/releases) | architectural reference/contingency; headless JACK, gRPC/OSC, plugins | Verified |
 | R03 | [ElkPy](https://github.com/elk-audio/elkpy), [ElkCpp](https://github.com/elk-audio/elkcpp), [gRPC API](https://github.com/elk-audio/sushi-grpc-api) | reuse control clients/proto, pin compatible versions | Verified ElkPy/proto mention; ElkCpp reference |
 | R04 | [Sushi GUI](https://github.com/elk-audio/sushi-gui), [Sushi Web UI](https://github.com/elk-audio/sushi-webui) | examples of remote control; not native plugin editor hosting | Verified |
 | R05 | [TWINE](https://github.com/elk-audio/twine) | RT threading candidate if Sushi requires; no independent import until needed | Reference |
@@ -15,7 +15,7 @@ Research snapshot: 28 November 2026. **Verified** means the linked primary repos
 | R07 | [Running Elk on computer](https://elk-audio.github.io/elk-docs/html/intro/getting_started_with_development_kit_software.html), [examples](https://elk-audio.github.io/elk-docs/html/sushi/elk_examples_overview.html) | initial smoke tests, desktop JACK | Verified |
 | R08 | [Building plugins for Elk](https://elk-audio.github.io/elk-docs/html/embedded/building_plugins_for_elk.html) | native editor gap and timing API; no embedded work | Verified |
 | R09 | [Elk licensing](https://elk-audio.github.io/elk-docs/html/intro/license.html) | AGPL/commercial and hosted plugin guidance | Verified |
-| R10 | [Tracktion Engine](https://github.com/Tracktion/tracktion_engine), [features](https://github.com/Tracktion/tracktion_engine/blob/develop/FEATURES.md), [developer site](https://www.tracktion.com/develop/tracktion-engine) | alternative primary engine, sequenced document model, recording, clips and delay compensation | Verified |
+| R10 | [Tracktion Engine](https://github.com/Tracktion/tracktion_engine), [features](https://github.com/Tracktion/tracktion_engine/blob/develop/FEATURES.md), [developer site](https://www.tracktion.com/develop/tracktion-engine) | C++ fallback engine, sequenced document model, recording, clips and delay compensation | Verified |
 | R11 | [Tracktion license](https://github.com/Tracktion/tracktion_engine/blob/develop/LICENSE.md), [forum](https://forum.juce.com/c/tracktion-engine) | GPLv3+ or commercial; review transitive dependencies | Verified license |
 | R12 | [JUCE](https://github.com/juce-framework/JUCE), [license](https://github.com/juce-framework/JUCE/blob/master/LICENSE.md), [docs](https://docs.juce.com/), [licensing](https://juce.com/legal/) | framework, native plugin hosting fallback; AGPL/commercial | Verified repo; full license audit pending |
 | R13 | [pluginval](https://github.com/Tracktion/pluginval), [releases](https://github.com/Tracktion/pluginval/releases) | reuse validation CLI and CI | Verified |
@@ -34,7 +34,7 @@ Research snapshot: 28 November 2026. **Verified** means the linked primary repos
 | R21 | [PipeWire](https://gitlab.freedesktop.org/pipewire/pipewire), [docs](https://docs.pipewire.org/), [tools](https://docs.pipewire.org/pages.html) | system audio graph, diagnostics, JACK/Pulse compatibility | Verified docs |
 | R22 | [WirePlumber](https://gitlab.freedesktop.org/pipewire/wireplumber), [docs](https://pipewire.pages.freedesktop.org/wireplumber/) | session manager/device policies | Reference |
 | R23 | [ALSA](https://www.alsa-project.org/), [JACK](https://jackaudio.org/), [jack-example-tools](https://github.com/jackaudio/jack-example-tools) | hardware/compatibility and latency tools | Reference |
-| R24 | [KDE Plasma](https://invent.kde.org/plasma/plasma-desktop), [GitHub mirror](https://github.com/KDE/plasma-desktop), [Qt](https://doc.qt.io/qt-6/), [Wayland](https://wayland.freedesktop.org/) | initial desktop/GUI; evaluate Qt vs JUCE | Reference |
+| R24 | [KDE Plasma](https://invent.kde.org/plasma/plasma-desktop), [GitHub mirror](https://github.com/KDE/plasma-desktop), [Qt](https://doc.qt.io/qt-6/), [Wayland](https://wayland.freedesktop.org/) | initial desktop foundation; Qt/JUCE upstream compatibility only; Rust GUI preferred | Reference |
 | R25 | [Smithay](https://github.com/Smithay/smithay), [Tauri](https://github.com/tauri-apps/tauri) | optional custom compositor/alternative UI; deferred | Reference |
 | R26 | [systemd](https://github.com/systemd/systemd), [resource control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html), [Linux RT](https://docs.kernel.org/core-api/real-time/index.html) | service lifecycle, cgroups and scheduling | Reference |
 | R27 | [Caracal OS](https://caracal-os.org/), [repo](https://github.com/caracal-dev/caracal), [FAQ](https://caracal-os.org/faq/) | Fedora Kinoite/bootc immutable studio and curated installer inspiration; not base | Verified |
@@ -80,3 +80,20 @@ All R48–R53 are reference-only in this pass; no claims that their proprietary 
 ## Founder ecosystem — no external repo links supplied
 
 RXLA: Eggplant EQ, Coconut Compressor, Robot Reverb, Snake Synth, Beetle Bus, Ape Automation. Xynprize: Ramwarden resource management, Threatwarden security, AI Studio, ScholarCal. Non-audio Xynprize product integrations are deferred beyond v1; no implementation tasks. RXLA testing and conditional Ape Automation mapping remain music-scope goals; use open equivalent plugins in public CI. Owner supplies authorized source links and licensing separately. No private repo searched or changed.
+
+## Rust-first additions (revision 0.3)
+| ID | Project / links | Intended use / status |
+|---|---|---|
+| R54 | [Maolan Engine](https://github.com/maolan/engine), [crate docs](https://docs.rs/crate/maolan-engine/latest), [Maolan GUI](https://github.com/maolan/maolan), [manual](https://doc.maolan.rs/) | Preferred engine spike; indexed upstream docs inspected; actual build and license pin pending |
+| R55 | [SoundCraft](https://github.com/storytold/soundcraft), [roadmap](https://github.com/storytold/soundcraft/blob/main/ROADMAP.md) | Related candidate family; indexed upstream repo inspected; roadmap not evidence of implementation |
+| R56 | [Transit](https://github.com/transit-audio/transit) | SoundCraft-derived alpha DAW; upstream README confirms fork and inherited hosts; differential Linux evaluation |
+| R57 | [Firewheel](https://github.com/BillyDM/firewheel), [CPAL](https://github.com/RustAudio/cpal), [FunDSP](https://github.com/SamiPerttu/fundsp) | Audio graph/device/DSP building blocks; references, not selected full engine |
+| R58 | [Symphonia](https://github.com/pdeljanov/Symphonia), [PipeWire-rs](https://gitlab.freedesktop.org/pipewire/pipewire-rs), [Hound](https://github.com/ruuda/hound) | Decode, audio graph bindings, WAV fixtures; reference |
+| R59 | [Iced](https://github.com/iced-rs/iced), [egui](https://github.com/emilk/egui), [wgpu](https://github.com/gfx-rs/wgpu) | GUI candidates; choose one, benchmark editor lifecycle; reference |
+| R60 | [Ratatui](https://github.com/ratatui/ratatui), [manual](https://ratatui.rs/), [Crossterm](https://github.com/crossterm-rs/crossterm) | TUI candidate; Ratatui documentation inspected; verify terminal backends |
+| R61 | [Tokio](https://github.com/tokio-rs/tokio), [Serde](https://github.com/serde-rs/serde), [Rust API guidelines](https://rust-lang.github.io/api-guidelines/) | Control plane, serialization; not RT; reference |
+| R62 | [Cargo book](https://doc.rust-lang.org/cargo/), [Rust Nomicon](https://doc.rust-lang.org/nomicon/), [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), [RustSec](https://rustsec.org/) | Toolchain, FFI review, security/license CI; reference |
+| R63 | [Clap CLI](https://github.com/clap-rs/clap), [reedline](https://github.com/nushell/reedline), [ringbuf](https://github.com/agerasev/ringbuf) | CLI parser (not audio CLAP), REPL and bounded ring candidate; reference |
+| R64 | [Smithay](https://github.com/Smithay/smithay) | Rust compositor reference; deferred beyond v1; do not implement custom compositor |
+
+All additions are candidates, not dependencies already installed. No engine was compiled or benchmarked for this revision. Exact revisions and legal terms remain Phase 1 work.

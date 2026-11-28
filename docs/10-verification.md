@@ -37,3 +37,11 @@ Baseline native 48 kHz, 64/128 samples, fixed device, exact kernel/drivers and p
 - Reproducible source and artifact checksums, installer and supported hardware matrix, documented minimum requirements, licensing review + notices + SBOM, release notes and backup/rollback instructions.
 - Public open test project, XynScript reference, basic tutorial, known plugin limits, issue reporting with sanitized logs. No RXLA redistribution without approval.
 - Owner and QA sign off release candidate, rollback path and published commit; April 30 not a hard obligation to release broken software.
+
+## Rust-first and TUI gates
+| ID | Test | Pass criterion |
+|---|---|---|
+| T23 | Rust build and safety audit (P0) | Locked workspace builds; fmt/clippy/test pass for shipped feature set; unsafe/FFI inventory and ADR for non-Rust Xyn code; no unaudited unwind across ABI. |
+| T24 | TUI command/state parity (P1) | Keyboard-only track select, gain, insert/remove, step toggle, command completion and undo match GUI/API state; resize and exit restore terminal; native plugin editors remain available in graphical session. |
+| T25 | Engine decision evidence (P0) | Shared fixture runs and capability gaps recorded for Maolan, SoundCraft/Transit family, Tracktion fallback as applicable; selected engine passes hard gates, ADR approved. No false independence or timing claims. |
+| T26 | RT Rust boundary regression (P0) | Instrumented test checks no Xyn-owned allocation/free/blocking in callback, bounded event queue overflow behavior, worker timeout, panic policy and off-thread reclamation. Native stress remains T16. |

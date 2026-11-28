@@ -16,3 +16,5 @@
 | Feb 22–28 | F10 all | End-to-end song: drums/MIDI, guitar or vocals, insert EQ/comp and reverb send, automation, bounce and listen. | T09/T10/T11/T12/T22; tag 0.3; review scope. |
 
 **Dependencies:** F01/F02→F04/F07/F10; F03→F05; F04→F08. If USB passthrough unavailable, virtual input fixture for functional test and label physical test pending. By Feb 28 if complete song workflow fails, cut P1 live scene view, advanced editing, CLAP and MIDI Recall first; keep safe recording/export. No GPU DSP or hardware products.
+
+Rust RT addendum: review preallocated queues, worker deadline handling, deferred destruction and panic/FFI boundaries (T26). Keep Recall/Trace in Rust control-plane services. Do not implement advanced TUI panels at expense of recording and export.

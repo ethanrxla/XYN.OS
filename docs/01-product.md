@@ -56,3 +56,6 @@ Minimum April release: a usable personal studio plus reproducible install, plugi
 - Live user launches scenes with a MIDI controller, records arrangement; if not ready in v1, timeline production remains intact.
 - User hears selected browser audio, opens Recall, auditions and samples a recent range (only authorized sources; use recordings lawfully).
 - User opens an old project with pinned build references; missing plugin is explicit, original state preserved, optional dry/frozen fallback and migration on a copy.
+
+## Rust-first implementation requirement (LANGSYS-01, P0)
+Xyn-owned engine adapters, canonical project service, graphical shell, CLI/TUI, XynScript, Recall, Trace, runtime and Lab SHOULD use Rust; exceptions require an ADR demonstrating reuse, compatibility or delivery need. Existing NixOS and native plugin dependencies are exempt; no Linux kernel or RXLA rewrite. The engine preference is Rust, subject to the native-editor, recording and reliability gates. TUI-01 (P1): accessible keyboard-first full-screen terminal client with live transport, track meters, FX operations, step grid and REPL; basic command prompt remains P0 under LANG-01/02. Graphical studio remains the default boot experience; terminal is an integrated view, not a new mode.

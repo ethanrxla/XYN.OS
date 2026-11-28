@@ -26,3 +26,9 @@ Architect (A) owns decisions, API and merge queue; OS (O) owns flakes/packaging/
 ## Definition of done
 
 A task is complete only if its acceptance criteria pass, artifacts are reproducible from source, no license/security/RT regressions are introduced, tests and documentation are checked in, and the reviewer approves. For tasks that require manual listening/physical hardware, label results pending until human verification. If blocked, record the blocker and propose a smaller safe next step rather than claiming success.
+
+## Rust-first mandate (revision 0.3)
+
+7. Write new Xyn-owned core, services, engine adapters, XynScript, CLI/TUI and graphical shell in Rust by default. Read docs/13-rust-tui.md. Keep Nix configuration in Nix; reuse upstream C/C++ dependencies without gratuitous rewrites. C++ engine fallback or foreign-code adapters require a reviewed ADR; do not force an RXLA rewrite. Audit unsafe/FFI boundaries and keep all control-plane work off audio threads.
+8. Evaluate Maolan first, SoundCraft/Transit as a related candidate family, Tracktion as fallback; Sushi is a reference/contingency. Do not choose by language alone or treat forks as independent evidence. Use shared fixtures and the December scorecard. No runtime engine selected yet.
+9. Keep the TUI a client of the same API. It must never own transport, block DSP or replace the graphical native plugin editor. TUI polish is secondary to the music workflow. Pin Cargo.lock/toolchain and provide actual fmt/clippy/test/build evidence; disclose missing hardware tests.

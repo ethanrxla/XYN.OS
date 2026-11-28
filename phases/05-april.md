@@ -21,3 +21,5 @@
 - Backup and restore guidance, security/contact policy, upstream acknowledgements, no proprietary RXLA bundle unless licensed/approved.
 
 **Go/no-go:** no P0 blockers, no known data loss, unsafe feedback or core security issue, documented native stability, user can complete song and plugin test. If April is missed, release a labeled preview only if safe and useful; do not call incomplete software stable v1. Post-v1 roadmap includes advanced live workflow, deeper Nix archive/history, CLAP/LV2 if deferred, plugin isolation, Windows plugin bridge, broader audio hardware support; non-musical modes, AI and distributed compute are outside v1 and require a separate future scope decision.
+
+Release gate includes T23, T25, T26 and T24 if TUI shipped. Audit Rust/Cargo SBOM, unsafe/FFI inventory, pinned engine licenses and inherited SoundCraft/Transit provenance. No claims that memory-safe code guarantees low latency or plugin sandbox security.

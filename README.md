@@ -1,6 +1,6 @@
 # XynOS — technical specification & implementation programme
 
-**Revision:** 0.2 / 28 November 2026 — music-only scope  
+**Revision:** 0.3 / 28 November 2026 — Rust-first, music-only scope  
 **Target:** v1.0, 30 April 2027 (conditional release gate)  
 **Status:** proposed engineering baseline, not an implemented OS.  
 **Product:** XynOS — the computer is the studio.
@@ -44,6 +44,7 @@ How to contribute: [CONTRIBUTING.md](CONTRIBUTING.md).
 | [10 Verification & release](docs/10-verification.md) | Acceptance tests, benchmarks, release checklist |
 | [11 References & upstream catalogue](docs/11-references.md) | Repositories, official docs, design references and verification status |
 | [12 Roadmap & dependency plan](docs/12-roadmap.md) | Schedule, agent ownership, critical path, risk and scope fallback |
+| [13 Rust engineering & TUI](docs/13-rust-tui.md) | Cargo workspace, safety, terminal interaction and toolkit evaluation |
 | [Contracts](contracts/control-api.md) | Proposed stable API contract / command semantics |
 | [Example scripts](examples/beat.xyn) | Illustrative language samples; not executable yet |
 | [December](phases/01-december.md) | Foundation and engine selection |
@@ -54,11 +55,13 @@ How to contribute: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Decisions at a glance
 
-- **Confirmed direction:** NixOS base, upstream-first, open source, music-only desktop, DAW is the OS, no physical hardware product, no requirement to buy another DAW, Windows + WSL2 development with a separate regular VM.
+- **Confirmed direction:** Rust-first Xyn-owned code, NixOS base, upstream-first, open source, music-only desktop, DAW is the OS, no physical hardware product, no requirement to buy another DAW, Windows + WSL2 development with a separate regular VM.
 - **Preferred integration:** Musnix (import), PipeWire + WirePlumber (reuse), KDE Plasma (initial desktop foundation), Nix flakes (pin dependencies), one primary audio engine (select by Dec 15).
-- **Candidate, not approved:** fork Sushi on Linux if the editor and sequencer gaps are tractable; Tracktion Engine is the alternative and likely faster route to complete DAW functionality. Avoid two project engines by default.
+- **Candidate, not approved:** Maolan Engine first; SoundCraft and its derivative Transit as the second candidate family; Tracktion Engine as a C++ fallback; Sushi as an architectural reference and contingency. One engine only, evidence gate Dec 15.
 - **Release discipline:** April date is a goal, not a forecast or permission to ship unsafe audio/storage code. If essential gates fail, label the release preview/beta or delay v1.0.
 
 ## Reading conventions
 
 **MUST** = baseline requirement; **SHOULD** = target unless documented trade-off; **MAY** = optional. P0 = release-critical; P1 = target for April but may be cut; P2 = post-v1. All proposed APIs, schemas, commands using `xyn`, and UI wireframes are design contracts, not existing working software. Public links are collected in the reference catalogue with verification notes. Exact revisions and license compliance are to be locked during Phase 1; no third-party code is bundled here.
+
+Rust is the default for new Xyn-owned code, not a requirement to rewrite Linux, Nix, PipeWire, KDE or existing RXLA plugins. Any C/C++ bridge must be justified by an ADR. XynShell includes an optional keyboard-first terminal UI (TUI) with the same control API as the graphical music workspace. See the new Rust/TUI specification. Revision 0.3 supersedes earlier engine and toolkit preferences.

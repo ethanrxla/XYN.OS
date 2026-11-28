@@ -18,3 +18,5 @@
 | Jan 29–31 | J12 all | Founder makes beat from blank project, mixes with RXLA/open fixture, saves and reopens; tag 0.2. | T05–T08 evidence; manual usability notes and February handoff. |
 
 **Dependencies:** J01→J03/J04/J05/J07/J10; J02→J06→J08/J11. UI and language may use mock API while engine work ongoing. At Jan 15 review timeline recording feasibility and reduce advanced GUI work if needed. **Cut first:** advanced piano-roll tools, randomization, arbitrary scripting, clip warping. Required core steps, notes, routing, inserts, terminal, save/reopen.
+
+Rust implementation addendum: use shared crates for model, API, parser and UI actions; add Ratatui TUI step grid/mixer, keyboard navigation, live transport and completion after basic REPL passes (T24 P1). No new audio engine or local terminal project state. Test terminal resize/exit and GUI/CLI/TUI parity. Keep beat milestone and core tests unchanged.

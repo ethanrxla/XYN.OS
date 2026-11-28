@@ -1,6 +1,6 @@
 # Draft contract — Xyn Control API v0
 
-Status: design draft to ratify in December before parallel integration. Transport local Unix socket with framed JSON-RPC candidate, or protobuf if team chooses. Version handshake, max message size, peer credentials, structured errors, per-user authorization. Socket in `$XDG_RUNTIME_DIR/xyn/` mode 0600. No public TCP listener. Engine adapter is private; no UI directly issues Sushi RPC.
+Status: design draft to ratify in December before parallel integration. Transport local Unix socket with framed JSON-RPC candidate, or protobuf if team chooses. Version handshake, max message size, peer credentials, structured errors, per-user authorization. Socket in `$XDG_RUNTIME_DIR/xyn/` mode 0600. No public TCP listener. Engine adapter is private; no UI or TUI directly calls the selected engine or Sushi RPC.
 
 ## Objects
 
@@ -30,3 +30,5 @@ Result `{requestId, status: accepted|applied|failed, revision, result?, error?}`
 | audio.preset.set; trace.snapshot | optional audio-only settings preset; defer disruptive changes, preserve project; truthful device and graph stats |
 
 Batch operations stage all reversible changes, validate and commit as one revision; if any validation/load fails, revert staged state and preserve live graph. Side effects (record, export, external file write) must not occur inside reversible atomic batch. `expectedRevision` handles concurrent GUI/terminal operations. Tests: duplicate ID, stale revision, plugin ambiguity, cancellation, graph cycles, undo/redo and save/reopen, engine restart, GUI/CLI parity, bounded message size and unauthorized access. Ratify engine capabilities and protocol schema before implementation. No implemented endpoint is implied by this file.
+
+Rust typed command/event structures are the implementation default; wire schema stays language-neutral and versioned. All clients, including Ratatui TUI, use the same snapshot/delta, command IDs and undo semantics. No Rust ABI across process boundaries; use versioned IPC or narrow reviewed C ABI.

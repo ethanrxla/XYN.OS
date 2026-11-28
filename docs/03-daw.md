@@ -45,3 +45,6 @@ Patch visual graph with typed ports (audio/MIDI/control), drag link, show valid 
 ## Customization and accessibility
 
 Global command palette and terminal, shortcut mapping (proposed Super+R Recall, Super+M mixer, Super+P piano roll, Super+T terminal; check collisions with KDE), named layouts, theme tokens, high DPI, multi-monitor, MIDI mapping, user scripts, per-view layouts and audio device/preset settings. One action registry gives UI labels/help and CLI completions. Avoid mapping shortcuts that conflict with ordinary OS controls; allow explicit overrides. Native plugin editors may be separate windows; handle focus, DPI, close/reopen and XWayland. UI feedback for async operations, error/rollback, dirty project state, audio device disconnect and missing plugin. Never indicate recording/playing until confirmed by engine event.
+
+## Rust shell and terminal UI
+Evaluate Iced and egui/wgpu with native editor windows, DPI, keyboard focus and accessibility on the KDE/Wayland base; use one toolkit after spike. XynShell remains graphical by default. A Ratatui/Crossterm full-screen terminal view provides keyboard-first mixer, meters, step grid, plugin list, command history and inspect panels, with an ordinary text REPL fallback. It is a projection of the same project, not a separate sequencer. See [Rust/TUI](13-rust-tui.md).

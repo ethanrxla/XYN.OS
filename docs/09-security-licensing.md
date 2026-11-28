@@ -36,3 +36,5 @@ Recall privacy: selected sources only, explicit indicator and off/clear; microph
 ## Cost policy
 
 Target zero additional software license cost for core open-source dev/production. Existing Windows/hardware/agent subscription not assumed free; storage, electricity, CI, distribution, commercial plugin obligations may cost money. Use local builds and open fixtures; no paid service procurement without approval. No hardware product development.
+
+Rust candidate licenses must be verified against exact locked commits: Maolan is reported BSD-2-Clause; SoundCraft/Transit report permissive MIT/Apache-2.0 terms, but confirm root, individual crates, inherited sources, SDKs and assets before importing. Ratatui, Crossterm, Iced, egui and other crates must enter the SBOM with SPDX/license evidence. Rust memory safety is not plugin process isolation or a legal boundary. Audit unsafe/FFI blocks, panic/unwind behavior, shared-memory validation and third-party plugin processes; cargo audit/deny or equivalent pinned tools augment, not replace, review. No final Xyn license selection until upstream dependency analysis.
