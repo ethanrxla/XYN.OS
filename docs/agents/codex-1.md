@@ -83,3 +83,21 @@ Effect chain edits retain stable instance IDs and use zero-based processing slot
 - Rust 1.99.1 formatting, Clippy with warnings denied and the locked build passed. The locked workspace suite passed 33 tests, with zero failures.
 - Added `proptest` 1.12.0 as a dev dependency with only its `std` feature enabled. Verified an MIT option in proptest and newly locked dependencies (autocfg, cfg-if, chacha20, core_detect, cpufeatures, getrandom, num-traits, r-efi, rand, rand_core, rand_xorshift, regex-syntax and unarray). No engine trait change in 08.
 - Pending: Claude runs `scripts/check` and opens the stacked draft PRs. No native engine behavior or timing was tested. Paused before 09 for Ethan to set xhigh effort.
+
+### Chain 09 done
+
+- Branch `codex/c1-rt-boundary`, stacked on 08 at `582e15f`. Implementation `fa13efc`. Updated the RT queue API, count-instrumented tests, mock Criterion benchmark, Cargo manifest and lockfile, and Control API contract.
+- The drain now borrows its callback as `&mut FnMut` so it cannot drop captured resources. The saturation test completes with no peer running and detects no heap allocation or free. The reclamation test passes the endpoints and preallocated callback state back to control and observes both frees there. Reviewed the pinned rtrb push, pop and capacity paths for bounded index and atomic operations.
+- Deliberately inserting one heap allocation per processed command made the drain regression fail (2 allocations, 8 bytes). Removing the injection restored the pass. All three RT tests passed in debug and release. Rust 1.99.1 workspace fmt, Clippy with warnings denied and the locked build passed. The full locked suite passed 35 tests, zero failed.
+- Dev dependencies `allocation-counter` 0.8.1 and `criterion` 0.8.2 offer MIT. Checked all 35 newly locked manifests. The three ciborium crates declare Apache-2.0 only. The other new packages offer an MIT option. These licences are compatible with AGPL-3.0-or-later.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PR. Native scheduling, audio and plugin timing, and production adapter behavior are unverified. No engine trait change or new decision needed. Revert the implementation commit to roll back. Paused before 10.
+
+**Mock-only latency** on Codex Cloud, x86_64 AMD EPYC 9V74, Rust 1.99.1 optimized build. Three consecutive runs of `cargo bench -p xyn-control --bench control_latency --locked --offline`. Each ran Criterion with 30 samples, then timed 10,000 individual JSON gain edits on a 16-track session with prefilled history and receipts. The mock applied and acknowledged through the SPSC inline. These figures omit socket I/O, device and plugin work, thread scheduling and audio-block wait.
+
+| Run | p50 (ms) | p95 (ms) | p99 (ms) |
+|---:|---:|---:|---:|
+| 1 | 0.014271 | 0.014952 | 0.032629 |
+| 2 | 0.014352 | 0.015022 | 0.029314 |
+| 3 | 0.014332 | 0.015023 | 0.028843 |
+
+The mock p95 was below the 50 ms guideline in all three runs.
