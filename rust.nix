@@ -61,6 +61,7 @@ in
     cargoBuildFlags = [ "--workspace" ];
     cargoTestFlags = [ "--workspace" ];
     meta.description = "XynOS Rust workspace";
+    meta.license = lib.licenses.agpl3Plus;
   };
 
   fmt = cargoCheck "fmt" [ rustfmt ] "cargo fmt --all -- --check";

@@ -11,6 +11,12 @@ Read [AGENTS.md](AGENTS.md) first. It is binding for people and agents alike. Th
 - New Xyn-owned code is Rust (AGENTS rule 7). No `unsafe` outside small reviewed modules; the
   workspace forbids it by default. Nothing that allocates, locks or blocks runs on an audio thread.
 
+## Licence
+
+XynOS is licensed AGPL-3.0-or-later ([LICENSE](LICENSE), [ADR 018](docs/adr/018-license.md)). By
+sending a pull request you license your change under the same terms. Third-party code keeps its
+own licence and needs the provenance note required by AGENTS rule 2.
+
 ## Environment
 
 Any Linux with Nix (flakes enabled), including WSL2 Ubuntu. Then:
