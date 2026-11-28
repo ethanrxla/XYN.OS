@@ -10,3 +10,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - The adapter supplies the initial sample-clock timestamp. Pause freezes that clock. Reads expose the exact expired range and distinguish queue loss within the retained window. Cumulative stats count dropped and overwritten frames separately, including after expiry. Disconnect is a zero-frame boundary marker.
 - Pending: Claude runs `scripts/check` and opens the draft PR for architect review. VM, live PipeWire capture, and native real-time timing were not exercised. This block covers the capture core of T11 and allocation/overflow checks in the style of T26.
 - Roll back by reverting this notes commit and the implementation commit on the branch.
+
+## Prompt 02 — done
+
+- Branch codex/c3-recall-export. Implementation commit 443ce189d7c63114339ab7f0940a947765d033a0.
+- Rust 1.99.1 on Codex Cloud. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked passed 29 tests with 0 failures or ignored.
+- No dependency or license changes. Four export and consent tests. The worker copies at most 4096 frames between drains, and the sealed snapshot can be written on a scoped I/O thread. The simulation exercises error cleanup before rename. Abrupt process termination can leave a private temporary file.
+- Pending: Claude runs scripts/check and VM validation and opens the stacked draft PR for architect review.
+- Roll back by reverting the implementation and notes commits.
