@@ -43,6 +43,7 @@ routes! {
     ProjectRedo(Empty) => "project.redo",
     ProjectTransaction(Transaction) => "project.transaction",
     TrackCreate(TrackCreate) => "track.create",
+    TrackClone(TrackClone) => "track.clone",
     TrackSet(TrackSet) => "track.set",
     TrackRemove(TrackRemove) => "track.remove",
     FxAdd(FxAdd) => "fx.add",
@@ -220,4 +221,18 @@ pub struct TransactionCommand {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrackRemove {
     pub track_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrackClone {
+    pub source_track_id: String,
+    pub new_track_id: String,
+    pub name: Option<String>,
+    #[serde(default)]
+    pub instance_ids: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub route_ids: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub except_instance_ids: Vec<String>,
 }

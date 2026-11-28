@@ -309,7 +309,7 @@ fn rejects_stale_revisions_and_replays_a_mutation_only_once() {
         1,
     );
     failed(
-        invoke(&mut session, "unsupported", "track.clone", json!({})),
+        invoke(&mut session, "unsupported", "track.unknown", json!({})),
         ErrorCode::Unsupported,
         1,
     );
@@ -734,4 +734,78 @@ fn history_coalesces_explicit_gestures_and_bounds_depth() {
         .unwrap();
     assert_eq!(snapshot["undoDepth"], 16);
     assert_eq!(snapshot["redoDepth"], 0);
+}
+
+#[test]
+fn clone_except_preserves_original_and_outgoing_bus_across_undo_redo() {
+    const NEW_EQ: &str = "5f845e90-2f87-4832-89ca-373045cfee08";
+    const COPY: &str = "5f845e90-2f87-4832-89ca-373045cfee09";
+    let mut session = Session::new(MockEngine::default());
+    let mut serial = 0;
+    let mut call = |route, args| {
+        serial += 1;
+        invoke(&mut session, &format!("clone-{serial}"), route, args)
+    };
+    let graph = |response: Response| {
+        let result = response.result.unwrap();
+        json!({"tracks": result["tracks"], "routes": result["routes"]})
+    };
+    for (route, args) in [
+        ("track.create", json!({"trackId":DRUMS,"name":"Kick"})),
+        ("track.create", json!({"trackId":BASS,"name":"Bus"})),
+        ("track.set", json!({"trackId":DRUMS,"gainDb":-9,"arm":true})),
+        (
+            "fx.add",
+            json!({"trackId":DRUMS,"instanceId":SNARE,"pluginId":"mock-compressor"}),
+        ),
+        (
+            "fx.add",
+            json!({"trackId":DRUMS,"instanceId":BASS_FX,"pluginId":"mock-eq"}),
+        ),
+        (
+            "fx.setParam",
+            json!({"trackId":DRUMS,"instanceId":BASS_FX,"parameterId":"band1","value":0.75}),
+        ),
+        (
+            "route.connect",
+            json!({"routeId":ROUTE_A,"source":{"kind":"track","trackId":DRUMS,"channel":0},"destination":{"kind":"track","trackId":BASS,"channel":0}}),
+        ),
+        (
+            "route.connect",
+            json!({"routeId":ROUTE_B,"source":{"kind":"device","deviceId":"mock","channel":0},"destination":{"kind":"track","trackId":DRUMS,"channel":0}}),
+        ),
+    ] {
+        let response = call(route, args);
+        assert_eq!(response.status, Status::Applied, "{response:?}");
+    }
+    let before = graph(call("project.get", json!({})));
+    applied(
+        call(
+            "track.clone",
+            json!({
+                "sourceTrackId":DRUMS,"newTrackId":COPY,"name":"Kick copy",
+                "instanceIds":{BASS_FX:NEW_EQ},"exceptInstanceIds":[SNARE],"routeIds":{ROUTE_A:ROUTE_C}
+            }),
+        ),
+        9,
+    );
+    let after = graph(call("project.get", json!({})));
+    assert_eq!(after["tracks"][DRUMS], before["tracks"][DRUMS]);
+    assert_eq!(after["tracks"][COPY]["effectChain"], json!([NEW_EQ]));
+    assert_eq!(
+        after["tracks"][COPY]["effects"][NEW_EQ],
+        before["tracks"][DRUMS]["effects"][BASS_FX]
+    );
+    assert_eq!(after["tracks"][COPY]["gainDb"], -9.0);
+    assert_eq!(after["tracks"][COPY]["armed"], false);
+    assert_eq!(after["routes"].as_object().unwrap().len(), 3);
+    assert_eq!(after["routes"][ROUTE_C]["source"]["trackId"], COPY);
+    assert_eq!(
+        after["routes"][ROUTE_C]["destination"],
+        before["routes"][ROUTE_A]["destination"]
+    );
+    applied(call("project.undo", json!({})), 10);
+    assert_eq!(graph(call("project.get", json!({}))), before);
+    applied(call("project.redo", json!({})), 11);
+    assert_eq!(graph(call("project.get", json!({}))), after);
 }

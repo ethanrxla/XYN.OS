@@ -261,6 +261,7 @@ impl<E: EngineControl> Session<E> {
             if !matches!(
                 command,
                 Command::TrackCreate(_)
+                    | Command::TrackClone(_)
                     | Command::TrackRemove(_)
                     | Command::TrackSet(_)
                     | Command::FxAdd(_)
