@@ -307,6 +307,10 @@ impl<E: EngineControl> Session<E> {
                     | Command::FxSetParam(_)
                     | Command::RouteConnect(_)
                     | Command::RouteDisconnect(_)
+                    | Command::PatternCreate(_)
+                    | Command::PatternSetSteps(_)
+                    | Command::PatternSetNotes(_)
+                    | Command::ClipPlace(_)
             ) {
                 return Err(indexed_error(
                     index,

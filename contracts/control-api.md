@@ -61,9 +61,9 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. It caps file reads and writes at 1 MiB.
 
-Save serializes tracks, effects, normalized parameters, bypass, effect order and routes under `project` in a JSON envelope with `schemaVersion: 1`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
+Save serializes tracks, effects, normalized parameters, bypass, effect order and routes under `project` and the timeline in a JSON envelope with `schemaVersion: 2`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
-Open rejects corrupt files, unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Undo history, request receipts and opaque plugin state are outside this model format.
+Open rejects corrupt files, unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes version 2. Undo history, request receipts and opaque plugin state are outside this model format.
 
 ### Transport and integration
 
@@ -94,3 +94,16 @@ The session validates the entire batch on one staged project. The adapter receiv
 `track.remove` accepts `trackId` and requires all incoming and outgoing routes, including plugin and sidechain inputs, to be disconnected first. Undo restores the removed track and effects under their original IDs.
 
 `track.clone` accepts `sourceTrackId`, `newTrackId`, and an optional `name` (defaults to the source name). Supply `instanceIds` mapping each retained instance to a fresh UUID, and `routeIds` mapping each source outgoing route to a fresh UUID. Omit maps when empty. Optional `exceptInstanceIds` omits named source instances. The clone retains gain, effect order, bypass and parameters, starts disarmed, and copies outgoing connections to their current destinations. Incoming connections stay on the source. The adapter receives the clone request as one edit and is responsible for independent engine-owned plugin state.
+
+### Patterns and clips
+
+All timeline positions are integer ticks at 960 ticks per quarter note. A step is one sixteenth note (240 ticks) and a bar is four quarter notes (3840 ticks). Pattern and clip IDs are caller-supplied canonical UUIDs.
+
+| Route | Arguments and behavior |
+|---|---|
+| `pattern.create` | `patternId`, `name`, optional `lengthSteps` (1–256, default 16). Creates a silent pattern. |
+| `pattern.setSteps` | `patternId`, `steps`. Replaces the velocities and sets the pattern length to the array length (1–256). Velocity 0 is a rest, 1–127 is a hit. Changes that would truncate notes or overlap clips are rejected. |
+| `pattern.setNotes` | `patternId`, `notes` (up to 64). Each note has `startTick`, positive `lengthTicks`, MIDI `pitch` (0–127) and `velocity` (1–127). Notes must fit within the pattern. Different pitches may overlap. |
+| `clip.place` | `clipId`, `trackId`, `patternId`, and exactly one of `startTick` or zero-based `bar`. Clips cannot overlap on one track. Adjacent clips are allowed. |
+
+Snapshots and checkpoints contain `patterns` and `clips` maps keyed by ID. Clips store canonical `startTick` and refer to the pattern's current length. These edits can be used in a transaction and undone. Removing a track removes its clips while retaining the shared patterns. Playback is outside this model-only change.

@@ -56,6 +56,10 @@ routes! {
     FxParameters(PluginInstance) => "fx.parameters",
     RouteConnect(RouteConnect) => "route.connect",
     RouteDisconnect(RouteDisconnect) => "route.disconnect",
+    PatternCreate(PatternCreate) => "pattern.create",
+    PatternSetSteps(PatternSetSteps) => "pattern.setSteps",
+    PatternSetNotes(PatternSetNotes) => "pattern.setNotes",
+    ClipPlace(ClipPlace) => "clip.place",
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -245,4 +249,53 @@ pub struct TrackClone {
 #[serde(deny_unknown_fields)]
 pub struct ProjectFile {
     pub path: String,
+}
+
+/// Fixed pulses per quarter note for the timeline.
+pub const TICKS_PER_BEAT: u32 = 960;
+pub const DEFAULT_PATTERN_STEPS: u16 = 16;
+pub const MAX_PATTERN_STEPS: u16 = 256;
+pub const MAX_PATTERN_NOTES: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PatternCreate {
+    pub pattern_id: String,
+    pub name: String,
+    pub length_steps: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PatternSetSteps {
+    pub pattern_id: String,
+    /// Velocity 0 is a rest. Array length sets the pattern length.
+    pub steps: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PatternNote {
+    pub start_tick: u32,
+    pub length_ticks: u32,
+    pub pitch: u8,
+    pub velocity: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PatternSetNotes {
+    pub pattern_id: String,
+    pub notes: Vec<PatternNote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClipPlace {
+    pub clip_id: String,
+    pub track_id: String,
+    pub pattern_id: String,
+    pub start_tick: Option<u32>,
+    /// Zero-based bar number in 4/4.
+    pub bar: Option<u32>,
 }

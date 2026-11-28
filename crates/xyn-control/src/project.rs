@@ -1,3 +1,5 @@
+mod timeline;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,8 @@ const MAX_PARAMETERS_PER_EFFECT: usize = 128;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Project {
     tracks: BTreeMap<String, Track>,
+    patterns: BTreeMap<String, timeline::Pattern>,
+    clips: BTreeMap<String, timeline::Clip>,
     routes: BTreeMap<String, RouteConnect>,
 }
 
@@ -125,6 +129,7 @@ impl Project {
                     return Err(invalid("disconnect incoming and outgoing routes before removing the track"));
                 }
                 self.tracks.remove(&args.track_id);
+                self.clips.retain(|_, clip| clip.track_id != args.track_id);
             }
             Command::TrackSet(args) => {
                 if let Some(gesture) = &args.gesture_id {
@@ -229,6 +234,10 @@ impl Project {
                 self.validate_route(route)?;
                 self.routes.insert(route.route_id.clone(), route.clone());
             }
+            Command::PatternCreate(args) => self.create_pattern(args)?,
+            Command::PatternSetSteps(args) => self.set_pattern_steps(args)?,
+            Command::PatternSetNotes(args) => self.set_pattern_notes(args)?,
+            Command::ClipPlace(args) => self.place_clip(args)?,
             Command::RouteDisconnect(args) => {
                 if self.routes.remove(&args.route_id).is_none() {
                     return Err(error(ErrorCode::NotFound, "route not found"));
@@ -365,6 +374,7 @@ impl Project {
             }
             checked.apply(&Command::RouteConnect(route))?;
         }
+        checked.restore_timeline(self.patterns, self.clips)?;
         Ok(checked)
     }
 
