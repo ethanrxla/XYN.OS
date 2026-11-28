@@ -40,7 +40,7 @@
       # set: scripts/build-vm --run points XYN_VM_AUDIODEV at the host's PulseAudio server (WSLg or
       # pipewire-pulse), and XYN_VM_MIC=1 switches to the duplex codec so the guest can record.
       qemu.options = [
-        "-audiodev \${XYN_VM_AUDIODEV:-none},id=snd0"
+        "-audiodev \"\${XYN_VM_AUDIODEV:-none},id=snd0\""
         "-device intel-hda"
         "-device \${XYN_VM_HDA:-hda-output},audiodev=snd0"
       ];
