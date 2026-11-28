@@ -1,15 +1,15 @@
 # Codex 1 prompt chain
 
-Run these prompts in order, one after the other, without waiting for Ethan between them: 01, then 02, and so on to 14, with 04a between 04 and 05. Then the review-fix blocks below. If Codex 1 runs out of limits, Codex 2 picks up the first unfinished prompt from this folder. Your first prompt still applies (project goal, Control API scope, engineering rules, agent memory, never push to main, never merge).
+Run these prompts in order, one after the other, without waiting for Ethan between them: 01, then 02, and so on to 14, with 04a between 04 and 05. Then chain 2 in the blocks below. If Codex 1 runs out of limits, Codex 2 picks up the first unfinished prompt from this folder. Your first prompt still applies (project goal, Control API scope, engineering rules, agent memory, never push to main, never merge).
 
-## Review-fix blocks (added 2026-11-28)
+## Chain 2 blocks (added 2026-11-28, after Codex 1's reset)
 
 | Block | Effort | Prompts | Status |
 |---|---|---|---|
-| A | high | 15a | not started |
-| B | medium | 15b (after 15a) | not started |
+| A | high | 15a, 16, 17 | next |
+| B | medium | 15b, 18, 19 | after A |
 
-Stop at the end of each block so Ethan can set the effort for the next one.
+Run every prompt in a block back to back, then stop at the end of the block so Ethan can set the effort for the next one. Never pause mid-block for effort. 15a and 15b stay on `codex/c1-xyn-cli` (draft PR #20). 16 to 19 are new crates on their own stack cut from `main`, so they don't wait on the Control API PRs. Codex 2 owns `xyn-model`, `xyn-protocol`, `xyn-control`, `xyn-script`, `xyn-cli` and `xyn-tui` from its own chain, except for the 15a and 15b fixes; Codex 3 owns `xyn-recall`, `xyn-trace` and `xyn-plugin-scan`; Claude owns `spikes/maolan`. Don't edit those outside 15a and 15b.
 
 ## How to run the chain
 

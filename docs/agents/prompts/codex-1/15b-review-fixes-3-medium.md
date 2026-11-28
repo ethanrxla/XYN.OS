@@ -1,4 +1,4 @@
-Effort: medium (block B, prompts 15b)
+Effort: medium (block B, prompts 15b, 18 and 19)
 
 # 15b: Devin review fixes for PRs #13, #16, #17, #18, #19 and #20
 
