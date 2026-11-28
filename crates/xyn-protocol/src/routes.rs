@@ -39,8 +39,12 @@ macro_rules! routes {
 
 routes! {
     ProjectGet(Empty) => "project.get",
+    ProjectSave(Empty) => "project.save",
+    ProjectOpen(Empty) => "project.open",
+    EventsSince(EventsSince) => "events.since",
     TrackCreate(TrackCreate) => "track.create",
     TrackSet(TrackSet) => "track.set",
+    TrackRemove(TrackRemove) => "track.remove",
     FxAdd(FxAdd) => "fx.add",
     FxMove(FxMove) => "fx.move",
     FxBypass(FxBypass) => "fx.bypass",
@@ -55,11 +59,44 @@ routes! {
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
 
+/// Resume from the revision and session returned by a previous snapshot or replay.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EventsSince {
+    pub session_id: String,
+    pub after_revision: u64,
+}
+
+/// An applied mutation. The revision is also the event sequence within a session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectEvent {
+    pub revision: u64,
+    pub request_id: String,
+    pub command: String,
+    pub args: Value,
+}
+
+/// A replay can request a fresh snapshot when the session changed or history expired.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventReplay {
+    pub session_id: String,
+    pub reset_required: bool,
+    pub events: Vec<ProjectEvent>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrackCreate {
     pub track_id: String,
     pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrackRemove {
+    pub track_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

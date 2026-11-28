@@ -39,7 +39,11 @@ Rust typed command/event structures are the implementation default; wire schema 
 
 | Route | Arguments and result |
 |---|---|
-| `project.get` | Empty arguments. Returns the in-memory tracks and routes keyed by ID, with the revision in the response envelope. Each track has an `effectChain` list of instance IDs in processing order. |
+| `project.get` | Empty arguments. Returns the session ID and the in-memory tracks and routes keyed by ID, with the revision in the response envelope. Each track has an `effectChain` list of instance IDs in processing order. |
+| `events.since` | `sessionId`, `afterRevision`. Replays up to 64 applied edits after the cursor, or returns `resetRequired`. |
+| `project.save` | Empty arguments. Atomically replaces the host-configured checkpoint and retains the current revision. |
+| `project.open` | Empty arguments. Validates and restores the host-configured checkpoint, advances the revision, and starts a new replay session. |
+| `track.remove` | `trackId`. Remove the track and its effects after disconnecting all incoming and outgoing routes. |
 | `track.create` | `trackId`, `name`. Creates a track with unity gain and recording disarmed. |
 | `track.set` | `trackId` and one or both of `arm`, `gainDb`. |
 | `fx.add` | `trackId`, `instanceId`, `pluginId`. Creates one plugin instance owned by the named track. Optional zero-based `slot` inserts at that position. The default appends. |
@@ -53,7 +57,13 @@ Rust typed command/event structures are the implementation default; wire schema 
 
 Clients supply canonical lowercase UUIDs for tracks, instances and routes. A plugin instance can accept multiple routes on distinct inputs. An instance on a different track has its own ID and parameter state. The engine adapter validates available devices, descriptors, parameter IDs and bus/channel bounds. The session validates ownership and rejects track cycles, including cycles through sidechains.
 
-A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CONFLICT` with the current revision. The session remembers the last 128 mutation receipts. A caller can retry a lost response using the same request ID and identical request; if a transient failure needs another execution, send a new request ID after refreshing state. Transactions, persistence and event streaming are pending.
+A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CONFLICT` with the current revision. The session remembers the last 128 mutation receipts. A caller can retry a lost response using the same request ID and identical request; if a transient failure needs another execution, send a new request ID after refreshing state. Transactions and push subscriptions are pending. On reconnect, send the last observed `sessionId` and revision to `events.since`. Events carry the applied revision, request ID, route name and arguments. A stale, future, or mismatched cursor yields `resetRequired: true`; fetch `project.get` for a fresh cursor. Checkpoint restore invalidates all older cursors.
+
+### Project checkpoint
+
+The host enables save/open with `Session::with_project_file`, using an absolute file path in an existing trusted directory. The server accepts that one path. Save writes a mode 0600 temporary file, syncs it and renames it over the checkpoint in the same directory. This draft schema stores the control model: track names, gain and arm state, ordered effects, normalized parameter values, bypass and routes. Assets, timeline content and opaque plugin state remain outside the checkpoint.
+
+Open validates the schema and reconstructs the model through the live command validators. The adapter implements `EngineControl::restore_project` to atomically replace its graph using ordered commands for an empty project. A rejected restore leaves the current project, revision and replay cursor intact. Adapters without restore support return `UNSUPPORTED`.
 
 ### Transport and integration
 

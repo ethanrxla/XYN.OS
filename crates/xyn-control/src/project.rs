@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use xyn_model::GainDb;
 use xyn_protocol::{
-    Command, Error, ErrorCode, InputPort, OutputPort, PluginInstance, RouteConnect,
+    Command, Error, ErrorCode, FxAdd, FxBypass, FxSetParam, InputPort, OutputPort, PluginInstance,
+    RouteConnect, TrackCreate, TrackSet,
 };
 
 const MAX_TRACKS: usize = 128;
@@ -11,15 +12,15 @@ const MAX_EFFECTS_PER_TRACK: usize = 32;
 const MAX_ROUTES: usize = 512;
 const MAX_PARAMETERS_PER_EFFECT: usize = 128;
 
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Project {
     tracks: BTreeMap<String, Track>,
     routes: BTreeMap<String, RouteConnect>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Track {
     name: String,
     armed: bool,
@@ -28,8 +29,8 @@ struct Track {
     effect_chain: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Effect {
     plugin_id: String,
     bypass: bool,
@@ -85,7 +86,11 @@ impl Project {
     /// O((tracks + routes) log tracks) time and O(tracks + routes) temporary space.
     pub(crate) fn apply(&mut self, command: &Command) -> Result<(), Error> {
         match command {
-            Command::ProjectGet(_) | Command::FxParameters(_) => {}
+            Command::ProjectGet(_)
+            | Command::ProjectSave(_)
+            | Command::ProjectOpen(_)
+            | Command::EventsSince(_)
+            | Command::FxParameters(_) => {}
             Command::TrackCreate(args) => {
                 validate_id(&args.track_id)?;
                 validate_label(&args.name)?;
@@ -103,6 +108,17 @@ impl Project {
                         effect_chain: Vec::new(),
                     },
                 );
+            }
+            Command::TrackRemove(args) => {
+                self.track_mut(&args.track_id)?;
+                let is_routed = self.routes.values().any(|route| {
+                    destination_track(&route.destination) == args.track_id
+                        || matches!(&route.source, OutputPort::Track { track_id, .. } if track_id == &args.track_id)
+                });
+                if is_routed {
+                    return Err(invalid("disconnect the track routes before removing it"));
+                }
+                self.tracks.remove(&args.track_id);
             }
             Command::TrackSet(args) => {
                 let track = self.track_mut(&args.track_id)?;
@@ -205,6 +221,66 @@ impl Project {
             }
         }
         Ok(())
+    }
+
+    /// Rebuild a checkpoint through the same validators as live edits and retain
+    /// the ordered commands for a single atomic engine restore.
+    pub(crate) fn restore(self) -> Result<(Self, Vec<Command>), Error> {
+        let mut staged = Self::default();
+        let mut commands = Vec::new();
+        let mut stage = |command| {
+            staged.apply(&command)?;
+            commands.push(command);
+            Ok(())
+        };
+        for (track_id, track) in self.tracks {
+            stage(Command::TrackCreate(TrackCreate {
+                track_id: track_id.clone(),
+                name: track.name,
+            }))?;
+            stage(Command::TrackSet(TrackSet {
+                track_id: track_id.clone(),
+                arm: Some(track.armed),
+                gain_db: Some(track.gain_db),
+            }))?;
+            let mut effects = track.effects;
+            for instance_id in track.effect_chain {
+                let effect = effects
+                    .remove(&instance_id)
+                    .ok_or_else(|| invalid("invalid checkpoint effect chain"))?;
+                stage(Command::FxAdd(FxAdd {
+                    track_id: track_id.clone(),
+                    instance_id: instance_id.clone(),
+                    plugin_id: effect.plugin_id,
+                    slot: None,
+                }))?;
+                if effect.bypass {
+                    stage(Command::FxBypass(FxBypass {
+                        track_id: track_id.clone(),
+                        instance_id: instance_id.clone(),
+                        bypass: true,
+                    }))?;
+                }
+                for (parameter_id, value) in effect.parameters {
+                    stage(Command::FxSetParam(FxSetParam {
+                        track_id: track_id.clone(),
+                        instance_id: instance_id.clone(),
+                        parameter_id,
+                        value,
+                    }))?;
+                }
+            }
+            if !effects.is_empty() {
+                return Err(invalid("checkpoint effect missing from chain"));
+            }
+        }
+        for (id, route) in self.routes {
+            if id != route.route_id {
+                return Err(invalid("checkpoint route ID does not match its key"));
+            }
+            stage(Command::RouteConnect(route))?;
+        }
+        Ok((staged, commands))
     }
 
     pub(crate) fn require_instance(&self, instance: &PluginInstance) -> Result<(), Error> {

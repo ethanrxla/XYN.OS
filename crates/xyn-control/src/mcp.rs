@@ -169,6 +169,26 @@ fn tool(route: &str) -> Value {
     let slot = json!({"type": "integer", "minimum": 0, "maximum": 65535});
     let (description, properties, required) = match route {
         "project.get" => ("Read the active project and revision", json!({}), json!([])),
+        "project.save" => (
+            "Save a checkpoint at the host-configured project path",
+            json!({}),
+            json!([]),
+        ),
+        "project.open" => (
+            "Restore the host-configured project checkpoint",
+            json!({}),
+            json!([]),
+        ),
+        "events.since" => (
+            "Replay applied changes after a snapshot or replay cursor",
+            json!({"sessionId": label, "afterRevision": {"type": "integer", "minimum": 0}}),
+            json!(["sessionId", "afterRevision"]),
+        ),
+        "track.remove" => (
+            "Remove a track after disconnecting its routes",
+            json!({"trackId": id}),
+            json!(["trackId"]),
+        ),
         "track.create" => (
             "Create an independent project track",
             json!({"trackId": id, "name": label}),

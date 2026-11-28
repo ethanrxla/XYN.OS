@@ -4,6 +4,7 @@ pub mod mcp;
 mod project;
 pub mod rt;
 mod session;
+mod storage;
 pub mod unix;
 
 pub use session::{EngineControl, Session};
