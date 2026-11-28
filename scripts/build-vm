@@ -1,15 +1,28 @@
 #!/usr/bin/env bash
 # Build and optionally run the QEMU development VM (Plasma desktop, user developer / xyn).
 # Usage: scripts/build-vm [--run]
-# Guest sound goes to the host's PulseAudio server; set XYN_VM_AUDIO=none (or pipewire, alsa) to change it.
+# Guest sound goes to the host's PulseAudio server when one is found (WSLg or pipewire-pulse).
+# XYN_VM_MIC=1 also lets the guest record from the host's default input; off by default.
+# XYN_VM_AUDIODEV overrides the QEMU audiodev, e.g. XYN_VM_AUDIODEV=none.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 nix build -L -o result-vm .#nixosConfigurations.xyn-vm.config.system.build.vm
 if [ "${1:-}" = "--run" ]; then
-  # QEMU's PulseAudio backend exits at start when there is no server, so fall back to silence.
-  if [ -z "${XYN_VM_AUDIO:-}" ] && [ -z "${PULSE_SERVER:-}" ] && [ ! -S "${XDG_RUNTIME_DIR:-/nonexistent}/pulse/native" ]; then
-    echo "build-vm: no PulseAudio server found, running with XYN_VM_AUDIO=none (no guest sound)" >&2
-    export XYN_VM_AUDIO=none
+  # QEMU's pa backend demands $XDG_RUNTIME_DIR/pulse/pid unless given a server address,
+  # which WSLg and pipewire-pulse don't provide, so always pass the address explicitly.
+  if [ -z "${XYN_VM_AUDIODEV:-}" ]; then
+    if [ -n "${PULSE_SERVER:-}" ]; then
+      export XYN_VM_AUDIODEV="pa,server=$PULSE_SERVER"
+    elif [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/pulse/native" ]; then
+      export XYN_VM_AUDIODEV="pa,server=unix:$XDG_RUNTIME_DIR/pulse/native"
+    else
+      echo "build-vm: no PulseAudio server found, guest sound is off" >&2
+      export XYN_VM_AUDIODEV=none
+    fi
+  fi
+  if [ "${XYN_VM_MIC:-0}" = 1 ]; then
+    echo "build-vm: XYN_VM_MIC=1, the guest can record from the host's default input" >&2
+    export XYN_VM_HDA=hda-duplex
   fi
   exec ./result-vm/bin/run-xyn-vm-vm
 fi

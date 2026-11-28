@@ -36,12 +36,13 @@
       memorySize = 4096;
       cores = 4;
       diskSize = 8192;
-      # Host audio through PulseAudio (WSLg, or pipewire-pulse on Linux). For a host with no sound
-      # server, run with XYN_VM_AUDIO=none. The runner is a shell script, so this expands at run time.
+      # The runner is a shell script, so these expand at run time. Silent and output-only unless
+      # set: scripts/build-vm --run points XYN_VM_AUDIODEV at the host's PulseAudio server (WSLg or
+      # pipewire-pulse), and XYN_VM_MIC=1 switches to the duplex codec so the guest can record.
       qemu.options = [
-        "-audiodev \${XYN_VM_AUDIO:-pa},id=snd0"
+        "-audiodev \${XYN_VM_AUDIODEV:-none},id=snd0"
         "-device intel-hda"
-        "-device hda-duplex,audiodev=snd0"
+        "-device \${XYN_VM_HDA:-hda-output},audiodev=snd0"
       ];
     };
   };
