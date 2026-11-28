@@ -30,9 +30,27 @@ struct Opts {
     plugin: Option<PathBuf>,
 }
 
+const SCENARIOS: &[&str] = &[
+    "render",
+    "restart",
+    "protocol",
+    "latency",
+    "vst3",
+    "impulse-record",
+    "play-record",
+    "jack-probe",
+    "all",
+];
+
 fn parse() -> Result<Opts, String> {
     let mut args = std::env::args().skip(1);
     let scenario = args.next().ok_or("missing scenario")?;
+    if !SCENARIOS.contains(&scenario.as_str()) {
+        return Err(format!(
+            "unknown scenario {scenario}; expected one of {}",
+            SCENARIOS.join(", ")
+        ));
+    }
     let (mut out, mut fixture, mut plugin) = (None, None, None);
     let mut device = DeviceSpec {
         device: "null".into(),
@@ -263,8 +281,14 @@ async fn scenario_render(log: &mut Log, o: &Opts) -> Result<ProjectState, String
     Ok(project)
 }
 
-async fn scenario_restart(log: &mut Log, o: &Opts, project: ProjectState) -> Result<(), String> {
-    // A fresh engine, as after a crash or service restart; the Xyn project is the only state kept.
+async fn scenario_restart(log: &mut Log, o: &Opts, saved: ProjectState) -> Result<(), String> {
+    // A fresh engine, as after a crash or service restart; the Xyn project file is the only state
+    // kept, so restore from what is on disk and check it decodes to the model that was saved.
+    let bytes =
+        std::fs::read(o.out.join("project.json")).map_err(|e| format!("read project.json: {e}"))?;
+    let project: ProjectState =
+        serde_json::from_slice(&bytes).map_err(|e| format!("decode project.json: {e}"))?;
+    let file_matches_model = project == saved;
     let dir = o.out.join("session-restart");
     let mut backend = MaolanBackend::start(&dir)
         .await
@@ -315,9 +339,9 @@ async fn scenario_restart(log: &mut Log, o: &Opts, project: ProjectState) -> Res
         log,
         o,
         "state.restart_roundtrip",
-        "new engine restored from project.json renders source x saved gain within 1e-6; same track IDs and revision",
-        json!({ "engine_track_ids_match": same_tracks, "max_abs_diff_vs_expected": diff, "revision_kept": rev_kept }),
-        same_tracks && diff < 1e-6 && rev_kept,
+        "project.json decodes to the saved model; a new engine restored from it renders source x saved gain within 1e-6; same track IDs and revision",
+        json!({ "project_file_matches_saved_model": file_matches_model, "engine_track_ids_match": same_tracks, "max_abs_diff_vs_expected": diff, "revision_kept": rev_kept }),
+        file_matches_model && same_tracks && diff < 1e-6 && rev_kept,
         "engine holds no project file: Xyn model replays onto it",
     );
     s.dispatcher
@@ -757,7 +781,15 @@ async fn scenario_vst3(log: &mut Log, o: &Opts) -> Result<(), String> {
         let (x, rate) = read_channel0(&path)?;
         Ok(analysis::tone_amplitude(&x, rate, TONE_HZ))
     };
+    // Stock offline bounce can drop audio between runs (F4), so every level is rendered twice and
+    // only counts when both renders agree; a rejected parameter write never counts.
+    const STABLE_DB: f64 = 0.2;
+    let db = |a: f64, b: f64| 20.0 * (a.max(1e-9) / b.max(1e-9)).log10();
     let base = render_amp(&mut s, "default").await?;
+    let base_repeat = render_amp(&mut s, "default-repeat").await?;
+    let base_stable = db(base_repeat, base).abs() < STABLE_DB;
+    steps.insert("tone_amp_default_repeat".into(), json!(base_repeat));
+    steps.insert("baseline_stable".into(), json!(base_stable));
     let (fx, fx_rate) = read_channel0(&o.fixture)?;
     let dry = analysis::tone_amplitude(&fx, fx_rate, TONE_HZ);
     steps.insert("tone_amp_fixture".into(), json!(dry));
@@ -776,8 +808,13 @@ async fn scenario_vst3(log: &mut Log, o: &Opts) -> Result<(), String> {
         v
     };
     let mut attempts = Vec::new();
-    let mut best = (0.0f64, base);
+    let mut best = 0.0f64;
+    // Each trial is measured against the level before it, so earlier writes don't count again.
+    let mut prev = base_repeat;
     for (id, title, default) in candidates {
+        if !base_stable {
+            break;
+        }
         let target = if default > 0.5 { 0.0 } else { 1.0 };
         let set = s
             .dispatcher
@@ -794,12 +831,18 @@ async fn scenario_vst3(log: &mut Log, o: &Opts) -> Result<(), String> {
             )
             .await;
         let after = render_amp(&mut s, &format!("param{id}")).await?;
-        let delta_db = 20.0 * (after.max(1e-9) / base.max(1e-9)).log10();
-        attempts.push(json!({ "id": id, "title": title, "to": target, "set": set.as_ref().map(|_| "ok").map_err(ToString::to_string), "tone_amp_after": after, "delta_db": delta_db }));
-        if delta_db.abs() > best.0.abs() {
-            best = (delta_db, after);
+        let after_repeat = render_amp(&mut s, &format!("param{id}-repeat")).await?;
+        let stable = db(after_repeat, after).abs() < STABLE_DB;
+        let delta_db = db(after, prev);
+        let counted = set.is_ok() && stable;
+        attempts.push(json!({ "id": id, "title": title, "to": target, "set": set.as_ref().map(|_| "ok").map_err(ToString::to_string), "tone_amp_after": after, "tone_amp_after_repeat": after_repeat, "stable": stable, "delta_db": delta_db, "counted": counted }));
+        if counted {
+            if delta_db.abs() > best.abs() {
+                best = delta_db;
+            }
+            prev = after_repeat;
         }
-        if delta_db.abs() > 1.0 {
+        if counted && delta_db.abs() > 1.0 {
             break;
         }
     }
@@ -808,10 +851,10 @@ async fn scenario_vst3(log: &mut Log, o: &Opts) -> Result<(), String> {
         log,
         o,
         "fx.vst3_parameter_changes_audio",
-        "a VST3 parameter change through the engine changes the rendered 1 kHz level by more than 1 dB",
-        json!({ "plugin": plugin, "engine_parameter_count": params.len(), "steps": steps, "tone_amp_default": base, "best_delta_db": best.0 }),
-        best.0.abs() > 1.0,
-        "engine-direct; rendered offline through the out-of-process plugin host",
+        "an accepted VST3 parameter write changes the rendered 1 kHz level by more than 1 dB, with baseline and result each repeatable within 0.2 dB",
+        json!({ "plugin": plugin, "engine_parameter_count": params.len(), "steps": steps, "tone_amp_default": base, "best_delta_db": best }),
+        base_stable && best.abs() > 1.0,
+        "engine-direct; rendered offline through the out-of-process plugin host; unstable or rejected trials are not counted",
     );
     // Editor: ask the engine to show it, then look at what the X server actually has. The engine's
     // reply and the window are recorded separately, since they disagreed in testing.
@@ -840,6 +883,15 @@ async fn scenario_vst3(log: &mut Log, o: &Opts) -> Result<(), String> {
         .await;
     tokio::time::sleep(Duration::from_secs(5)).await;
     let tree = xwininfo(&["-root", "-tree"]);
+    if tree.is_empty() {
+        // No xwininfo or no X display: the window can't be looked at, which is not a failed editor.
+        blocked(
+            log,
+            o,
+            "fx.vst3_editor_window",
+            "xwininfo printed nothing: not on PATH, or no X display".into(),
+        );
+    }
     // The host titles its container window with the bundle's file stem.
     let container = tree
         .lines()
@@ -870,15 +922,17 @@ async fn scenario_vst3(log: &mut Log, o: &Opts) -> Result<(), String> {
     };
     // The host's container starts at 800x600; a different size means the plugin's view resized it.
     let resized_by_plugin = geometry != (800, 600) && geometry.0 > 0;
-    record(
-        log,
-        o,
-        "fx.vst3_editor_window",
-        "the plugin's own editor view is embedded in the host's X11 container (child window present, container sized by the plugin)",
-        json!({ "display": std::env::var("DISPLAY").ok(), "container": container, "geometry": geometry, "children": children, "screenshot": shot }),
-        container.is_some() && children > 0 && resized_by_plugin,
-        "X11 only; software GL (Mesa llvmpipe) on Xvfb, so this proves embedding, not native rendering speed",
-    );
+    if !tree.is_empty() {
+        record(
+            log,
+            o,
+            "fx.vst3_editor_window",
+            "the plugin's own editor view is embedded in the host's X11 container (child window present, container sized by the plugin)",
+            json!({ "display": std::env::var("DISPLAY").ok(), "container": container, "geometry": geometry, "children": children, "screenshot": shot }),
+            container.is_some() && children > 0 && resized_by_plugin,
+            "X11 only; software GL (Mesa llvmpipe) on Xvfb, so this proves embedding, not native rendering speed",
+        );
+    }
     record(
         log,
         o,

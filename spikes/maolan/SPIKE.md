@@ -23,10 +23,10 @@ bounded fix.
 | Audio playback | Pass (VM) | Pass (VM) | `vm-run2.jsonl`: tone played to snd-aloop and PipeWire and captured back at exact level. |
 | Render (bounce) | **Fail** | Pass | `host-null-stock.jsonl`: under load, stock bounces come out partly or fully silent. `host-null-patched-engine.jsonl`: 24/24 checks pass over 3 runs under the same load (F4, patch A). |
 | MIDI playback/render | Not tested | Not tested | Out of time in this spike. |
-| Native VST3 editor and parameter change | **Fail** | Pass, with caveats | Stock plugin host segfaults on Dragonfly Reverb (F6). With patch C: plugin loads, a parameter change moves the 1 kHz level by -9.7 dB, editor renders (`vst3-editor-dragonfly-room.png`, `host-vst3-patched-host.jsonl`). Caveats F7, F8, F9. |
+| Native VST3 editor and parameter change | **Fail** | Pass, with caveats | Stock plugin host segfaults on Dragonfly Reverb (F6). With patch C: plugin loads, an accepted parameter write moves the 1 kHz level by -9.7 dB (baseline and result each rendered twice and agreeing within 0.2 dB), editor renders (`vst3-editor-dragonfly-room.png`, `host-vst3-patched-host.jsonl`). Caveats F7, F8, F9. |
 | State roundtrip | Pass | Pass | Xyn's project model owns state and replays it into a fresh engine (ADR 008). Fails only when the stock render itself drops out (F4). |
 | Input capture | Partial | Partial | Level exact, no dropouts at period 1024; the take is placed half a period early and loses 1.5 periods of tone (F1). VM only. |
-| Restart/reconnect | Pass (restart) | Pass (restart) | `state.restart_roundtrip`: new engine, same track IDs and revision, render within 1e-6 of source x saved gain. Device hot-unplug/reconnect not tested. |
+| Restart/reconnect | Pass (restart) | Pass (restart) | `state.restart_roundtrip`: `project.json` read back from disk decodes to the saved model; a new engine restored from it has the same track IDs and revision and renders within 1e-6 of source x saved gain. Device hot-unplug/reconnect not tested. |
 | Licence path | Pass | Pass | 162 crates, all permissive (MIT, Apache-2.0, BSD-2/3, ISC, Zlib, Unlicense, 0BSD, Unicode-3.0). All maolan crates BSD-2-Clause. Compatible with an AGPL XYN OS. |
 
 ## Findings
@@ -131,7 +131,8 @@ screenshot:
 
 - `host-null-stock.jsonl`: stock engine, ALSA null device, host under load from a concurrent VM build.
 - `host-null-patched-engine.jsonl`: same, engine with patches A and B.
-- `host-vst3-patched-host.jsonl`, `vst3-editor-dragonfly-room.png`: VST3 load, parameter, editor (patch C host).
+- `host-null-patched-engine-idle.jsonl`: patches A and B, idle host, 3 runs after the review fixes (restart now restores from the saved file): 24/24 pass. The stock engine on the same idle host still fails the repeat and later bounces (F4).
+- `host-vst3-patched-host.jsonl`, `vst3-editor-dragonfly-room.png`: VST3 load, parameter, editor (patch C host). Rerun after the review fixes; the editor check needs `xwininfo` on PATH, and is recorded as blocked without it.
 - `vm-run2.jsonl`, `vm-run3.jsonl`: NixOS VM (TCG), snd-aloop at periods 1024 and 256, PipeWire, JACK probe. Run 3
   shared the host with a parallel engine build, so its stock renders and period-256 capture (9 xruns) show load
   effects; the -period/2 alignment and the MTDM timeouts were identical in both runs.
