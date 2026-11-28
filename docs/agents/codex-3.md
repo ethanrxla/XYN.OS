@@ -26,3 +26,12 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - Reused the locked serde_json 1.0.154 dependency (MIT OR Apache-2.0). Six Trace tests. Semantic errors carry object and field positions. Input is capped at 1 MiB, stable key components at 512 bytes. Fixtures are CC0-1.0. No live PipeWire connection.
 - Pending: Claude runs scripts/check and VM validation and opens the stacked draft PR for architect review.
 - Roll back by reverting the implementation and notes commits.
+
+## Prompt 04 — done
+
+- Branch codex/c3-plugin-scan. Implementation commit 488655e8731daa864997f579c445875b7d5950dd.
+- Rust 1.99.1 on Codex Cloud. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked passed 41 tests with 0 failures or ignored.
+- Six scanner integration tests use a fake Rust executable. Timeout and cancel were checked by waiting for the actual child PID to disappear. The Linux supervisor runs one scan at a time and holds quarantine in memory. The deployment launcher is responsible for sandboxing. No real plugins were loaded.
+- Reused serde 1.0.229 and serde_json 1.0.154 (MIT OR Apache-2.0). Added rustix 1.1.6 and linux-raw-sys 0.12.1 (MIT OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception). Added locked transitive bitflags 2.13.2, errno 0.3.15, libc 0.2.191, windows-link 0.2.1 and windows-sys 0.61.2 (all MIT OR Apache-2.0). Checked the locked crate license declarations for AGPL-3.0-or-later compatibility.
+- Pending: Claude runs scripts/check and VM validation and opens the stacked draft PR for architect review.
+- Roll back by reverting the implementation and notes commits.
