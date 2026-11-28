@@ -46,3 +46,10 @@ Effect chain edits retain stable instance IDs and use zero-based processing slot
 ### Chain 04 done
 
 `codex/c1-clone`, implementation `60fdfe6`. Updated the protocol, project and transaction validation, MCP, T06 mock test and contract. Fmt and Clippy exited 0. All 21 locked tests passed. Pending: Claude runs `scripts/check`. No new dependency or adapter trait method. Paused before 05 per Ethan to change reasoning effort.
+
+### Chain 04a done
+
+- Branch `codex/c1-clone`, draft PR #8. Implementation `d1e097b`. The Prompt 02 and 03 branches keep their existing heads.
+- Changed the protocol transaction route, session staging, MCP schema, mock tests and Control API contract. Malformed entries retain their zero-based index. The transaction ID limit counts Unicode scalar values. A gain gesture now requires gain and excludes arming in the MCP schema. A new regression test verifies that a refused undo or redo keeps the transaction history and revision intact.
+- Before the fixes, the three review regression tests failed as expected. Afterward, Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` (24 passed, zero failed), and `cargo build --workspace --locked --offline`.
+- No new dependencies or engine trait changes. Pending: Claude runs `scripts/check`. Production engine restore and opaque plugin state are outside the mock verification. Paused before Prompt 05 for Ethan to adjust reasoning effort.
