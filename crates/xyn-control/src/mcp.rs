@@ -181,6 +181,16 @@ fn tool(route: &str) -> Value {
                           "required": ["command"], "additionalProperties": false}}}),
             json!(["transactionId", "commands"]),
         ),
+        "project.save" => (
+            "Save to a relative path inside the configured project root",
+            json!({"path": {"type": "string", "minLength": 1}}),
+            json!(["path"]),
+        ),
+        "project.open" => (
+            "Open a file from the configured project root",
+            json!({"path": {"type": "string", "minLength": 1}}),
+            json!(["path"]),
+        ),
         "project.undo" => ("Undo the last reversible edit", json!({}), json!([])),
         "project.redo" => ("Redo the last undone edit", json!({}), json!([])),
         "track.remove" => (

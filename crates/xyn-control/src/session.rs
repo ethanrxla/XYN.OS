@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::io;
 
 use serde_json::Value;
 use xyn_protocol::{
@@ -7,8 +8,10 @@ use xyn_protocol::{
     tool_request,
 };
 
+use crate::checkpoint;
 use crate::history::{Gesture, History};
 use crate::project::{MAX_LABEL_CHARS, Project, error};
+use crate::storage::{ProjectStore, validate_path};
 
 const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
@@ -59,6 +62,7 @@ pub trait EngineControl {
 pub struct Session<E> {
     engine: E,
     project: Project,
+    store: Option<Box<dyn ProjectStore>>,
     revision: u64,
     history: History,
     receipts: VecDeque<(Request, Response)>,
@@ -69,10 +73,17 @@ impl<E: EngineControl> Session<E> {
         Self {
             engine,
             project: Project::default(),
+            store: None,
             revision: 0,
             history: History::default(),
             receipts: VecDeque::new(),
         }
+    }
+
+    /// Enable save and open with a storage provider chosen by the host.
+    pub fn with_project_store(mut self, store: impl ProjectStore + 'static) -> Self {
+        self.store = Some(Box::new(store));
+        self
     }
 
     pub fn dispatch(&mut self, request: Request) -> Response {
@@ -179,10 +190,33 @@ impl<E: EngineControl> Session<E> {
             return Ok(Some(payload));
         }
 
+        if let Command::ProjectSave(file) = command {
+            validate_path(&file.path).map_err(|err| file_error(err, ErrorCode::IoError))?;
+            let bytes = checkpoint::encode(&self.project)?;
+            self.project_store()?
+                .write_atomic(&file.path, &bytes)
+                .map_err(|err| file_error(err, ErrorCode::IoError))?;
+            return Ok(None);
+        }
+
         let next = self
             .revision
             .checked_add(1)
             .ok_or_else(|| error(ErrorCode::ResourceLimit, "project revision exhausted"))?;
+        if let Command::ProjectOpen(file) = command {
+            validate_path(&file.path).map_err(|err| file_error(err, ErrorCode::LoadFailed))?;
+            let bytes = self
+                .project_store()?
+                .read(&file.path)
+                .map_err(|err| file_error(err, ErrorCode::LoadFailed))?;
+            let staged = checkpoint::decode(&bytes)?;
+            check_snapshot(&staged)?;
+            self.engine.restore_project(&project_payload(&staged)?)?;
+            self.project = staged;
+            self.history = History::default();
+            self.revision = next;
+            return Ok(None);
+        }
         if matches!(command, Command::ProjectUndo(_) | Command::ProjectRedo(_)) {
             let undo = matches!(command, Command::ProjectUndo(_));
             let target = self
@@ -291,6 +325,12 @@ impl<E: EngineControl> Session<E> {
         Ok((staged, commands))
     }
 
+    fn project_store(&mut self) -> Result<&mut (dyn ProjectStore + 'static), Error> {
+        self.store
+            .as_deref_mut()
+            .ok_or_else(|| error(ErrorCode::Unsupported, "project storage is not configured"))
+    }
+
     pub(crate) fn failed(&self, request_id: String, error: Error) -> Response {
         Response {
             request_id,
@@ -300,6 +340,15 @@ impl<E: EngineControl> Session<E> {
             error: Some(error),
         }
     }
+}
+
+fn file_error(err: io::Error, fallback: ErrorCode) -> Error {
+    let code = match err.kind() {
+        io::ErrorKind::PermissionDenied => ErrorCode::PermissionDenied,
+        io::ErrorKind::NotFound => ErrorCode::NotFound,
+        _ => fallback,
+    };
+    error(code, err.to_string())
 }
 
 fn indexed_error(index: usize, err: Error) -> Error {

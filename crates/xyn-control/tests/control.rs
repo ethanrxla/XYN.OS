@@ -967,3 +967,170 @@ fn transaction_undo_and_redo_wait_for_engine_restore() {
     assert_eq!(restored.borrow()[0]["tracks"], json!({}));
     assert_eq!(restored.borrow()[1]["tracks"][DRUMS]["gainDb"], -6.0);
 }
+
+#[test]
+fn project_checkpoint_roundtrips_model_and_clears_history_after_restore() {
+    use xyn_control::storage::RootedProjectStore;
+
+    let directory = TestDirectory::new();
+    fs::create_dir(&directory.0).unwrap();
+    let projects = directory.0.join("sets");
+    fs::create_dir(&projects).unwrap();
+    let checkpoint = json!({"path": "sets/session.json"});
+    let mock = MockEngine::default();
+    let refused = mock.refuse_restore.clone();
+    let restores = mock.restored.clone();
+    let mut session =
+        Session::new(mock).with_project_store(RootedProjectStore::new(&directory.0).unwrap());
+
+    for (index, (command, args)) in [
+        ("track.create", json!({"trackId":DRUMS,"name":"Drums"})),
+        ("track.set", json!({"trackId":DRUMS,"gainDb":-12.1,"arm":true})),
+        ("fx.add", json!({"trackId":DRUMS,"instanceId":SNARE,"pluginId":"fixture:one"})),
+        ("fx.add", json!({"trackId":DRUMS,"instanceId":BASS_FX,"pluginId":"fixture:two","slot":0})),
+        ("fx.setParam", json!({"trackId":DRUMS,"instanceId":SNARE,"parameterId":"mix","value":0.1})),
+        ("fx.bypass", json!({"trackId":DRUMS,"instanceId":BASS_FX,"bypass":true})),
+        ("route.connect", json!({"routeId":ROUTE_A,
+            "source":{"kind":"device","deviceId":"interface","channel":1},
+            "destination":{"kind":"sidechain","trackId":DRUMS,"instanceId":SNARE,"bus":0,"channel":0}})),
+    ].into_iter().enumerate() {
+        applied(invoke(&mut session, &format!("setup-{index}"), command, args), index as u64 + 1);
+    }
+    let saved = invoke(&mut session, "get", "project.get", json!({}))
+        .result
+        .unwrap();
+    applied(
+        invoke(&mut session, "save", "project.save", checkpoint.clone()),
+        7,
+    );
+    let file = projects.join("session.json");
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(document["schemaVersion"], 1);
+    assert!(document["project"].get("undoDepth").is_none());
+
+    applied(invoke(&mut session, "undo", "project.undo", json!({})), 8);
+    let edited = invoke(&mut session, "get", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_ne!(edited["routes"], saved["routes"]);
+    assert_eq!(edited["redoDepth"], 1);
+    refused.set(true);
+    failed(
+        invoke(
+            &mut session,
+            "refused-open",
+            "project.open",
+            checkpoint.clone(),
+        ),
+        ErrorCode::RtBusy,
+        8,
+    );
+    assert_eq!(
+        invoke(&mut session, "get", "project.get", json!({}))
+            .result
+            .unwrap(),
+        edited
+    );
+
+    refused.set(false);
+    applied(invoke(&mut session, "open", "project.open", checkpoint), 9);
+    let reopened = invoke(&mut session, "get", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(reopened["tracks"], saved["tracks"]);
+    assert_eq!(reopened["routes"], saved["routes"]);
+    assert_eq!(reopened["undoDepth"], 0);
+    assert_eq!(reopened["redoDepth"], 0);
+    assert_eq!(
+        restores.borrow().last().unwrap()["tracks"],
+        reopened["tracks"]
+    );
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(projects).unwrap();
+}
+
+#[test]
+fn invalid_project_files_and_path_escapes_leave_the_session_untouched() {
+    use std::os::unix::fs::symlink;
+    use xyn_control::storage::RootedProjectStore;
+
+    let directory = TestDirectory::new();
+    let outside = TestDirectory::new();
+    fs::create_dir(&directory.0).unwrap();
+    fs::create_dir(&outside.0).unwrap();
+    let outside_file = outside.0.join("session.json");
+    let outside_bytes = br#"{"schemaVersion":1,"project":{"tracks":{},"routes":{}}}"#;
+    fs::write(&outside_file, outside_bytes).unwrap();
+    symlink(&outside.0, directory.0.join("linked-dir")).unwrap();
+    symlink(&outside_file, directory.0.join("linked-file.json")).unwrap();
+
+    let mock = MockEngine::default();
+    let restores = mock.restored.clone();
+    let mut session =
+        Session::new(mock).with_project_store(RootedProjectStore::new(&directory.0).unwrap());
+    applied(
+        invoke(
+            &mut session,
+            "create",
+            "track.create",
+            json!({"trackId":DRUMS,"name":"Drums"}),
+        ),
+        1,
+    );
+    let original = invoke(&mut session, "get", "project.get", json!({}))
+        .result
+        .unwrap();
+    let bad_file = directory.0.join("invalid.json");
+    for (case, bytes, code) in [
+        ("malformed", b"{".as_slice(), ErrorCode::LoadFailed),
+        ("future", br#"{"schemaVersion":2,"project":{}}"#.as_slice(), ErrorCode::Unsupported),
+        ("invalid-id", br#"{"schemaVersion":1,"project":{"tracks":{"invalid":{"name":"Track","gainDb":0,"armed":false,"effects":{},"effectChain":[]}},"routes":{}}}"#.as_slice(), ErrorCode::LoadFailed),
+    ] {
+        fs::write(&bad_file, bytes).unwrap();
+        failed(invoke(&mut session, case, "project.open", json!({"path":"invalid.json"})), code, 1);
+    }
+
+    for (index, path) in [
+        "../session.json",
+        "inside/../session.json",
+        "linked-dir/session.json",
+        "linked-file.json",
+        outside_file.to_str().unwrap(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for route in ["project.open", "project.save"] {
+            failed(
+                invoke(
+                    &mut session,
+                    &format!("{route}-{index}"),
+                    route,
+                    json!({"path":path}),
+                ),
+                ErrorCode::PermissionDenied,
+                1,
+            );
+        }
+    }
+    assert_eq!(fs::read(&outside_file).unwrap(), outside_bytes);
+    assert!(restores.borrow().is_empty());
+    assert_eq!(
+        invoke(&mut session, "get", "project.get", json!({}))
+            .result
+            .unwrap(),
+        original
+    );
+    for file in [
+        bad_file,
+        outside_file,
+        directory.0.join("linked-dir"),
+        directory.0.join("linked-file.json"),
+    ] {
+        fs::remove_file(file).unwrap();
+    }
+}

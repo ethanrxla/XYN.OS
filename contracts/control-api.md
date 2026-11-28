@@ -40,6 +40,8 @@ Rust typed command/event structures are the implementation default; wire schema 
 | Route | Arguments and result |
 |---|---|
 | `project.get` | Empty arguments. Returns the in-memory tracks and routes keyed by ID, with the revision in the response envelope. Each track has an `effectChain` list of instance IDs in processing order. |
+| `project.save` | `path`, relative to the configured project root. Atomically replaces the project file at the current revision. |
+| `project.open` | `path`, relative to the configured project root. Restores a validated model, advances the revision once and clears undo and redo. |
 | `track.create` | `trackId`, `name`. Creates a track with unity gain and recording disarmed. |
 | `track.set` | `trackId` and one or both of `arm`, `gainDb`. |
 | `fx.add` | `trackId`, `instanceId`, `pluginId`. Creates one plugin instance owned by the named track. Optional zero-based `slot` inserts at that position. The default appends. |
@@ -53,7 +55,15 @@ Rust typed command/event structures are the implementation default; wire schema 
 
 Clients supply canonical lowercase UUIDs for tracks, instances and routes. A plugin instance can accept multiple routes on distinct inputs. An instance on a different track has its own ID and parameter state. The engine adapter validates available devices, descriptors, parameter IDs and bus/channel bounds. The session validates ownership and rejects track cycles, including cycles through sidechains.
 
-A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CONFLICT` with the current revision. The session remembers the last 128 mutation receipts. A caller can retry a lost response using the same request ID and identical request; if a transient failure needs another execution, send a new request ID after refreshing state. Persistence and event streaming are pending.
+A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CONFLICT` with the current revision. The session remembers the last 128 mutation receipts. A caller can retry a lost response using the same request ID and identical request; if a transient failure needs another execution, send a new request ID after refreshing state. Event streaming is pending.
+
+### Project files
+
+The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. It caps file reads and writes at 1 MiB.
+
+Save serializes tracks, effects, normalized parameters, bypass, effect order and routes under `project` in a JSON envelope with `schemaVersion: 1`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
+
+Open rejects corrupt files, unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Undo history, request receipts and opaque plugin state are outside this model format.
 
 ### Transport and integration
 
@@ -68,6 +78,8 @@ This branch tests against a mock adapter. A production engine or RXLA MCP adapte
 ### Dependency provenance
 
 `rtrb` 0.3.6 provides the bounded SPSC queue. Its crate manifest declares MIT OR Apache-2.0. The MIT option is compatible with AGPL-3.0-or-later. The registry checksum is pinned in `Cargo.lock`. [Upstream source](https://github.com/mgeier/rtrb)
+
+`rustix` 1.1.6 provides safe descriptor-relative filesystem operations for project storage. The MIT option declared by `rustix` and each newly locked transitive crate is compatible with AGPL-3.0-or-later. [Upstream source](https://github.com/bytecodealliance/rustix)
 
 ### Atomic transactions
 

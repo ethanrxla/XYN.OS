@@ -39,6 +39,8 @@ macro_rules! routes {
 
 routes! {
     ProjectGet(Empty) => "project.get",
+    ProjectSave(ProjectFile) => "project.save",
+    ProjectOpen(ProjectFile) => "project.open",
     ProjectUndo(Empty) => "project.undo",
     ProjectRedo(Empty) => "project.redo",
     ProjectTransaction(Transaction) => "project.transaction",
@@ -236,4 +238,11 @@ pub struct TrackClone {
     pub route_ids: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub except_instance_ids: Vec<String>,
+}
+
+/// A file path relative to the project root selected by the server host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectFile {
+    pub path: String,
 }
