@@ -68,3 +68,10 @@ Effect chain edits retain stable instance IDs and use zero-based processing slot
 - Patterns use 960 ticks per quarter note and support 1–256 sixteenth-note steps and up to 64 explicit notes. Clips use a tick or zero-based 4/4 bar. Clips on the same track cannot overlap. Version 1 checkpoints open with empty timeline maps and save as version 2.
 - Rust 1.99.1 in Codex Cloud. Formatting, Clippy with warnings denied and the locked build passed. The locked suite passed 29 tests, zero failed. Tests cover undo/redo for each timeline route, overlap and bounds, the two-clip kick model round-trip and version 1 migration.
 - No new dependencies or engine trait changes. Playback was outside this model-only package. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Paused before 07 for Ethan to raise reasoning effort.
+
+### Chain 07 done
+
+- Branch , stacked on 06 at . Implementation . Updated the protocol and transport types, control session, project arm check, MCP tools, mock integration tests and Control API contract.
+- The new  adapter operation acknowledges play, stop, record, seek and tempo before the session reports the result. The preview uses integer tick positions and 20–400 BPM. Transport actions do not enter history, checkpoints or transactions.
+- Rust 1.99.1 formatting, Clippy and the locked build passed. All 30 locked tests passed, including unarmed recording, refusals, acknowledged seek position, revision and retry behavior, and undo skipping transport.
+- No new dependencies. Pending: Claude runs  and opens the stacked draft PR. Production acknowledgment, native playback and audio capture remain unverified. No new decision needed from Ethan.
