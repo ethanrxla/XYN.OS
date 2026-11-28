@@ -2,8 +2,8 @@ use std::collections::VecDeque;
 
 use serde_json::Value;
 use xyn_protocol::{
-    API_VERSION, Command, Error, ErrorCode, MAX_MESSAGE_BYTES, PluginInstance, PluginParameter,
-    Request, Response, Status,
+    API_VERSION, Command, Error, ErrorCode, MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS,
+    PluginInstance, PluginParameter, Request, Response, Status, Transaction, tool_request,
 };
 
 use crate::project::{Project, error};
@@ -18,6 +18,18 @@ pub trait EngineControl {
     /// An error guarantees that the command had no effect and cannot apply later. Use the
     /// bounded SPSC handoff in `crate::rt` for work that needs the audio callback.
     fn apply(&mut self, command: &Command) -> Result<(), Error>;
+
+    /// Apply all staged edits atomically. On failure the engine is unchanged.
+    /// A failed edit is reported with its zero-based command index.
+    fn apply_transaction(&mut self, _commands: &[Command]) -> Result<(), (Option<usize>, Error)> {
+        Err((
+            None,
+            error(
+                ErrorCode::Unsupported,
+                "engine transaction support unavailable",
+            ),
+        ))
+    }
 
     /// Discover the IDs that `fx.setParam` accepts for this instance, off the audio thread.
     fn plugin_parameters(
@@ -115,10 +127,10 @@ impl<E: EngineControl> Session<E> {
     }
 
     fn execute(&mut self, request: &Request, command: &Command) -> Result<Option<Value>, Error> {
-        if request.transaction_id.is_some() {
+        if request.transaction_id.is_some() && !matches!(command, Command::ProjectTransaction(_)) {
             return Err(error(
-                ErrorCode::Unsupported,
-                "transactions are not implemented",
+                ErrorCode::InvalidArgument,
+                "transactionId requires project.transaction",
             ));
         }
         if request
@@ -154,21 +166,92 @@ impl<E: EngineControl> Session<E> {
             .revision
             .checked_add(1)
             .ok_or_else(|| error(ErrorCode::ResourceLimit, "project revision exhausted"))?;
+        if let Command::ProjectTransaction(transaction) = command {
+            let (staged, commands) = self.stage_transaction(request, transaction)?;
+            self.engine
+                .apply_transaction(&commands)
+                .map_err(|(index, err)| match index {
+                    Some(index) => indexed_error(index, err),
+                    None => err,
+                })?;
+            self.project = staged;
+            self.revision = next;
+            return Ok(None);
+        }
         let mut staged = self.project.clone();
         staged.apply(command)?;
-        // Keep an accepted project small enough to retrieve as a single native response.
-        if serde_json::to_vec(&project_payload(&staged)?)
-            .map_or(true, |bytes| bytes.len() > MAX_MESSAGE_BYTES - 4096)
-        {
-            return Err(error(
-                ErrorCode::ResourceLimit,
-                "project snapshot exceeds response limit",
-            ));
-        }
+        check_snapshot(&staged)?;
         self.engine.apply(command)?;
         self.project = staged;
         self.revision = next;
         Ok(None)
+    }
+
+    /// O(project size + input size + sum of edit costs), with one staged project.
+    fn stage_transaction(
+        &self,
+        request: &Request,
+        transaction: &Transaction,
+    ) -> Result<(Project, Vec<Command>), Error> {
+        if !request
+            .transaction_id
+            .as_ref()
+            .is_some_and(|id| !id.trim().is_empty() && id.len() <= 128)
+        {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "expected transactionId of 1–128 bytes",
+            ));
+        }
+        if transaction.commands.is_empty() {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "transaction requires at least one command",
+            ));
+        }
+        if transaction.commands.len() > MAX_TRANSACTION_COMMANDS {
+            return Err(error(
+                ErrorCode::ResourceLimit,
+                "transaction exceeds command limit",
+            ));
+        }
+        let mut staged = self.project.clone();
+        let mut commands = Vec::with_capacity(transaction.commands.len());
+        for (index, entry) in transaction.commands.iter().enumerate() {
+            let request = tool_request(
+                String::new(),
+                entry.command.clone(),
+                entry.args.clone(),
+                None,
+            );
+            let command = Command::decode(&request).map_err(|err| indexed_error(index, err))?;
+            if !matches!(
+                command,
+                Command::TrackCreate(_)
+                    | Command::TrackSet(_)
+                    | Command::FxAdd(_)
+                    | Command::FxMove(_)
+                    | Command::FxBypass(_)
+                    | Command::FxRemove(_)
+                    | Command::FxSetParam(_)
+                    | Command::RouteConnect(_)
+                    | Command::RouteDisconnect(_)
+            ) {
+                return Err(indexed_error(
+                    index,
+                    error(
+                        ErrorCode::InvalidArgument,
+                        "only reversible edits are allowed",
+                    ),
+                ));
+            }
+            staged
+                .apply(&command)
+                .map_err(|err| indexed_error(index, err))?;
+            commands.push(command);
+        }
+        check_snapshot(&staged)?;
+        Ok((staged, commands))
     }
 
     pub(crate) fn failed(&self, request_id: String, error: Error) -> Response {
@@ -180,6 +263,23 @@ impl<E: EngineControl> Session<E> {
             error: Some(error),
         }
     }
+}
+
+fn indexed_error(index: usize, err: Error) -> Error {
+    error(err.code, format!("command[{index}]: {}", err.message))
+}
+
+fn check_snapshot(staged: &Project) -> Result<(), Error> {
+    // Keep an accepted project small enough to retrieve as a single native response.
+    if serde_json::to_vec(&project_payload(staged)?)
+        .map_or(true, |bytes| bytes.len() > MAX_MESSAGE_BYTES - 4096)
+    {
+        return Err(error(
+            ErrorCode::ResourceLimit,
+            "project snapshot exceeds response limit",
+        ));
+    }
+    Ok(())
 }
 
 // The frame writer serializes the Value in Response. Measure that same

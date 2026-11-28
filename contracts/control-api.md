@@ -68,3 +68,9 @@ This branch tests against a mock adapter. A production engine or RXLA MCP adapte
 ### Dependency provenance
 
 `rtrb` 0.3.6 provides the bounded SPSC queue. Its crate manifest declares MIT OR Apache-2.0. The MIT option is compatible with AGPL-3.0-or-later. The registry checksum is pinned in `Cargo.lock`. [Upstream source](https://github.com/mgeier/rtrb)
+
+### Atomic transactions
+
+Send `project.transaction` with an envelope `transactionId` and an `args.commands` array of objects containing `command` and optional `args`. The MCP tool takes `transactionId` alongside `commands`. Transactions contain 1–32 reversible edits and remain subject to the 8192-byte mutation receipt limit. Queries and nested transactions are rejected. Failures tied to an edit include its zero-based index in the structured error's message as `command[index]`.
+
+The session validates the entire batch on one staged project. The adapter receives it once through `EngineControl::apply_transaction` and must either apply the entire batch or leave its state unchanged. The revision advances once on success. Retries use the same request ID and identical envelope.

@@ -90,7 +90,7 @@ impl Project {
     /// O((tracks + routes) log tracks) time and O(tracks + routes) temporary space.
     pub(crate) fn apply(&mut self, command: &Command) -> Result<(), Error> {
         match command {
-            Command::ProjectGet(_) | Command::FxParameters(_) => {}
+            Command::ProjectGet(_) | Command::ProjectTransaction(_) | Command::FxParameters(_) => {}
             Command::TrackCreate(args) => {
                 validate_id(&args.track_id)?;
                 validate_label(&args.name)?;

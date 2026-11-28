@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use xyn_protocol::{MAX_MESSAGE_BYTES, ROUTES, tool_request};
+use xyn_protocol::{MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS, ROUTES, tool_request};
 
 use crate::{project::MAX_LABEL_CHARS, unix};
 
@@ -132,12 +132,17 @@ fn call_tool(socket: &Path, params: &Value, generated_id: String) -> Option<Valu
         Some(value) => Some(value.as_u64()?),
         None => None,
     };
-    let request = tool_request(
+    let transaction_id = match args.remove("transactionId") {
+        Some(value) => Some(value.as_str()?.to_owned()),
+        None => None,
+    };
+    let mut request = tool_request(
         request_id,
         (*route).to_owned(),
         Value::Object(args),
         revision,
     );
+    request.transaction_id = transaction_id;
     let (structured, failed) = match unix::call(socket, &request) {
         Ok(response) => {
             let failed = response.status == xyn_protocol::Status::Failed;
@@ -169,6 +174,13 @@ fn tool(route: &str) -> Value {
     let slot = json!({"type": "integer", "minimum": 0, "maximum": 65535});
     let (description, properties, required) = match route {
         "project.get" => ("Read the active project and revision", json!({}), json!([])),
+        "project.transaction" => (
+            "Apply a group of reversible commands atomically",
+            json!({"transactionId": label, "commands": {"type": "array", "minItems": 1, "maxItems": MAX_TRANSACTION_COMMANDS,
+                "items": {"type": "object", "properties": {"command": label, "args": {"type": "object"}},
+                          "required": ["command"], "additionalProperties": false}}}),
+            json!(["transactionId", "commands"]),
+        ),
         "track.create" => (
             "Create an independent project track",
             json!({"trackId": id, "name": label}),
