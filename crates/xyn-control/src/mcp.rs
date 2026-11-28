@@ -260,6 +260,8 @@ fn tool(route: &str) -> Value {
     let mut schema = json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false});
     if route == "track.set" {
         schema["anyOf"] = json!([{"required": ["arm"]}, {"required": ["gainDb"]}]);
+        schema["if"] = json!({"required": ["gestureId"]});
+        schema["then"] = json!({"required": ["gainDb"], "not": {"required": ["arm"]}});
     }
     json!({"name": tool_name(route), "description": description, "inputSchema": schema})
 }

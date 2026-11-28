@@ -206,7 +206,8 @@ pub const MAX_TRANSACTION_COMMANDS: usize = 32;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transaction {
-    pub commands: Vec<TransactionCommand>,
+    /// Decode entries after checking the batch limit so errors can include their index.
+    pub commands: Vec<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

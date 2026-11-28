@@ -9,7 +9,7 @@ Project {id, schemaVersion, revision, tempoMap, tracks[], patterns[], clips[], s
 ## Command envelope (illustrative)
 
 ```json
-{"apiVersion":1,"requestId":"req-42","expectedRevision":17,"command":"fx.add","args":{"trackId":"track-uuid","pluginId":"registry:eggplant","slot":1},"transactionId":"tx-7"}
+{"apiVersion":1,"requestId":"req-42","expectedRevision":17,"command":"fx.add","args":{"trackId":"5f845e90-2f87-4832-89ca-373045cfee01","instanceId":"5f845e90-2f87-4832-89ca-373045cfee02","pluginId":"registry:eggplant","slot":1}}
 ```
 
 Result `{requestId, status: accepted|applied|failed, revision, result?, error?}`. Accepted async operations yield completion event; GUI must not show success until applied. Error codes: INVALID_ARGUMENT, NOT_FOUND, AMBIGUOUS, REVISION_CONFLICT, UNSUPPORTED, PERMISSION_DENIED, RT_BUSY, LOAD_FAILED, RESOURCE_LIMIT, IO_ERROR. Commands idempotent by request ID within bounded session; conflict returns latest revision; clients refresh rather than replay destructive actions blindly. Snapshot and delta events with monotonically increasing sequence; on reconnect fetch full snapshot or replay from last sequence if available. Coalesce meters/progress; never flood command queue. RT command completion reports actual sample boundary when known. Recording and export have job IDs, cancellation and explicit non-undoable side effects.
@@ -53,7 +53,7 @@ Rust typed command/event structures are the implementation default; wire schema 
 
 Clients supply canonical lowercase UUIDs for tracks, instances and routes. A plugin instance can accept multiple routes on distinct inputs. An instance on a different track has its own ID and parameter state. The engine adapter validates available devices, descriptors, parameter IDs and bus/channel bounds. The session validates ownership and rejects track cycles, including cycles through sidechains.
 
-A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CONFLICT` with the current revision. The session remembers the last 128 mutation receipts. A caller can retry a lost response using the same request ID and identical request; if a transient failure needs another execution, send a new request ID after refreshing state. Transactions, persistence and event streaming are pending.
+A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CONFLICT` with the current revision. The session remembers the last 128 mutation receipts. A caller can retry a lost response using the same request ID and identical request; if a transient failure needs another execution, send a new request ID after refreshing state. Persistence and event streaming are pending.
 
 ### Transport and integration
 
@@ -71,13 +71,13 @@ This branch tests against a mock adapter. A production engine or RXLA MCP adapte
 
 ### Atomic transactions
 
-Send `project.transaction` with an envelope `transactionId` and an `args.commands` array of objects containing `command` and optional `args`. The MCP tool takes `transactionId` alongside `commands`. Transactions contain 1–32 reversible edits and remain subject to the 8192-byte mutation receipt limit. Queries and nested transactions are rejected. Failures tied to an edit include its zero-based index in the structured error's message as `command[index]`.
+Send `project.transaction` with a nonblank envelope `transactionId` of up to 128 Unicode scalar values and an `args.commands` array of objects containing `command` and optional `args`. The MCP tool takes `transactionId` alongside `commands`. Transactions contain 1–32 reversible edits and remain subject to the 8192-byte mutation receipt limit. Queries and nested transactions are rejected. Malformed entries and failures tied to a specific edit include its zero-based index in the structured error's message as `command[index]`.
 
 The session validates the entire batch on one staged project. The adapter receives it once through `EngineControl::apply_transaction` and must either apply the entire batch or leave its state unchanged. The revision advances once on success. Retries use the same request ID and identical envelope.
 
 ### Reversible history
 
-`project.undo` and `project.redo` accept empty arguments. `project.get` reports `undoDepth` and `redoDepth`. History retains up to 16 revisions. Each applied edit or transaction stores one reversible record and a new edit clears redo. Consecutive gain-only `track.set` or `fx.setParam` edits with the same explicit `gestureId` and target share one undo record. Each acknowledgment still advances the revision. Undo and redo require the adapter to atomically restore the validated prior or next snapshot through `EngineControl::restore_project`.
+`project.undo` and `project.redo` accept empty arguments. `project.get` reports `undoDepth` and `redoDepth`. History retains up to 16 revisions. Each applied edit or transaction stores one reversible record and a new edit clears redo. Consecutive gain-only `track.set` or `fx.setParam` edits with the same explicit `gestureId` and target share one undo record. With `gestureId`, `track.set` requires `gainDb` and forbids `arm`. Each acknowledgment still advances the revision. Undo and redo require the adapter to atomically restore the validated prior or next snapshot through `EngineControl::restore_project`.
 
 `track.remove` accepts `trackId` and requires all incoming and outgoing routes, including plugin and sidechain inputs, to be disconnected first. Undo restores the removed track and effects under their original IDs.
 
