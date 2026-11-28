@@ -1,7 +1,10 @@
 # VirtualBox appliance. Build: `nix build .#nixosConfigurations.xyn-vbox.config.system.build.virtualBoxOVA`
 { lib, modulesPath, ... }:
 {
-  imports = [ (modulesPath + "/virtualisation/virtualbox-image.nix") ];
+  imports = [
+    (modulesPath + "/virtualisation/virtualbox-image.nix")
+    ../test-guest-keys.nix
+  ];
 
   networking.hostName = "xyn-vbox";
 

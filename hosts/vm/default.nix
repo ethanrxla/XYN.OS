@@ -1,7 +1,10 @@
 # Generic x86_64 test guest (VirtualBox, VMware or QEMU). Disposable: the Git repo is authoritative.
 { lib, modulesPath, ... }:
 {
-  imports = [ (modulesPath + "/profiles/qemu-guest.nix") ];
+  imports = [
+    (modulesPath + "/profiles/qemu-guest.nix")
+    ../test-guest-keys.nix
+  ];
 
   networking.hostName = "xyn-vm";
 
