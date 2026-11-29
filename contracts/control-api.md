@@ -549,7 +549,8 @@ the overrides takes O(tracks × log transitions).
 acknowledged timeline, and one fresh ID in `clipIds` per nonempty captured
 segment, in track UUID then time order. It copies the elapsed one-shot portion
 of each source into arrangement clips while preserving source offsets.
-Audio uses the asset and source bounds acknowledged at launch. Pattern clips accept optional `offsetTicks` and
+Audio uses the asset and source bounds acknowledged at launch. Capture
+rounds the audio start up and the end down to whole source-rate samples. Pattern clips accept optional `offsetTicks` and
 `lengthTicks` within the pattern. Capture is one reversible edit, subject
 to normal arrangement overlap rules, and journal replay stores its resolved
 placement commands. Work is O(transitions + captured clips × model validation).

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use xyn_protocol::{
     AudioClipPlace, ClipPlace, Command, Error, ErrorCode, LaunchChange, LaunchPlan, MAX_SCENES,
-    Quantum, SceneCreate, SessionTarget, SlotContent, SlotSet,
+    Quantum, SceneCreate, SessionTarget, SlotContent, SlotSet, TICK_TIME_DENOMINATOR,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -314,10 +314,13 @@ impl Project {
                         .tick_to_sample(tick, *rate)
                         .expect("validated asset rate")
                 };
-                let start_sample = samples(start);
+                let numerator =
+                    u128::from(self.tempo_map.time_numerator(start)) * u128::from(*rate);
+                let start_sample = numerator.div_ceil(u128::from(TICK_TIME_DENOMINATOR)) as u64;
                 let offset = start_sample - samples(launch);
-                let length =
-                    (samples(end) - start_sample).min(clip.length_samples.saturating_sub(offset));
+                let length = samples(end)
+                    .saturating_sub(start_sample)
+                    .min(clip.length_samples.saturating_sub(offset));
                 Ok((length != 0).then(|| {
                     Command::AudioClipPlace(AudioClipPlace {
                         clip_id: id.into(),

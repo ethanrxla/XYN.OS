@@ -513,3 +513,33 @@ fn capture_uses_bounds_acknowledged_at_launch_before_source_trim() {
     drop(session);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn mixed_capture_rounds_audio_inward_at_fractional_sample_boundaries() {
+    let (dir, mut session) = audio_fixture("rounding", 44_100);
+    let before = "00000000-0000-4000-8000-000000000008";
+    let after = "00000000-0000-4000-8000-000000000009";
+    for (index, scene, tick) in [(0, SCENE, 0), (1, SECOND, 1), (2, SCENE, 2)] {
+        apply(
+            &mut session,
+            &format!("launch-{index}"),
+            "session.launchScene",
+            json!({"sceneId":scene,"atTick":tick,"quantum":"none"}),
+        );
+    }
+    apply(&mut session, "seek", "transport.seek", json!({"tick":3}));
+    apply(
+        &mut session,
+        "capture",
+        "session.capture",
+        json!({"sinceTick":0,"clipIds":[before,CAPTURE,after]}),
+    );
+    let model = apply(&mut session, "project", "project.get", json!({}));
+    let clip = &model["audioClips"][CAPTURE];
+    assert_eq!(clip["startSample"], 23);
+    assert_eq!(clip["lengthSamples"], 22);
+    assert_eq!(model["clips"][before]["lengthTicks"], 1);
+    assert_eq!(model["clips"][after]["startTick"], 2);
+    drop(session);
+    std::fs::remove_dir_all(dir).unwrap();
+}
