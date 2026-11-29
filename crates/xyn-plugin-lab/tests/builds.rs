@@ -527,3 +527,134 @@ mod comparisons {
         );
     }
 }
+
+#[test]
+fn validates_registered_builds_with_bounded_sandboxed_fixture() {
+    use std::{process::Command, time::Duration};
+    use xyn_plugin_lab::validator::{Kind, Options, Outcome, Validator};
+    use xyn_plugin_scan::{Failure, Output, sandbox};
+
+    let dir = Dir::new();
+    let fake = dir.0.join("validator");
+    let old = dir.0.join("old");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake_validator.rs");
+    assert!(
+        Command::new("rustc")
+            .arg(source)
+            .arg("-o")
+            .arg(&fake)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::copy(&fake, &old).unwrap();
+    let executable = std::env::current_exe().unwrap();
+    let launcher = executable
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("xyn-scan-sandbox");
+    assert!(
+        launcher.is_file(),
+        "build xyn-scan-sandbox first for package-only tests"
+    );
+    let mut policy = sandbox::Config::system(launcher);
+    if Path::new("/nix/store").is_dir() {
+        policy.library_paths.push(PathBuf::from("/nix/store"));
+    }
+    let mut validator = Validator {
+        kind: Kind::Pluginval,
+        executable: fake,
+        sandbox: policy,
+    };
+    let mut registry = new_registry();
+    let mut options = Options {
+        strictness: Some(5),
+        sample_rates_hz: vec![44_100, 48_000],
+        block_sizes_frames: vec![64, 128],
+        timeout: Duration::from_secs(2),
+    };
+    for (index, mode) in [
+        "pass", "fail", "crash", "hang", "unknown", "garbage", "flood", "vst3",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bundle = dir.bundle(&format!("{mode}.vst3"));
+        let module = bundle.join("Contents/x86_64-linux/module.so");
+        fs::write(&module, mode).unwrap();
+        let record = register(&mut registry, &bundle, index as u64 * 20);
+        if mode == "hang" {
+            options.timeout = Duration::from_millis(250);
+        } else {
+            options.timeout = Duration::from_secs(2);
+        }
+        if mode == "vst3" {
+            validator.kind = Kind::Vst3;
+            options.strictness = None;
+            options.sample_rates_hz.clear();
+            options.block_sizes_frames.clear();
+        }
+        let report = validator
+            .validate(&mut registry, record.hash, &bundle, &options)
+            .unwrap();
+        assert_eq!(report.version.as_deref(), Some("fixture 2.0"), "{mode}");
+        assert!(report.sandbox.no_new_privileges, "{mode}");
+        match mode {
+            "pass" => {
+                assert_eq!(report.outcome, Outcome::Pass);
+                assert_eq!(report.tests[0].name, "Fixture / pass");
+                assert_eq!(report.warnings, ["fixture warning"]);
+                assert_eq!(report.exit_code, Some(0));
+            }
+            "fail" => {
+                assert_eq!(report.outcome, Outcome::Fail);
+                assert!(report.tests[0].message.contains("fixture mismatch"));
+                assert!(!report.tests[0].passed);
+                assert_eq!(report.exit_code, Some(1));
+            }
+            "crash" => assert!(matches!(
+                report.outcome,
+                Outcome::ExecutionFailed(Failure::Crash { .. })
+            )),
+            "hang" => assert_eq!(report.outcome, Outcome::ExecutionFailed(Failure::Timeout)),
+            "unknown" => assert_eq!(
+                report.outcome,
+                Outcome::ExecutionFailed(Failure::BadExit { code: 2 })
+            ),
+            "garbage" => assert_eq!(report.outcome, Outcome::Unparsed),
+            "flood" => {
+                assert_eq!(
+                    report.outcome,
+                    Outcome::ExecutionFailed(Failure::OutputOverflow {
+                        stream: Output::Stdout,
+                        limit: 128 * 1024
+                    })
+                );
+                assert_eq!(report.stdout.len(), 128 * 1024);
+            }
+            "vst3" => {
+                assert_eq!(report.outcome, Outcome::Pass);
+                assert_eq!(report.tests[0].message, "compared channels\n");
+            }
+            _ => unreachable!(),
+        }
+        assert!(registry.validation(&record.hash, validator.kind).is_some());
+        if mode == "pass" {
+            let mut old_validator = validator.clone();
+            old_validator.executable = old.clone();
+            let report = old_validator
+                .validate(&mut registry, record.hash, &bundle, &options)
+                .unwrap();
+            assert_eq!(report.version.as_deref(), Some("fixture 1.0"));
+            assert_eq!(report.outcome, Outcome::UnsupportedOption("--sample-rates"));
+            assert!(report.stderr.is_empty());
+            fs::write(module, "changed after registration").unwrap();
+            let report = validator
+                .validate(&mut registry, record.hash, &bundle, &options)
+                .unwrap();
+            assert_eq!(report.outcome, Outcome::ExecutionFailed(Failure::Changed));
+        }
+    }
+}

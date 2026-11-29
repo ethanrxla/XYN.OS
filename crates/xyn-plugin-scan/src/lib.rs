@@ -15,13 +15,14 @@ pub mod state;
 
 use std::{
     collections::{BTreeMap, HashSet},
+    ffi::OsString,
     io::{self, Read},
     os::{
         fd::AsFd,
         unix::process::{CommandExt, ExitStatusExt},
     },
     path::{Component, Path, PathBuf},
-    process::{Child, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -185,18 +186,7 @@ impl Supervisor {
         limits: Limits,
         sandbox: sandbox::Config,
     ) -> Result<Self, ConfigError> {
-        if !valid_path(&scanner) {
-            return Err(ConfigError::ScannerPath);
-        }
-        if limits.timeout.is_zero() || Instant::now().checked_add(limits.timeout).is_none() {
-            return Err(ConfigError::Timeout);
-        }
-        if !(1..=MAX_OUTPUT_BYTES).contains(&limits.output_bytes) {
-            return Err(ConfigError::OutputLimit);
-        }
-        if !sandbox.valid() {
-            return Err(ConfigError::Sandbox);
-        }
+        check_config(&scanner, limits, &sandbox)?;
         Ok(Self {
             scanner,
             limits,
@@ -459,99 +449,216 @@ fn run(
     if Instant::now() >= deadline {
         return Err(Failure::Timeout);
     }
-    let child = policy
-        .command(&scanner, path, work.path())
+    let command = policy.command(
+        &scanner,
+        Some(path),
+        &[path.as_os_str().to_owned()],
+        work.path(),
+    );
+    let mut execution = Execution::default();
+    let result = run_command(
+        command,
+        deadline,
+        limits,
+        &attempt.cancelled,
+        &attempt.pid,
+        &mut execution,
+    );
+    *report = execution.sandbox;
+    if result? {
+        decode_manifest(&execution.stdout).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+fn check_config(
+    scanner: &Path,
+    limits: Limits,
+    sandbox: &sandbox::Config,
+) -> Result<(), ConfigError> {
+    if !valid_path(scanner) {
+        return Err(ConfigError::ScannerPath);
+    }
+    if limits.timeout.is_zero() || Instant::now().checked_add(limits.timeout).is_none() {
+        return Err(ConfigError::Timeout);
+    }
+    if !(1..=MAX_OUTPUT_BYTES).contains(&limits.output_bytes) {
+        return Err(ConfigError::OutputLimit);
+    }
+    if !sandbox.valid() {
+        return Err(ConfigError::Sandbox);
+    }
+    Ok(())
+}
+
+/// Output from a supervised host tool. Each stream is capped independently.
+#[derive(Debug, Default)]
+pub struct Execution {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub status: Option<ExitStatus>,
+    pub failure: Option<Failure>,
+    pub sandbox: sandbox::Report,
+}
+
+/// Run a trusted installed tool with host-constructed arguments. An optional
+/// artifact is staged, verified and appended as a single read-only input.
+/// O(argument bytes + artifact inspection + captured output). Blocks the caller
+/// and uses the scanner's process-group supervision, so call off the audio thread.
+pub fn run_sandboxed(
+    program: &Path,
+    policy: &sandbox::Config,
+    limits: Limits,
+    args: &[OsString],
+    artifact: Option<(&Path, discovery::ContentHash)>,
+) -> Result<Execution, ConfigError> {
+    check_config(program, limits, policy)?;
+    let mut execution = Execution::default();
+    execution.failure = (|| {
+        let deadline = Instant::now()
+            .checked_add(limits.timeout)
+            .ok_or(Failure::Timeout)?;
+        let program = program
+            .canonicalize()
+            .map_err(|e| Failure::StartChild(e.kind()))?;
+        let work = tempfile::tempdir().map_err(|e| Failure::StartChild(e.kind()))?;
+        let mut args = args.to_vec();
+        let staged = artifact
+            .map(|(path, expected)| {
+                if !valid_path(path) {
+                    return Err(Failure::Changed);
+                }
+                let dir = tempfile::tempdir().map_err(|e| Failure::StartChild(e.kind()))?;
+                let (path, hash) =
+                    discovery::stage(path, dir.path()).map_err(|_| Failure::Changed)?;
+                if hash != expected {
+                    return Err(Failure::Changed);
+                }
+                args.push(path.as_os_str().to_owned());
+                Ok((dir, path))
+            })
+            .transpose()?;
+        if Instant::now() >= deadline {
+            return Err(Failure::Timeout);
+        }
+        let command = policy.command(
+            &program,
+            staged.as_ref().map(|(_, path)| path.as_path()),
+            &args,
+            work.path(),
+        );
+        run_command(
+            command,
+            deadline,
+            limits,
+            &AtomicBool::new(false),
+            &AtomicU32::new(0),
+            &mut execution,
+        )
+    })()
+    .err();
+    Ok(execution)
+}
+
+fn run_command(
+    mut command: Command,
+    deadline: Instant,
+    limits: Limits,
+    cancelled: &AtomicBool,
+    pid: &AtomicU32,
+    execution: &mut Execution,
+) -> Result<bool, Failure> {
+    let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()
         .map_err(|error| Failure::StartChild(error.kind()))?;
-    attempt.pid.store(child.id(), Ordering::Release);
+    pid.store(child.id(), Ordering::Release);
     let mut child = RunningChild(child, false);
     let mut stdout = child.0.stdout.take().expect("stdout piped");
     let mut stderr = child.0.stderr.take().expect("stderr piped");
     nonblocking(&stdout)?;
     nonblocking(&stderr)?;
-    let mut manifest_bytes = Vec::with_capacity(limits.output_bytes);
-    let mut out = 0;
-    let mut err = 0;
-    let mut header = Vec::new();
+    let (mut out, mut err) = (0, 0);
     let mut header_len = None;
-    loop {
-        let cancelled = attempt.cancelled.load(Ordering::Acquire);
+    let result = loop {
+        let was_cancelled = cancelled.load(Ordering::Acquire);
         let timed_out = Instant::now() >= deadline;
-        let exited = if cancelled || timed_out {
-            None
-        } else {
-            child.poll_exit()?
-        };
-        let stderr_read = read_available(
+        if !was_cancelled && !timed_out {
+            match child.poll_exit() {
+                Ok(status) => execution.status = status,
+                Err(error) => break Err(error),
+            }
+        }
+        let err_read = read_available(
             &mut stderr,
             Output::Stderr,
             limits.output_bytes + sandbox::MAX_REPORT_BYTES,
             &mut err,
-            |bytes| {
-                if header_len.is_some() || header.len() >= sandbox::MAX_REPORT_BYTES {
-                    return;
-                }
-                let n = bytes
-                    .iter()
-                    .position(|&byte| byte == b'\n')
-                    .map_or(bytes.len(), |n| n + 1)
-                    .min(sandbox::MAX_REPORT_BYTES - header.len());
-                header.extend_from_slice(&bytes[..n]);
-                if header.last() == Some(&b'\n')
-                    && let Some(body) = header.strip_prefix(sandbox::PREFIX)
-                    && let Ok(parsed) = serde_json::from_slice(body)
-                {
-                    *report = parsed;
-                    header_len = Some(header.len());
-                }
-            },
+            |bytes| execution.stderr.extend_from_slice(bytes),
         );
-        if cancelled {
-            return Ok(None);
+        if header_len.is_none()
+            && let Some(end) = execution
+                .stderr
+                .iter()
+                .take(sandbox::MAX_REPORT_BYTES)
+                .position(|&b| b == b'\n')
+            && let Some(body) = execution.stderr[..end].strip_prefix(sandbox::PREFIX)
+            && let Ok(parsed) = serde_json::from_slice(body)
+        {
+            execution.sandbox = parsed;
+            header_len = Some(end + 1);
+        }
+        if was_cancelled {
+            break Ok(false);
         }
         if timed_out {
-            return Err(Failure::Timeout);
+            break Err(Failure::Timeout);
         }
-        if report.setup_error.is_some() {
-            return Err(Failure::SandboxSetup);
+        if execution.sandbox.setup_error.is_some() {
+            break Err(Failure::SandboxSetup);
         }
-        let stderr_at_limit = header_len
-            .is_some_and(|header_len| err.saturating_sub(header_len) > limits.output_bytes)
-            || matches!(stderr_read, Err(Failure::OutputOverflow { .. }));
-        if stderr_at_limit {
-            return Err(Failure::OutputOverflow {
+        if header_len.is_some_and(|len| err - len > limits.output_bytes)
+            || matches!(err_read, Err(Failure::OutputOverflow { .. }))
+        {
+            break Err(Failure::OutputOverflow {
                 stream: Output::Stderr,
                 limit: limits.output_bytes,
             });
         }
-        stderr_read?;
-        read_available(
+        if let Err(error) = err_read {
+            break Err(error);
+        }
+        if let Err(error) = read_available(
             &mut stdout,
             Output::Stdout,
             limits.output_bytes,
             &mut out,
-            |bytes| manifest_bytes.extend_from_slice(bytes),
-        )?;
-        if let Some(status) = exited {
-            if header_len.is_none() {
-                return Err(Failure::SandboxSetup);
-            }
-            if let Some(signal) = status.signal() {
-                return Err(Failure::Crash { signal });
-            }
-            if let Some(code) = status.code()
-                && code != 0
-            {
-                return Err(Failure::BadExit { code });
-            }
-            return decode_manifest(&manifest_bytes).map(Some);
+            |bytes| execution.stdout.extend_from_slice(bytes),
+        ) {
+            break Err(error);
+        }
+        if let Some(status) = execution.status {
+            break if header_len.is_none() {
+                Err(Failure::SandboxSetup)
+            } else if let Some(signal) = status.signal() {
+                Err(Failure::Crash { signal })
+            } else if let Some(code) = status.code().filter(|code| *code != 0) {
+                Err(Failure::BadExit { code })
+            } else {
+                Ok(true)
+            };
         }
         thread::sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())));
+    };
+    if let Some(len) = header_len {
+        execution.stderr.drain(..len);
     }
+    execution.stderr.truncate(limits.output_bytes);
+    result
 }
 
 fn read_available(

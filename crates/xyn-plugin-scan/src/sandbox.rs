@@ -2,6 +2,7 @@
 //! launcher, which configures its own process and then replaces itself with the scanner.
 
 use std::{
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Write},
     os::{
@@ -104,15 +105,23 @@ impl Config {
             && self.library_paths.iter().all(|path| valid_path(path))
     }
 
-    pub(crate) fn command(&self, scanner: &Path, plugin: &Path, work: &Path) -> Command {
+    pub(crate) fn command(
+        &self,
+        scanner: &Path,
+        plugin: Option<&Path>,
+        args: &[OsString],
+        work: &Path,
+    ) -> Command {
         let mut command = Command::new(&self.launcher);
         command
             .env_clear()
             .current_dir(work)
             .args(self.resources.as_values().map(|value| value.to_string()))
             .arg(scanner)
-            .arg(plugin)
-            .args(&self.library_paths);
+            .arg(plugin.map_or(OsStr::new(""), Path::as_os_str))
+            .args(&self.library_paths)
+            .arg("--")
+            .args(args);
         command
     }
 }
@@ -167,7 +176,8 @@ pub struct Report {
 
 struct Launch {
     scanner: PathBuf,
-    plugin: PathBuf,
+    plugin: Option<PathBuf>,
+    args: Vec<OsString>,
     libraries: Vec<PathBuf>,
     work: PathBuf,
     resources: ResourceLimits,
@@ -189,11 +199,20 @@ impl Launch {
             processes: next()?,
         };
         let scanner: PathBuf = args.next().ok_or(Stage::Arguments)?.into();
-        let plugin: PathBuf = args.next().ok_or(Stage::Arguments)?.into();
-        let libraries: Vec<_> = args.map(PathBuf::from).collect();
+        let plugin = args.next().ok_or(Stage::Arguments)?;
+        let plugin = (!plugin.is_empty()).then(|| PathBuf::from(plugin));
+        let mut libraries = Vec::new();
+        loop {
+            let value = args.next().ok_or(Stage::Arguments)?;
+            if value == "--" {
+                break;
+            }
+            libraries.push(PathBuf::from(value));
+        }
+        let args = args.collect();
         if !resources.valid()
             || !valid_path(&scanner)
-            || !valid_path(&plugin)
+            || plugin.as_deref().is_some_and(|path| !valid_path(path))
             || libraries.len() > 128
             || !libraries.iter().all(|path| valid_path(path))
         {
@@ -213,6 +232,7 @@ impl Launch {
         Ok(Self {
             scanner,
             plugin,
+            args,
             libraries,
             work,
             resources,
@@ -364,16 +384,7 @@ fn filesystem(launch: &Launch) -> Result<(Enforcement, Option<i32>), Box<dyn std
     let all = AccessFs::from_all(abi);
     let readable = AccessFs::ReadFile | AccessFs::ReadDir;
     let rules = Ruleset::default().handle_access(all)?.create()?;
-    let (plugin, directory) = plugin_rule(&launch.plugin)?;
     let mut rules = rules
-        .add_rule(PathBeneath::new(
-            plugin,
-            if directory {
-                readable
-            } else {
-                AccessFs::ReadFile.into()
-            },
-        ))?
         .add_rule(PathBeneath::new(
             PathFd::new(&launch.scanner)?,
             AccessFs::ReadFile | AccessFs::Execute,
@@ -382,6 +393,15 @@ fn filesystem(launch: &Launch) -> Result<(Enforcement, Option<i32>), Box<dyn std
             PathFd::new(&launch.work)?,
             all & !AccessFs::Execute,
         ))?;
+    if let Some(plugin) = &launch.plugin {
+        let (plugin, directory) = plugin_rule(plugin)?;
+        let access = if directory {
+            readable
+        } else {
+            AccessFs::ReadFile.into()
+        };
+        rules = rules.add_rule(PathBeneath::new(plugin, access))?;
+    }
     for path in &launch.libraries {
         let mut access = AccessFs::ReadFile | AccessFs::Execute;
         if fs::metadata(path)?.is_dir() {
@@ -440,7 +460,7 @@ pub fn launcher_main() -> ExitCode {
         return ExitCode::from(125);
     };
     let error = Command::new(launch.scanner)
-        .arg(launch.plugin)
+        .args(launch.args)
         .env_clear()
         .env("LANG", "C")
         .env("LC_ALL", "C")

@@ -16,6 +16,7 @@ use xyn_plugin_scan::discovery::{self, BundleContents};
 pub mod measure;
 pub mod session;
 mod store;
+pub mod validator;
 
 pub use store::{Load, StoreError, StoreWarning, WarningReason};
 
@@ -114,6 +115,7 @@ struct Observation {
 pub struct Registry {
     limits: Limits,
     builds: BTreeMap<BuildHash, Arc<BuildRecord>>,
+    validations: BTreeMap<BuildHash, BTreeMap<validator::Kind, validator::Report>>,
     // (tick, hash) gives a deterministic tie-break for simultaneous registrations.
     by_class: BTreeMap<String, BTreeSet<(u64, BuildHash)>>,
     versions: BTreeMap<(String, String), BTreeSet<BuildHash>>,
@@ -126,6 +128,7 @@ impl Registry {
         Self {
             limits,
             builds: BTreeMap::new(),
+            validations: BTreeMap::new(),
             by_class: BTreeMap::new(),
             versions: BTreeMap::new(),
             observations: BTreeMap::new(),
