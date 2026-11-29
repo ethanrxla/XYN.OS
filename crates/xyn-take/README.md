@@ -76,3 +76,9 @@ O(queue capacity) preallocated storage. The worker is O(samples + events),
 plus a linear pass over final bytes for hashing. It uses fixed encoding
 buffers and O(discontinuities) metadata. Salvage is linear in directory
 entries, parsed events and recovered file bytes.
+
+`TakeWriter::start_with_waveform` also returns a live waveform reader.
+The disk worker supplies the written samples, including quantization
+for PCM24. After publishing the take it writes the standard cache under
+the take's SHA-256. `TakeRecord::waveform` carries the cache path or the
+cache error. A cache failure leaves the recording available.

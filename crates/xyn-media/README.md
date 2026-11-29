@@ -52,3 +52,13 @@ or 32-bit float WAV. Integer export defaults to reproducible TPDF dither.
 Set `dither` to false to disable it. The optional tail appends exact digital
 silence. The report counts input samples beyond full scale. Integer output
 saturates those samples and float output preserves them.
+
+### Live waveforms
+
+`LiveWaveform` accepts decoded interleaved PCM on a worker thread.
+Its reader captures an immutable prefix across the 256, 1,024 and
+4,096-frame levels. Only complete windows are visible while recording.
+Disk caches also contain the final partial window at each level.
+Reading a point takes O(channels). Each level retains one packed
+min/max pair per channel and point, with geometric pages reserving
+less than twice the used capacity and fixed page metadata.

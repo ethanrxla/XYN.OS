@@ -113,6 +113,8 @@ pub struct TakeRecord {
     pub start_position: u64,
     pub discontinuities: Vec<Discontinuity>,
     pub salvaged: bool,
+    /// Optional cache result. A cache failure leaves the published take usable.
+    pub waveform: Option<Result<PathBuf, String>>,
 }
 
 #[derive(Debug)]
@@ -284,8 +286,42 @@ impl TakeWriter {
         name: &str,
         options: TakeOptions,
     ) -> io::Result<(TakeInput, Self)> {
+        Self::start_inner(directory.as_ref(), name, options, None)
+    }
+
+    /// Start recording with a live waveform reader. Its cache is published
+    /// after the take, in O(peak count), and reported in the take record.
+    pub fn start_with_waveform(
+        directory: impl AsRef<Path>,
+        name: &str,
+        options: TakeOptions,
+        cache_dir: impl Into<PathBuf>,
+    ) -> io::Result<(TakeInput, Self, xyn_media::LiveWaveformReader)> {
         options.validate()?;
-        let staging = disk::Staging::create(directory.as_ref(), name, options)?;
+        let waveform = xyn_media::LiveWaveform::new(xyn_media::AudioSpec {
+            format: xyn_media::AudioFormat::Wav,
+            channels: usize::from(options.channels),
+            sample_rate: options.sample_rate,
+            bit_depth: Some(u32::from(options.format.bytes()) * 8),
+        })?;
+        let reader = waveform.reader();
+        let (input, writer) = Self::start_inner(
+            directory.as_ref(),
+            name,
+            options,
+            Some((waveform, cache_dir.into())),
+        )?;
+        Ok((input, writer, reader))
+    }
+
+    fn start_inner(
+        directory: &Path,
+        name: &str,
+        options: TakeOptions,
+        waveform: Option<(xyn_media::LiveWaveform, PathBuf)>,
+    ) -> io::Result<(TakeInput, Self)> {
+        options.validate()?;
+        let staging = disk::Staging::create(directory, name, options)?;
         let (producer, consumer) = RingBuffer::new(options.ring_capacity);
         let shared = Arc::new(Shared {
             state: AtomicU8::new(0),
@@ -295,7 +331,7 @@ impl TakeWriter {
         let worker = thread::Builder::new()
             .name("xyn-take".into())
             .spawn(move || {
-                let result = disk::record(staging, consumer, &writer_state);
+                let result = disk::record(staging, consumer, &writer_state, waveform);
                 writer_state.state.fetch_or(STOP, Ordering::Release);
                 result
             })?;

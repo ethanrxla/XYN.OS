@@ -134,6 +134,7 @@ struct Recorder {
     frames: u64,
     position: u64,
     discontinuities: Vec<Discontinuity>,
+    waveform: Option<Result<(xyn_media::LiveWaveform, PathBuf), String>>,
 }
 
 impl Recorder {
@@ -163,12 +164,18 @@ impl Recorder {
 
     fn accept(&mut self, entry: Entry) -> io::Result<()> {
         match entry {
-            Entry::Frame { position, samples } => {
+            Entry::Frame {
+                position,
+                mut samples,
+            } => {
                 self.check_gap(position)?;
-                self.layout.write_frame(
-                    &mut self.audio,
-                    &samples[..usize::from(self.layout.channels)],
-                )?;
+                let samples = &mut samples[..usize::from(self.layout.channels)];
+                self.layout.write_frame(&mut self.audio, samples)?;
+                if let Some(Ok((builder, _))) = &mut self.waveform
+                    && let Err(error) = builder.push(samples)
+                {
+                    self.waveform = Some(Err(error.to_string()));
+                }
                 self.frames += 1;
                 self.position = position + 1;
             }
@@ -201,6 +208,7 @@ pub(crate) fn record(
     staging: Staging,
     mut consumer: Consumer<Entry>,
     shared: &Shared,
+    waveform: Option<(xyn_media::LiveWaveform, PathBuf)>,
 ) -> io::Result<Option<TakeRecord>> {
     let Staging {
         directory,
@@ -220,6 +228,7 @@ pub(crate) fn record(
         frames: 0,
         position: layout.start_position,
         discontinuities: Vec::new(),
+        waveform: waveform.map(Ok),
     };
     let budget = (interval.as_nanos() * u128::from(layout.sample_rate))
         .div_ceil(1_000_000_000)
@@ -267,6 +276,7 @@ pub(crate) fn record(
                 journal,
                 frames,
                 discontinuities,
+                waveform,
                 ..
             } = recorder;
             let mut audio = audio.into_inner().map_err(|error| error.into_error())?;
@@ -286,7 +296,15 @@ pub(crate) fn record(
                 path: &path,
                 stage: &stage,
             };
-            return target.publish(&name, completed).map(Some);
+            let mut published = target.publish(&name, completed)?;
+            published.waveform = waveform.map(|result| {
+                result.and_then(|(builder, dir)| {
+                    builder
+                        .persist(&dir, xyn_media::AssetHash(published.sha256))
+                        .map_err(|error| error.to_string())
+                })
+            });
+            return Ok(Some(published));
         }
         if empty {
             thread::sleep(POLL_INTERVAL);
@@ -351,6 +369,7 @@ fn seal(
         start_position: layout.start_position,
         discontinuities,
         salvaged,
+        waveform: None,
     })
 }
 

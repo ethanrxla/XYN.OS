@@ -256,3 +256,35 @@ fn publishes_pcm24_with_odd_data_padding_and_preserves_unknown_stage() {
     assert_eq!(report.failed[0].path, unknown);
     assert_eq!(fs::read(&unknown_audio).unwrap(), b"do not touch");
 }
+
+#[test]
+fn take_waveform_matches_a_fresh_decode_in_both_recording_formats() {
+    for format in [SampleFormat::Float32, SampleFormat::Pcm24] {
+        let root = tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let (mut input, writer, reader) = TakeWriter::start_with_waveform(
+            root.path(),
+            "take.wav",
+            TakeOptions {
+                format,
+                ..TakeOptions::default()
+            },
+            &cache,
+        )
+        .unwrap();
+        let samples: Vec<_> = (0..9_370)
+            .map(|i| ((i % 187) as f32 - 91.0) / 73.0)
+            .collect();
+        assert_eq!(input.push(&samples), PushStatus::Accepted);
+        let take = writer.finish().unwrap();
+        assert_eq!(reader.snapshot().info().frames, take.frames);
+        let live = xyn_media::open_waveform(&take.path, &cache).unwrap();
+        assert_eq!(live.hash().0, take.sha256);
+        assert_eq!(take.waveform, Some(Ok(live.path().to_owned())));
+        let decoded = xyn_media::open_waveform(&take.path, root.path().join("reference")).unwrap();
+        assert_eq!(
+            fs::read(live.path()).unwrap(),
+            fs::read(decoded.path()).unwrap()
+        );
+    }
+}

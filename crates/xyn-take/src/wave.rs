@@ -102,15 +102,17 @@ impl Layout {
         Ok(layout)
     }
 
-    pub(crate) fn write_frame(self, file: &mut impl Write, samples: &[f32]) -> io::Result<()> {
+    pub(crate) fn write_frame(self, file: &mut impl Write, samples: &mut [f32]) -> io::Result<()> {
         let mut encoded = [0; 4 * crate::MAX_CHANNELS];
         let sample_bytes = usize::from(self.format.bytes());
-        for (out, &sample) in encoded.chunks_exact_mut(sample_bytes).zip(samples) {
+        for (out, sample) in encoded.chunks_exact_mut(sample_bytes).zip(samples) {
             match self.format {
                 SampleFormat::Float32 => out.copy_from_slice(&sample.to_le_bytes()),
                 SampleFormat::Pcm24 => {
                     let value = (sample.clamp(-1.0, 1.0) * 8_388_608.0).round() as i32;
-                    out.copy_from_slice(&value.min(8_388_607).to_le_bytes()[..3]);
+                    let value = value.min(8_388_607);
+                    out.copy_from_slice(&value.to_le_bytes()[..3]);
+                    *sample = value as f32 / 8_388_608.0;
                 }
             }
         }

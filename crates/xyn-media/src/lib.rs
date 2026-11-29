@@ -19,7 +19,9 @@ pub use audio::{
 };
 pub use resample::{resample_file, resample_pcm};
 pub use wav::{WavEncoding, WavOptions, WavReport, WavStream, export_wav};
-pub use waveform::{Peak, Waveform, Zoom, open_waveform};
+pub use waveform::{
+    LiveWaveform, LiveWaveformReader, LiveWaveformSnapshot, Peak, Waveform, Zoom, open_waveform,
+};
 
 #[derive(Debug)]
 pub enum Error {
