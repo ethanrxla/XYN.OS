@@ -2774,6 +2774,80 @@ fn save_refuses_audio_and_unrelated_files_but_replaces_checkpoints() {
     assert_eq!(saved["project"]["tracks"][DRUMS]["name"], "Drums");
 }
 
+#[test]
+fn save_replaces_schema_four_checkpoint_that_outgrows_the_model_limit() {
+    use xyn_control::storage::{MAX_CHECKPOINT_BYTES, RootedProjectStore};
+    let folder = TestDirectory::new();
+    fs::create_dir(&folder.0).unwrap();
+    let file = folder.0.join("old.json");
+    let mut old: Value =
+        serde_json::from_slice(&heavy_schema_two_checkpoint(MAX_CHECKPOINT_BYTES - 2048)).unwrap();
+    let master = master_only();
+    let tracks = old["project"]["tracks"].as_object_mut().unwrap();
+    for track in tracks.values_mut() {
+        track["kind"] = "audio".into();
+    }
+    tracks.extend(master.as_object().unwrap().clone());
+    old["project"]["sends"] = json!({});
+    old["schemaVersion"] = 4.into();
+    old["revision"] = 0.into();
+    let mut padding = MAX_CHECKPOINT_BYTES - serde_json::to_vec(&old).unwrap().len();
+    for track in old["project"]["tracks"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .filter(|track| track["kind"] == "audio")
+    {
+        let name = track["name"].as_str().unwrap();
+        let amount = (128 - name.len()).min(padding);
+        track["name"] = format!("{name}{}", "x".repeat(amount)).into();
+        padding -= amount;
+        if padding == 0 {
+            break;
+        }
+    }
+    let data = serde_json::to_vec(&old).unwrap();
+    assert_eq!(data.len(), MAX_CHECKPOINT_BYTES);
+    fs::write(&file, &data).unwrap();
+
+    let mut session = Session::new(MockEngine::default())
+        .with_project_store(RootedProjectStore::new(&folder.0).unwrap());
+    let open = invoke(
+        &mut session,
+        "open",
+        "project.open",
+        json!({"path":"old.json","readOnly":true}),
+    );
+    assert!(
+        open.error
+            .as_ref()
+            .is_some_and(|err| err.message.contains("migrated project")),
+        "{open:?}"
+    );
+    failed(open, ErrorCode::ResourceLimit, 0);
+    assert_eq!(fs::read(&file).unwrap(), data);
+    applied(
+        invoke(
+            &mut session,
+            "save",
+            "project.save",
+            json!({"path":"old.json"}),
+        ),
+        0,
+    );
+    assert!(fs::metadata(&file).unwrap().len() < 1024);
+    applied(
+        invoke(
+            &mut session,
+            "reopen",
+            "project.open",
+            json!({"path":"old.json"}),
+        ),
+        1,
+    );
+    assert_eq!(paged_model(&mut session)["tracks"], master);
+}
+
 fn replay_near_old_snapshot_limit(schema: u64, gains: &[i32]) {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     use xyn_control::storage::RootedProjectStore;
