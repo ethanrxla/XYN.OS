@@ -463,9 +463,12 @@ impl Scheduler {
                 match event.message {
                     Message::NoteOn { channel, key, .. } => {
                         // Reserve its own release slot if it will end in this block.
-                        let ends_here = span.wrap_after
-                            || (!event.ends_by_controller
-                                && event.end_frame.is_some_and(|end| end < span.end));
+                        let end_in_span = event.end_frame.is_some_and(|end| end < span.end);
+                        let ends_here = if end_in_span {
+                            !event.ends_by_controller
+                        } else {
+                            span.wrap_after
+                        };
                         let slots = 1 + usize::from(ends_here);
                         if budget < slots
                             || self.active.len().saturating_sub(pending_prior_releases) >= out.len()
@@ -538,8 +541,26 @@ impl Scheduler {
         for (index, span) in spans.enumerate() {
             let first = index == 0;
             let release_prior = self.release_pending || span.wrap_before || span.wrap_after;
+            let mut clears = [None; 16];
+            if first && !self.release_pending && !span.wrap_before && span.wrap_after {
+                for position in self.event_range(span) {
+                    if let Message::ControlChange {
+                        channel,
+                        controller: 123,
+                        ..
+                    } = self.events[position].message
+                    {
+                        clears[usize::from(channel)].get_or_insert(position);
+                    }
+                }
+            }
             if first && !self.release_pending && release_prior {
-                required = required.saturating_add(self.active.len());
+                required = required.saturating_add(
+                    self.active
+                        .iter()
+                        .filter(|note| clears[usize::from(note.channel)].is_none())
+                        .count(),
+                );
             }
             if span.wrap_before {
                 required = required.saturating_add(std::mem::take(&mut pedals).release_count());
@@ -548,13 +569,15 @@ impl Scheduler {
                 let event = self.events[position];
                 let mandatory = match event.message {
                     Message::NoteOn { .. } => false,
-                    Message::NoteOff { .. } => event.note_on.is_none_or(|origin| {
+                    Message::NoteOff { channel, .. } => event.note_on.is_none_or(|origin| {
+                        let clear = clears[usize::from(channel)];
                         let prior = first
                             && !self.release_pending
                             && !span.wrap_before
-                            && self.slots[origin].is_some();
+                            && self.slots[origin].is_some()
+                            && clear.is_none_or(|clear| position < clear);
                         prior_releases += usize::from(prior);
-                        prior && !release_prior
+                        prior && (!release_prior || clear.is_some())
                     }),
                     Message::ControlChange { .. } => {
                         pedals.apply(event.message);

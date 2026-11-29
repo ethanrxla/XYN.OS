@@ -349,3 +349,26 @@ fn pending_release_allows_start_with_a_free_output_slot() {
     s.stop();
     assert_eq!(s.process_block(150, 1, &mut out).unwrap().written, 2);
 }
+
+#[test]
+fn channel_clear_before_wrap_needs_no_individual_release_slots() {
+    let mut s = scheduler(vec![on(0, 60), on(4, 61), cc(8, 123, 0)]);
+    s.set_loop(Some(LoopRegion {
+        start_tick: 0,
+        end_tick: 12,
+    }))
+    .unwrap();
+    let mut out = [ScheduledEvent::default(); 3];
+    assert_eq!(s.process_block(0, 100, &mut out).unwrap().written, 1);
+    let report = s.process_block(100, 201, &mut out).unwrap();
+    assert_eq!(report.written, 3);
+    assert_eq!(report.dropped_note_ons, 0);
+    assert_eq!(
+        out.map(|event| (event.offset, event.message)),
+        [
+            (0, on(4, 61).message),
+            (100, cc(8, 123, 0).message),
+            (200, on(0, 60).message)
+        ]
+    );
+}
