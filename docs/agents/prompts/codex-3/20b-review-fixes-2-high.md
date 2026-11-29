@@ -25,6 +25,8 @@ Items marked (verified) Claude traced in the code. The rest are Devin's claims: 
 9. A queued plugin that changes before dispatch still spends a child-start budget slot though no child runs. Charge the slot only on a confirmed launch.
 10. Staging-limit errors are reported as `Changed`, so an unchanged oversized bundle is never scanned. Use consistent limits and keep limit and I/O errors as distinct outcomes.
 
+13. Hotplug restores a deleted route (`xyn-trace` `device.rs` about lines 304-318). History keeps a route the user deliberately unlinked while the device stayed plugged in, so with auto-restore on, an unplug and replug brings it back. Tell an explicit unlink apart from device teardown, and clear that route's history when the unlink is applied (`forget_route` exists but nothing calls it). Test both orders: an explicit unlink then unplug, and a teardown where the link disappears before the device.
+
 ## #63 `codex/c3-lab-measure` (`measure.rs`)
 
 11. (red) Correlation uses one comparison length taken from the shortest overlap. When `max_lag` reaches the end of the capture, every lag compares only the first frame, so a silent first frame yields no latency at all. Use the overlap at each lag with a minimum frame count, and keep the work cap as the sum over lags. Regression: a silent first frame with a lag range spanning the capture.
