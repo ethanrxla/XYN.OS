@@ -115,3 +115,22 @@ fn vbri_frame_count_detects_a_missing_final_frame() {
         Err(xyn_media::Error::Truncated(_))
     ));
 }
+
+#[test]
+#[ignore = "requires FFmpeg"]
+fn trailing_id3_footer_is_accepted_without_hiding_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tail.mp3");
+    let mut audio = cbr_fixture(&path);
+    let frames = decode_file(&path, |_, _| Ok(())).unwrap().frames;
+    let tag = b"ID3\x04\x00\x10\x00\x00\x00\x003DI\x04\x00\x10\x00\x00\x00\x00";
+    audio.extend_from_slice(tag);
+    fs::write(&path, &audio).unwrap();
+    assert_eq!(decode_file(&path, |_, _| Ok(())).unwrap().frames, frames);
+    audio.remove(audio.len() - tag.len() - 1);
+    fs::write(&path, &audio).unwrap();
+    assert!(matches!(
+        decode_file(&path, |_, _| Ok(())),
+        Err(xyn_media::Error::Truncated(_))
+    ));
+}

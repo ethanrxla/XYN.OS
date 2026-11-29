@@ -28,6 +28,27 @@ pub(super) fn check_extent(file: &File) -> Result<Option<u64>, Error> {
         }
     }
 
+    // An appended v2.4 tag must have matching header and footer.
+    if end >= 10 {
+        let mut footer = [0; 10];
+        file.read_exact_at(&mut footer, end - 10)?;
+        if &footer[..3] == b"3DI" {
+            if footer[3] != 4 || footer[5] & 0x10 == 0 {
+                return Err(Error::Corrupt("invalid ID3v2.4 footer"));
+            }
+            let body = id3_body_size(&footer[6..])?;
+            let start = end
+                .checked_sub(body + 20)
+                .ok_or(Error::Truncated("incomplete appended ID3 tag"))?;
+            let mut header = [0; 10];
+            file.read_exact_at(&mut header, start)?;
+            if &header[..3] != b"ID3" || header[3..] != footer[3..] {
+                return Err(Error::Corrupt("ID3v2.4 header and footer differ"));
+            }
+            end = start;
+        }
+    }
+
     let mut position = 0;
     while end.saturating_sub(position) >= 3 {
         file.read_exact_at(&mut tag, position)?;
@@ -39,13 +60,7 @@ pub(super) fn check_extent(file: &File) -> Result<Option<u64>, Error> {
         }
         let mut header = [0; 7];
         file.read_exact_at(&mut header, position + 3)?;
-        let mut size = 0_u64;
-        for &byte in &header[3..] {
-            if byte & 0x80 != 0 {
-                return Err(Error::Corrupt("invalid ID3 tag size"));
-            }
-            size = (size << 7) | u64::from(byte);
-        }
+        let size = id3_body_size(&header[3..])?;
         let footer_bytes = if header[0] == 4 && header[2] & 0x10 != 0 {
             10
         } else {
@@ -152,4 +167,15 @@ fn tagged_sample_count(frame: &[u8], header: [u8; 4], frame_len: u64) -> Option<
         return None;
     };
     (count != 0).then_some(u64::from(count) * if mpeg1 { 1152 } else { 576 })
+}
+
+fn id3_body_size(bytes: &[u8]) -> Result<u64, Error> {
+    let mut size = 0;
+    for &byte in bytes {
+        if byte & 0x80 != 0 {
+            return Err(Error::Corrupt("invalid ID3 tag size"));
+        }
+        size = (size << 7) | u64::from(byte);
+    }
+    Ok(size)
 }
