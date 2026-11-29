@@ -198,20 +198,7 @@ impl Supervisor {
             .spawn(move || {
                 let outcome = run(&scanner, &path, limits, &cancelled);
                 let mut state = shared.lock().unwrap();
-                let status = match outcome {
-                    Ok(Some(_)) if cancelled.load(Ordering::Acquire) => Status::Cancelled,
-                    Ok(Some(manifest)) => {
-                        state.quarantine.remove(&path);
-                        Status::Succeeded(Arc::new(manifest))
-                    }
-                    Ok(None) => Status::Cancelled,
-                    Err(failure) => {
-                        state.quarantine.insert(path.clone(), failure.clone());
-                        Status::Quarantined(failure)
-                    }
-                };
-                state.outcomes.insert(path, status);
-                state.active = None;
+                publish(&mut state, path, outcome, cancelled.load(Ordering::Acquire));
             })
             .map_err(|error| StartError::WorkerStart(error.kind()))?;
         state.active = Some(active);
@@ -256,6 +243,31 @@ impl Drop for Supervisor {
             active.cancelled.store(true, Ordering::Release);
         }
     }
+}
+
+fn publish(
+    state: &mut State,
+    path: PathBuf,
+    outcome: Result<Option<Manifest>, Failure>,
+    cancelled: bool,
+) {
+    let status = if cancelled {
+        Status::Cancelled
+    } else {
+        match outcome {
+            Ok(Some(manifest)) => {
+                state.quarantine.remove(&path);
+                Status::Succeeded(Arc::new(manifest))
+            }
+            Ok(None) => Status::Cancelled,
+            Err(failure) => {
+                state.quarantine.insert(path.clone(), failure.clone());
+                Status::Quarantined(failure)
+            }
+        }
+    };
+    state.outcomes.insert(path, status);
+    state.active = None;
 }
 
 fn valid_path(path: &Path) -> bool {
@@ -423,4 +435,43 @@ fn decode_manifest(bytes: &[u8]) -> Result<Manifest, Failure> {
         return Err(Failure::BadManifest);
     }
     Ok(manifest)
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+
+    #[test]
+    fn accepted_cancel_wins_over_timeout_during_publication() {
+        let path = PathBuf::from("/fixture/hanging.clap");
+        for prior in [None, Some(Failure::BadManifest)] {
+            let supervisor =
+                Supervisor::new(PathBuf::from("/fixture/scanner"), Limits::default()).unwrap();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            {
+                let mut state = supervisor.state.lock().unwrap();
+                state.active = Some(Active {
+                    path: path.clone(),
+                    cancelled: cancelled.clone(),
+                });
+                if let Some(reason) = &prior {
+                    state.quarantine.insert(path.clone(), reason.clone());
+                }
+            }
+            // The child outcome is known, but the worker has yet to publish it.
+            let result = Err(Failure::Timeout);
+            assert!(supervisor.cancel(&path));
+            {
+                let mut state = supervisor.state.lock().unwrap();
+                publish(
+                    &mut state,
+                    path.clone(),
+                    result,
+                    cancelled.load(Ordering::Acquire),
+                );
+            }
+            assert_eq!(supervisor.status(&path), Some(Status::Cancelled));
+            assert_eq!(supervisor.quarantine_reason(&path), prior);
+        }
+    }
 }
