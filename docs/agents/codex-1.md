@@ -21,3 +21,10 @@ Verified on Codex Cloud with Rust 1.99.1. Formatting, Clippy, build and 16 tests
 The remote branch exists. Draft PR creation is blocked by an HTTP 403 from the cloud proxy for `api.github.com`. There is no PR number yet.
 
 Effect chain edits retain stable instance IDs and use zero-based processing slots. Bypass preserves instance state and routes. Removal rejects connected plugin inputs and sidechains so clients can explicitly unpatch them first.
+
+### Chain 16 done
+
+- Branch `codex/c1-meter`, based on `main` at `dae105b`. Implementation `1d0e824` in `crates/xyn-meter` and Cargo.lock. Related acceptance targets are DAW-02 (mixer and export) and AUD-01 (real-time audio boundary).
+- Interleaved mono/stereo metering at 44.1, 48 and 96 kHz supplies held sample peak, sliding RMS, count at or above full scale, cumulative 4x true peak and momentary, short-term and gated integrated loudness. A single producer publishes via atomic snapshots. EBU histogram mode keeps history bounded.
+- Rust 1.99.1 passed workspace fmt, Clippy with warnings denied, locked build and locked tests (22 passed, zero failed). Six new tests cover generated EBU reference conditions, gating, per-channel levels, intersample peaks, snapshot consistency, validation and zero allocations/frees in the callback paths.
+- MIT `ebur128` 0.1.11 plus MIT-compatible locked dependencies. No engine integration. Pending: Claude runs scripts/check and opens the draft PR for architect review. Roll back by reverting the implementation commit.
