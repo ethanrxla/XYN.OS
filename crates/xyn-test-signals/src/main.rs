@@ -1,5 +1,5 @@
 use std::{env, fs::File, io::BufReader, path::Path, process::ExitCode};
-use xyn_test_signals::{generate, regenerate};
+use xyn_test_signals::{generate, manifest_path, regenerate};
 
 const USAGE: &str = "Usage: xyn-signal [--regenerate] recipe.json output.wav|output.mid";
 
@@ -21,11 +21,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args.next().is_some() {
         return Err(USAGE.into());
     }
+    let output = Path::new(&output);
+    let recipe = Path::new(&recipe).canonicalize()?;
+    check_destination(&recipe, output)?;
+    if !replay {
+        check_destination(&recipe, &manifest_path(output))?;
+    }
     let input = BufReader::new(File::open(recipe)?);
     if replay {
-        regenerate(Path::new(&output), &serde_json::from_reader(input)?)?;
+        regenerate(output, &serde_json::from_reader(input)?)?;
     } else {
-        generate(Path::new(&output), &serde_json::from_reader(input)?)?;
+        generate(output, &serde_json::from_reader(input)?)?;
+    }
+    Ok(())
+}
+
+fn check_destination(recipe: &Path, output: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let name = output.file_name().ok_or("output must name a file")?;
+    let parent = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let path = parent.canonicalize()?.join(name);
+    if path == recipe || path.canonicalize().is_ok_and(|target| target == recipe) {
+        return Err(format!("destination collides with recipe: {}", output.display()).into());
     }
     Ok(())
 }
