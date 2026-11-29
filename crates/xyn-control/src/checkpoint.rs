@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use xyn_protocol::{Error, ErrorCode, MAX_MESSAGE_BYTES};
 
-use crate::project::{Project, error};
+use crate::{
+    journal::JournalCoverage,
+    project::{Project, error},
+};
 
 pub(crate) const SCHEMA_VERSION: u32 = 6;
 
@@ -12,6 +15,8 @@ struct CheckpointRef<'a> {
     schema_version: u32,
     project: &'a Project,
     revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    journal_coverage: Option<JournalCoverage>,
 }
 
 #[derive(Deserialize)]
@@ -20,14 +25,26 @@ struct Checkpoint {
     schema_version: u32,
     project: Value,
     revision: Option<u64>,
+    journal_coverage: Option<JournalCoverage>,
+}
+
+pub(crate) struct DecodedCheckpoint {
+    pub project: Project,
+    pub revision: u64,
+    pub journal_coverage: Option<JournalCoverage>,
 }
 
 /// O(model size) serialization. Store only project data, without session history.
-pub(crate) fn encode(project: &Project, revision: u64) -> Result<Vec<u8>, Error> {
+pub(crate) fn encode(
+    project: &Project,
+    revision: u64,
+    journal_coverage: Option<JournalCoverage>,
+) -> Result<Vec<u8>, Error> {
     let bytes = serde_json::to_vec(&CheckpointRef {
         schema_version: SCHEMA_VERSION,
         project,
         revision,
+        journal_coverage,
     })
     .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
     check_size(&bytes)?;
@@ -35,7 +52,7 @@ pub(crate) fn encode(project: &Project, revision: u64) -> Result<Vec<u8>, Error>
 }
 
 /// O(file size) decoding plus model validation before an engine restore is attempted.
-pub(crate) fn decode(bytes: &[u8]) -> Result<(Project, u64), Error> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<DecodedCheckpoint, Error> {
     check_size(bytes)?;
     let checkpoint: Checkpoint = serde_json::from_slice(bytes).map_err(load_error)?;
     if !matches!(checkpoint.schema_version, 1..=SCHEMA_VERSION) {
@@ -57,7 +74,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(Project, u64), Error> {
             ));
         }
     };
-    decode_project(checkpoint.project, checkpoint.schema_version).map(|project| (project, revision))
+    decode_project(checkpoint.project, checkpoint.schema_version).map(|project| DecodedCheckpoint {
+        project,
+        revision,
+        journal_coverage: checkpoint.journal_coverage,
+    })
 }
 
 pub(crate) fn decode_project(mut value: Value, version: u32) -> Result<Project, Error> {

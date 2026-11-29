@@ -429,7 +429,7 @@ fn schema_three_checkpoint_starts_at_revision_zero_and_saves_as_six() {
 }
 
 #[test]
-fn journal_from_another_checkpoint_is_preserved_when_its_edits_are_newer() {
+fn higher_revision_foreign_checkpoint_preserves_uncovered_edits() {
     let folder = Folder::new();
     let mut writer = folder.session();
     seed(&mut writer);
@@ -438,6 +438,7 @@ fn journal_from_another_checkpoint_is_preserved_when_its_edits_are_newer() {
     let journal = fs::read(folder.journal()).unwrap();
     let mut doc: Value = serde_json::from_slice(&fs::read(folder.checkpoint()).unwrap()).unwrap();
     doc["project"]["tracks"][TRACK]["name"] = "Different checkpoint".into();
+    doc["revision"] = 9.into();
     fs::write(folder.checkpoint(), serde_json::to_vec(&doc).unwrap()).unwrap();
 
     let mut recovered = folder.session();
@@ -452,4 +453,46 @@ fn journal_from_another_checkpoint_is_preserved_when_its_edits_are_newer() {
     assert_eq!(snapshot(&mut recovered)["tracks"][TRACK]["gainDb"], 0.0);
     assert_eq!(fs::read(folder.journal()).unwrap(), journal);
     failed(gain(&mut recovered, "blocked", -8), ErrorCode::IoError);
+}
+
+#[test]
+fn saved_coverage_must_match_the_exact_journal() {
+    let folder = Folder::new();
+    let mut writer = folder.session();
+    seed(&mut writer);
+    applied(gain(&mut writer, "first", -6));
+    let prefix = fs::read(folder.journal()).unwrap();
+    applied(gain(&mut writer, "second", -8));
+    save(&mut writer, "cover");
+    fs::write(folder.journal(), &prefix).unwrap();
+    drop(writer);
+
+    let mut reader = folder.session();
+    let report = open(&mut reader, "open").result.unwrap();
+    assert_eq!(report["recoveredEdits"], 0);
+    assert!(
+        report["journalWarning"]
+            .as_str()
+            .unwrap()
+            .contains("journal preserved")
+    );
+    assert_eq!(fs::read(folder.journal()).unwrap(), prefix);
+    failed(gain(&mut reader, "blocked", -7), ErrorCode::IoError);
+}
+
+#[test]
+fn parallel_process_spawns_do_not_delay_an_explicit_writer_close() {
+    let folder = Folder::new();
+    seed(&mut folder.session());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..32 {
+                assert!(process::Command::new("true").status().unwrap().success());
+            }
+        });
+        for i in 0..32 {
+            let mut writer = folder.session();
+            open(&mut writer, &format!("open-{i}"));
+        }
+    });
 }

@@ -14,6 +14,7 @@ use std::{
 use serde_json::{Value, json};
 use xyn_control::{
     EngineControl, Session,
+    storage::RootedProjectStore,
     unix::{LocalListener, serve_client},
 };
 use xyn_protocol::{Command as Edit, Error, Response, Status, tool_request};
@@ -60,12 +61,18 @@ fn file_and_inline_scripts_share_live_state_and_repl_history_routes() {
     let socket = listener.path().to_owned();
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = Arc::clone(&stop);
+    let project = dir.0.join("legacy.json");
+    fs::write(&project, json!({"schemaVersion":1,"project":{
+        "tracks":{(TRACK_ID):{"name":"Master","armed":false,"gainDb":0,"effects":{},"effectChain":[]}},
+        "routes":{}
+    }}).to_string()).unwrap();
+    let store = RootedProjectStore::new(&dir.0).unwrap();
     let server = thread::spawn(move || {
-        let mut session = Session::new(MockEngine);
+        let mut session = Session::new(MockEngine).with_project_store(store);
         let initial = session.dispatch(tool_request(
             "seed".into(),
-            "track.create".into(),
-            json!({"trackId": TRACK_ID, "name": "Dusty snare"}),
+            "project.open".into(),
+            json!({"path":"legacy.json","readOnly":false}),
             None,
         ));
         assert_eq!(initial.status, Status::Applied);
@@ -112,15 +119,35 @@ fn file_and_inline_scripts_share_live_state_and_repl_history_routes() {
         result["tracks"][TRACK_ID]["effects"][instance]["pluginId"],
         "fixture:prism-eq"
     );
-    assert_eq!(result["undoDepth"], 2);
+    assert_eq!(result["undoDepth"], 1);
 
     let inline = success(
         xyn()
-            .args(["-c", r#""Dusty snare".insert(egg)"#])
+            .args(["-c", r#""Master".insert(egg)"#])
             .output()
             .unwrap(),
     );
     assert_eq!(inline.revision, 3);
+    let master = success(xyn().args(["-c", "master.insert(egg)"]).output().unwrap());
+    assert_eq!(master.revision, 4);
+    let after = success(xyn().arg("get").output().unwrap()).result.unwrap();
+    let master_id = after["masterTrackId"].as_str().unwrap();
+    assert_ne!(master_id, TRACK_ID);
+    assert_eq!(
+        after["tracks"][TRACK_ID]["effectChain"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        after["tracks"][master_id]["effectChain"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
     let invalid = xyn()
         .args(["-c", "# éclair\n  ch7 vol -6"])
         .output()
@@ -137,17 +164,17 @@ fn file_and_inline_scripts_share_live_state_and_repl_history_routes() {
     repl.stdin
         .take()
         .unwrap()
-        .write_all(b":undo\n:redo\n:undo\n:quit\n")
+        .write_all(b":undo\n:redo\n:undo\n:undo\n:quit\n")
         .unwrap();
     let output = repl.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
 
     let snapshot = success(xyn().arg("get").output().unwrap());
-    assert_eq!(snapshot.revision, 6);
+    assert_eq!(snapshot.revision, 8);
     let result = snapshot.result.unwrap();
     assert_eq!(result["tracks"][TRACK_ID]["effectChain"], json!([instance]));
-    assert_eq!(result["redoDepth"], 1);
+    assert_eq!(result["redoDepth"], 2);
     stop.store(true, Ordering::Release);
     UnixStream::connect(&socket).unwrap();
     server.join().unwrap();

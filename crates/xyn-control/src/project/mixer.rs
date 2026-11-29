@@ -176,13 +176,7 @@ impl Project {
     /// log tracks + (effects + edges) log effects) time and linear space.
     /// The caller supplies engine latency from the control thread only.
     pub(crate) fn mixer_latency(&self, mut latency: impl FnMut(&PluginInstance) -> u32) -> Value {
-        let master = self
-            .tracks
-            .iter()
-            .find(|(_, track)| track.kind == TrackKind::Master)
-            .expect("validated project has a master")
-            .0
-            .as_str();
+        let master = self.master_track_id();
         let chains: BTreeMap<_, _> = self
             .tracks
             .iter()

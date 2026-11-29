@@ -155,6 +155,8 @@ struct Snapshot {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Track {
+    #[serde(default)]
+    kind: Option<String>,
     name: String,
     effects: BTreeMap<String, Effect>,
     effect_chain: Vec<String>,
@@ -267,11 +269,9 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
 
     /// Resolve a snapshot label in O(number of tracks).
     fn named_track(&self, name: &str, span: Span) -> Result<String, LowerError> {
-        let mut matches = self
-            .model
-            .tracks
-            .iter()
-            .filter(|(_, track)| track.name.eq_ignore_ascii_case(name));
+        let mut matches = self.model.tracks.iter().filter(|(_, track)| {
+            track.kind.as_deref() != Some("master") && track.name.eq_ignore_ascii_case(name)
+        });
         let (id, _) = matches
             .next()
             .ok_or_else(|| at(span, "unknown track name"))?;
@@ -283,6 +283,13 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
 
     fn track(&mut self, expr: &Expr<'_>) -> Result<String, LowerError> {
         match &expr.kind {
+            ExprKind::Identifier("master") => self
+                .model
+                .tracks
+                .iter()
+                .find(|(_, track)| track.kind.as_deref() == Some("master"))
+                .map(|(id, _)| id.clone())
+                .ok_or_else(|| at(expr.span, "snapshot has no master")),
             ExprKind::Identifier(name) => {
                 if let Some(slot) = channel_slot(name, "channel") {
                     return self.slot(slot, expr.span);
@@ -593,6 +600,7 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
         let new = self.fresh(span)?;
         let original = self.model.tracks[&source].clone();
         let mut model = Track {
+            kind: original.kind.clone(),
             name: original.name.clone(),
             effect_chain: Vec::new(),
             effects: BTreeMap::new(),

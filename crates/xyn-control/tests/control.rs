@@ -1813,7 +1813,7 @@ fn mixer_sends_are_reversible_and_cycles_report_the_combined_path() {
     assert_eq!(snapshot["tracks"][BASS]["kind"], "bus");
     assert_eq!(snapshot["sends"][ROUTE_A]["tap"], "preFader");
     assert_eq!(snapshot["sends"][ROUTE_B]["tap"], "postFader");
-    let master = snapshot["mixerLatency"]["masterTrackId"].as_str().unwrap();
+    let master = snapshot["masterTrackId"].as_str().unwrap();
     failed(
         invoke(
             &mut session,
@@ -1952,10 +1952,9 @@ fn mixer_latency_aligns_three_branches_and_recomputes_after_plugin_changes() {
     }
     applied(session.dispatch(transaction("latency-graph", commands)), 1);
     let latency = |session: &mut Session<MockEngine>| {
-        invoke(session, "get-latency", "project.get", json!({}))
+        invoke(session, "get-latency", "mixer.latency", json!({}))
             .result
-            .unwrap()["mixerLatency"]
-            .clone()
+            .unwrap()
     };
     let initial = latency(&mut session);
     assert_eq!(
@@ -2018,7 +2017,7 @@ fn mixer_schema_two_migration_preserves_ids_and_roundtrips_sends() {
         .result
         .unwrap();
     assert_eq!(snapshot["tracks"][existing]["kind"], "audio");
-    assert_ne!(snapshot["mixerLatency"]["masterTrackId"], existing);
+    assert_ne!(snapshot["masterTrackId"], existing);
     applied(
         invoke(
             &mut session,
@@ -2365,4 +2364,91 @@ fn schema_five_checkpoint_migrates_with_no_automation_lanes() {
             .unwrap()["automationLanes"],
         json!({})
     );
+}
+
+#[test]
+fn near_limit_legacy_checkpoint_opens_and_model_and_latency_can_be_read() {
+    use xyn_control::storage::RootedProjectStore;
+    let folder = TestDirectory::new();
+    fs::create_dir(&folder.0).unwrap();
+    let uuid = |n: usize| format!("00000000-0000-4000-8000-{n:012}");
+    let mut tracks = serde_json::Map::new();
+    for i in 0..64 {
+        let chain: Vec<_> = (0..16).map(|index| uuid(1000 + i * 16 + index)).collect();
+        let effects: serde_json::Map<_, _> = chain
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    json!({"pluginId":"fixture","bypass":false,"parameters":{}}),
+                )
+            })
+            .collect();
+        tracks.insert(uuid(i + 1), json!({"name":"Legacy","armed":false,"gainDb":0.0,"effects":effects,"effectChain":chain}));
+    }
+    let mut legacy =
+        json!({"schemaVersion":2,"project":{"tracks":tracks,"routes":{},"patterns":{},"clips":{}}});
+    let target = MAX_MESSAGE_BYTES - 4096 - 128;
+    let mut bytes = serde_json::to_vec(&legacy).unwrap().len();
+    let tracks = legacy["project"]["tracks"].as_object_mut().unwrap();
+    'filling: for track in tracks.values_mut() {
+        for effect in track["effects"].as_object_mut().unwrap().values_mut() {
+            let params = effect["parameters"].as_object_mut().unwrap();
+            for i in 0..3 {
+                let key = format!("{i}{}", "🎛".repeat(124));
+                let growth = serde_json::to_vec(&json!({(&key):0.5})).unwrap().len() - 2
+                    + usize::from(!params.is_empty());
+                if bytes + growth > target {
+                    break 'filling;
+                }
+                params.insert(key, 0.5.into());
+                bytes += growth;
+            }
+        }
+    }
+    let bytes = serde_json::to_vec(&legacy).unwrap();
+    assert!(bytes.len() <= target && bytes.len() > target - 600);
+    fs::write(folder.0.join("legacy.json"), bytes).unwrap();
+    let mut session = Session::new(MockEngine::default())
+        .with_project_store(RootedProjectStore::new(&folder.0).unwrap());
+    applied(
+        invoke(
+            &mut session,
+            "large-open",
+            "project.open",
+            json!({"path":"legacy.json"}),
+        ),
+        1,
+    );
+    let snapshot = invoke(&mut session, "model", "project.get", json!({}));
+    assert_eq!(snapshot.status, Status::Applied);
+    let snapshot = snapshot.result.unwrap();
+    assert_eq!(snapshot["tracks"].as_object().unwrap().len(), 65);
+    assert!(snapshot.get("mixerLatency").is_none());
+    let latency = invoke(&mut session, "latency", "mixer.latency", json!({}));
+    assert!(serde_json::to_vec(&latency).unwrap().len() < MAX_MESSAGE_BYTES);
+    let latency = latency.result.unwrap();
+    assert_eq!(
+        latency["pluginLatencySamples"].as_object().unwrap().len(),
+        1024
+    );
+    assert_eq!(latency["masterTrackId"], snapshot["masterTrackId"]);
+
+    let mut cursor = Some(0);
+    let mut encoded = String::new();
+    while let Some(offset) = cursor {
+        let page = session.dispatch(tool_request(
+            "page".into(),
+            "project.get".into(),
+            json!({"cursor":offset}),
+            Some(1),
+        ));
+        assert!(serde_json::to_vec(&page).unwrap().len() <= MAX_MESSAGE_BYTES);
+        let page = page.result.unwrap();
+        for chunk in page["projectChunks"].as_array().unwrap() {
+            encoded.push_str(chunk.as_str().unwrap());
+        }
+        cursor = page["nextCursor"].as_u64();
+    }
+    assert_eq!(serde_json::from_str::<Value>(&encoded).unwrap(), snapshot);
 }
