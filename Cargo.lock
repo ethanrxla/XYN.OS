@@ -1140,6 +1140,7 @@ name = "xyn-recall"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
+ "proptest",
  "rtrb",
 ]
 

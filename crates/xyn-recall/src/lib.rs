@@ -9,6 +9,7 @@
 //! endpoints off the audio thread. Read segments borrow the ring and allocate no snapshots.
 
 pub mod export;
+pub mod policy;
 pub mod registry;
 
 use std::{
@@ -85,6 +86,7 @@ struct Block<const SAMPLES: usize> {
     sequence: u64,
     frame: u64,
     samples: [f32; SAMPLES],
+    withheld: bool,
 }
 
 impl<const SAMPLES: usize> Block<SAMPLES> {
@@ -92,6 +94,7 @@ impl<const SAMPLES: usize> Block<SAMPLES> {
         sequence: 0,
         frame: 0,
         samples: [0.0; SAMPLES],
+        withheld: false,
     };
 }
 
@@ -293,6 +296,8 @@ impl CapturePool {
                 next_frame: config.first_frame,
                 frames_per_block: geometry.frames_per_block,
                 paused: false,
+                permission_blocked: false,
+                cleared: false,
                 disconnected: false,
             },
             CaptureWorker {
@@ -316,6 +321,7 @@ pub enum PushOutcome {
     Paused,
     Disconnected,
     ClockExhausted,
+    PermissionDenied,
 }
 
 /// Callback endpoint. Move it off the callback thread before dropping it.
@@ -327,17 +333,32 @@ pub struct CaptureProducer<const SAMPLES: usize> {
     next_frame: u64,
     frames_per_block: u64,
     paused: bool,
+    permission_blocked: bool,
+    cleared: bool,
     disconnected: bool,
 }
 
 impl<const SAMPLES: usize> CaptureProducer<SAMPLES> {
     /// O(SAMPLES) to copy one fixed-size block, O(1) queue work. No allocations or retries.
     pub fn push(&mut self, samples: &[f32; SAMPLES]) -> PushOutcome {
+        self.push_authorized(Some(samples))
+    }
+
+    fn push_authorized(&mut self, samples: Option<&[f32; SAMPLES]>) -> PushOutcome {
         if self.disconnected || self.queue.is_abandoned() {
             return PushOutcome::Disconnected;
         }
+        self.permission_blocked = samples.is_none();
+        self.cleared = false;
+        self.shared
+            .capturing
+            .store(!self.permission_blocked && !self.paused, Ordering::Release);
         if self.paused {
-            return PushOutcome::Paused;
+            return if self.permission_blocked {
+                PushOutcome::PermissionDenied
+            } else {
+                PushOutcome::Paused
+            };
         }
         let Some(end_frame) = self.next_frame.checked_add(self.frames_per_block) else {
             return PushOutcome::ClockExhausted;
@@ -348,7 +369,8 @@ impl<const SAMPLES: usize> CaptureProducer<SAMPLES> {
             let block = Block {
                 sequence: self.sequence,
                 frame: self.next_frame,
-                samples: *samples,
+                samples: samples.copied().unwrap_or([0.0; SAMPLES]),
+                withheld: samples.is_none(),
             };
             // Only the consumer runs concurrently and can only make more room.
             let result = self.queue.push(block);
@@ -361,15 +383,20 @@ impl<const SAMPLES: usize> CaptureProducer<SAMPLES> {
         self.shared
             .published
             .store(self.sequence, Ordering::Release);
-        outcome
+        if self.permission_blocked {
+            PushOutcome::PermissionDenied
+        } else {
+            outcome
+        }
     }
 
     /// O(1). Apply at a callback boundary using the producer's exclusive handle.
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
-        self.shared
-            .capturing
-            .store(!paused && !self.disconnected, Ordering::Release);
+        self.shared.capturing.store(
+            !paused && !self.disconnected && !self.permission_blocked && !self.cleared,
+            Ordering::Release,
+        );
     }
 
     /// End the source at its next frame boundary. Reconnection uses a new source.
@@ -471,7 +498,9 @@ impl<const SAMPLES: usize> CaptureWorker<SAMPLES> {
             if block.frame >= start {
                 break;
             }
-            self.stats.overwritten_frames += block_end.min(start) - block.frame.max(old_start);
+            if !block.withheld {
+                self.stats.overwritten_frames += block_end.min(start) - block.frame.max(old_start);
+            }
             if block_end > start {
                 break;
             }
@@ -486,7 +515,9 @@ impl<const SAMPLES: usize> CaptureWorker<SAMPLES> {
         {
             let block = self.queue.pop().expect("only this worker consumes blocks");
             let block_end = block.frame + width;
-            self.stats.overwritten_frames += start.min(block_end).saturating_sub(block.frame);
+            if !block.withheld {
+                self.stats.overwritten_frames += start.min(block_end).saturating_sub(block.frame);
+            }
             if block_end > start {
                 self.history.push_back(block);
             }
@@ -522,6 +553,8 @@ impl<const SAMPLES: usize> CaptureWorker<SAMPLES> {
         // Overwrite previously used queue slots as well. Cycling exactly the queue capacity
         // from its empty position visits every physical slot.
         zero_queue(&mut producer.queue, &mut self.queue);
+        producer.cleared = true;
+        self.shared.capturing.store(false, Ordering::Release);
         producer.sequence = 0;
         producer.next_frame = self.geometry.config.first_frame;
         self.shared.published.store(0, Ordering::Release);
@@ -588,6 +621,8 @@ pub enum GapKind {
     Expired,
     /// Missing blocks within the retained window due to queue overflow.
     Dropped,
+    /// The capture policy withheld the block.
+    PermissionDenied,
     /// Before the source clock origin or after the last drained block boundary.
     Unavailable,
 }
@@ -641,6 +676,12 @@ impl<'a, const SAMPLES: usize> Iterator for CaptureRead<'a, SAMPLES> {
                 let offset = (start - block.frame) as usize * self.channels;
                 let len = (end - start) as usize * self.channels;
                 self.frames.start = end;
+                if block.withheld {
+                    return Some(Segment::Gap {
+                        kind: GapKind::PermissionDenied,
+                        frames: start..end,
+                    });
+                }
                 return Some(Segment::Audio {
                     sequence: block.sequence,
                     frames: start..end,

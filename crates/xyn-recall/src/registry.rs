@@ -73,6 +73,7 @@ pub struct Capture<'a, const N: usize> {
 pub struct ExportAccess<'a> {
     pub(crate) shared: &'a Arc<Shared>,
     pub(crate) pool: &'a CapturePool,
+    pub(crate) authority: Option<&'a crate::policy::Authority>,
 }
 
 /// O(1) status handle for a UI. It does not keep the source alive.
@@ -164,6 +165,7 @@ impl<const N: usize> SourceRegistry<N> {
             export: ExportAccess {
                 shared: &source.access,
                 pool: &self.pool,
+                authority: None,
             },
         })
     }
@@ -180,6 +182,7 @@ impl<const N: usize> SourceRegistry<N> {
                     export: ExportAccess {
                         shared: &source.access,
                         pool: &self.pool,
+                        authority: None,
                     },
                 },
             ))

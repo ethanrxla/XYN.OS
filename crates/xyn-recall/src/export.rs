@@ -31,6 +31,7 @@ pub enum WavFormat {
 
 #[derive(Debug)]
 pub enum ExportError {
+    PermissionDenied,
     InvalidRange,
     FutureAudio,
     TooLarge,
@@ -100,12 +101,20 @@ impl std::fmt::Debug for SealedExport<'_> {
 }
 
 impl<'a> ExportAccess<'a> {
+    fn check_authority(&self) -> Result<(), ExportError> {
+        if self.authority.is_some_and(|authority| !authority.allowed()) {
+            return Err(ExportError::PermissionDenied);
+        }
+        Ok(())
+    }
+
     /// O(selected samples) to initialize storage. Do this off the capture worker.
     pub fn begin<const N: usize>(
         self,
         worker: &CaptureWorker<N>,
         selection: Selection,
     ) -> Result<Export<'a>, ExportError> {
+        self.check_authority()?;
         if !Arc::ptr_eq(self.shared, &worker.shared) {
             return Err(ExportError::WrongSource);
         }
@@ -175,6 +184,7 @@ impl<'a> ExportAccess<'a> {
 
 impl<'a> Export<'a> {
     fn check<const N: usize>(&self, worker: &CaptureWorker<N>) -> Result<(), ExportError> {
+        self.access.check_authority()?;
         if !Arc::ptr_eq(self.access.shared, &worker.shared) {
             return Err(ExportError::WrongSource);
         }
@@ -270,6 +280,7 @@ impl SealedExport<'_> {
         format: WavFormat,
         before_rename: impl FnOnce() -> io::Result<()>,
     ) -> Result<ExportReport, ExportError> {
+        self.export.access.check_authority()?;
         let path = Path::new(name);
         if !matches!(path.components().next(), Some(Component::Normal(n)) if n == name) {
             return Err(ExportError::PathEscape);
@@ -316,7 +327,17 @@ impl SealedExport<'_> {
         writer.flush()?;
         writer.get_ref().sync_all()?;
         before_rename()?;
-        fs::rename(&temp.0, &target)?;
+        {
+            let _consent = match export.access.authority {
+                Some(authority) => Some(
+                    authority
+                        .publication_guard()
+                        .ok_or(ExportError::PermissionDenied)?,
+                ),
+                None => None,
+            };
+            fs::rename(&temp.0, &target)?;
+        }
         dir.sync_all()?;
         Ok(ExportReport {
             frames: export.end - export.start,
