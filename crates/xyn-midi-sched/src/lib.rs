@@ -141,6 +141,7 @@ struct Timed {
     id: usize,
     note_on: Option<usize>,
     end_frame: Option<u64>,
+    ends_by_controller: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -301,6 +302,20 @@ impl Scheduler {
                     }
                     origin
                 }
+                Message::ControlChange {
+                    channel,
+                    controller: 123,
+                    ..
+                } => {
+                    let first = usize::from(channel) * 128;
+                    for pending in &mut pairing[first..first + 128] {
+                        for origin in pending.drain(..) {
+                            timed[origin].end_frame = Some(frame);
+                            timed[origin].ends_by_controller = true;
+                        }
+                    }
+                    None
+                }
                 Message::ControlChange { .. } => None,
             };
             timed.push(Timed {
@@ -309,6 +324,7 @@ impl Scheduler {
                 id,
                 note_on,
                 end_frame: None,
+                ends_by_controller: false,
             });
         }
         // An interval quantized to zero samples has no sounding note.
@@ -437,8 +453,9 @@ impl Scheduler {
                 match event.message {
                     Message::NoteOn { channel, key, .. } => {
                         // Reserve its own release slot if it will end in this block.
-                        let ends_here =
-                            span.wrap_after || event.end_frame.is_some_and(|end| end < span.end);
+                        let ends_here = span.wrap_after
+                            || (!event.ends_by_controller
+                                && event.end_frame.is_some_and(|end| end < span.end));
                         let slots = 1 + usize::from(ends_here);
                         if budget < slots || self.active.len() >= out.len() {
                             report.dropped_note_ons += 1;
@@ -459,7 +476,16 @@ impl Scheduler {
                             continue;
                         }
                     }
-                    Message::ControlChange { .. } => self.pedals.apply(event.message),
+                    Message::ControlChange {
+                        channel,
+                        controller,
+                        ..
+                    } => {
+                        if controller == 123 {
+                            self.clear_channel(channel);
+                        }
+                        self.pedals.apply(event.message);
+                    }
                 }
                 emit(out, &mut report.written, offset, event.message);
             }
@@ -517,6 +543,18 @@ impl Scheduler {
             }
         }
         required
+    }
+
+    // O(active notes). Each removal updates the reverse slot index.
+    fn clear_channel(&mut self, channel: u8) {
+        let mut index = 0;
+        while let Some(note) = self.active.get(index) {
+            if note.channel == channel {
+                self.remove_sounding(note.id);
+            } else {
+                index += 1;
+            }
+        }
     }
 
     fn remove_sounding(&mut self, id: usize) -> bool {

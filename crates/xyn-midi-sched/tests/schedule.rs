@@ -303,3 +303,18 @@ fn allocation_counter_covers_loop_wrap_seek_and_stop() {
     assert_eq!(usage.count_current, 0, "{usage:?}");
     assert_eq!(usage.bytes_current, 0, "{usage:?}");
 }
+
+#[test]
+fn all_notes_off_breaks_pairing_across_seeks() {
+    let mut s = scheduler(vec![on(0, 60), cc(4, 123, 0), on(8, 60), off(12, 60)]);
+    s.seek_tick(8).unwrap();
+    let mut out = [ScheduledEvent::default(); 4];
+    assert_eq!(s.process_block(0, 101, &mut out).unwrap().written, 2);
+    assert_eq!(out[1].message, off(12, 60).message);
+
+    let mut s = scheduler(vec![on(0, 60), cc(4, 123, 0)]);
+    assert_eq!(s.process_block(0, 101, &mut out).unwrap().written, 2);
+    assert_eq!(out[1].message, cc(4, 123, 0).message);
+    s.stop();
+    assert_eq!(s.process_block(101, 1, &mut out).unwrap().written, 0);
+}
