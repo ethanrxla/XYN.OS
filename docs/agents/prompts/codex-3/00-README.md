@@ -24,7 +24,7 @@ Chain 3 (added 2026-11-29) is blocks F to H, run in file order. 14 is cut from `
 - 14: Plugin Lab build registry: immutable build records, complete-only publication, duplicate UIDs told apart by hash.
 - 15: Plugin Lab A/B sessions: safe swap plans, never while recording, state carried over only when compatible and confirmed.
 - 16: a sandbox the scanner applies itself: resource limits, closed descriptors, clean environment, Landlock where the kernel has it.
-- 17: the three review fixes 09 skipped (#31 export borrow, #32 ambiguous endpoints, #32 `media.name`), plus any new findings Claude adds.
+- 17: the three review fixes 09 skipped (#31, #32) and 13 Devin fixes on #42 to #48.
 - 18: Lab measurements from captured buffers: measured versus reported latency, NaN and DC checks, tails, bypass null.
 - 19: validator runner for pluginval and the VST3 validator, sandboxed, with typed options and parsed reports.
 - 20: Trace latency and xrun stats from recorded `pw-top` and profiler output, attributed to a cycle, never "caused by".
