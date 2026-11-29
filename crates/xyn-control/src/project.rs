@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use xyn_model::GainDb;
 use xyn_protocol::{
-    Command, Error, ErrorCode, InputPort, OutputPort, PluginInstance, RouteConnect, TrackClone,
-    TrackCreate,
+    Command, Error, ErrorCode, FxAdd, FxSetParam, InputPort, OutputPort, PluginInstance,
+    RouteConnect, TrackClone, TrackCreate, TrackSet,
 };
 
 pub(crate) const MAX_LABEL_CHARS: usize = 128;
@@ -14,15 +14,15 @@ const MAX_EFFECTS_PER_TRACK: usize = 32;
 const MAX_ROUTES: usize = 512;
 const MAX_PARAMETERS_PER_EFFECT: usize = 128;
 
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Project {
     tracks: BTreeMap<String, Track>,
     routes: BTreeMap<String, RouteConnect>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Track {
     name: String,
     armed: bool,
@@ -31,8 +31,8 @@ struct Track {
     effect_chain: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Effect {
     plugin_id: String,
     bypass: bool,
@@ -92,6 +92,8 @@ impl Project {
     pub(crate) fn apply(&mut self, command: &Command) -> Result<(), Error> {
         match command {
             Command::ProjectGet(_)
+            | Command::ProjectSave(_)
+            | Command::ProjectOpen(_)
             | Command::ProjectUndo(_)
             | Command::ProjectRedo(_)
             | Command::ProjectTransaction(_)
@@ -311,6 +313,59 @@ impl Project {
             self.apply(&Command::RouteConnect(route))?;
         }
         Ok(())
+    }
+
+    /// Validate a checkpoint through the live edit rules, in O(model size + the
+    /// sum of edit validation costs). Routes are checked after tracks and effects.
+    pub(crate) fn validate_checkpoint(self) -> Result<Self, Error> {
+        let mut checked = Self::default();
+        for (track_id, track) in self.tracks {
+            checked.apply(&Command::TrackCreate(TrackCreate {
+                track_id: track_id.clone(),
+                name: track.name,
+            }))?;
+            checked.apply(&Command::TrackSet(TrackSet {
+                track_id: track_id.clone(),
+                arm: Some(track.armed),
+                gain_db: Some(track.gain_db),
+                gesture_id: None,
+            }))?;
+            let mut effects = track.effects;
+            for instance_id in track.effect_chain {
+                let effect = effects.remove(&instance_id).ok_or_else(|| {
+                    invalid("effect chain contains a duplicate or unknown instance")
+                })?;
+                checked.apply(&Command::FxAdd(FxAdd {
+                    track_id: track_id.clone(),
+                    instance_id: instance_id.clone(),
+                    plugin_id: effect.plugin_id,
+                    slot: None,
+                }))?;
+                for (parameter_id, value) in effect.parameters {
+                    checked.apply(&Command::FxSetParam(FxSetParam {
+                        track_id: track_id.clone(),
+                        instance_id: instance_id.clone(),
+                        parameter_id,
+                        value,
+                        gesture_id: None,
+                    }))?;
+                }
+                checked
+                    .track_mut(&track_id)?
+                    .effect_mut(&instance_id)?
+                    .bypass = effect.bypass;
+            }
+            if !effects.is_empty() {
+                return Err(invalid("effect is missing from the checkpoint chain"));
+            }
+        }
+        for (key, route) in self.routes {
+            if key != route.route_id {
+                return Err(invalid("route key does not match its ID"));
+            }
+            checked.apply(&Command::RouteConnect(route))?;
+        }
+        Ok(checked)
     }
 
     pub(crate) fn require_instance(&self, instance: &PluginInstance) -> Result<(), Error> {
