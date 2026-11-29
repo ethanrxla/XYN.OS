@@ -262,6 +262,12 @@ impl<E: EngineControl> Session<E> {
 
         if let Command::ProjectSave(file) = command {
             self.require_writer()?;
+            if self.project.has_asset_path(&file.path) {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    "cannot save over a registered audio asset",
+                ));
+            }
             return self.with_project_file(
                 &file.path,
                 false,
@@ -303,9 +309,15 @@ impl<E: EngineControl> Session<E> {
             checkpoint::check_history_size(target)?;
             let payload = project_payload(target)?;
             let edit = if undo {
-                Edit::Undo { project: target }
+                Edit::Undo {
+                    project: target,
+                    schema_version: checkpoint::SCHEMA_VERSION,
+                }
             } else {
-                Edit::Redo { project: target }
+                Edit::Redo {
+                    project: target,
+                    schema_version: checkpoint::SCHEMA_VERSION,
+                }
             };
             let record = self.prepare_journal(next, edit)?;
             self.engine.restore_project(&payload)?;
@@ -332,6 +344,7 @@ impl<E: EngineControl> Session<E> {
         let command = normalized.as_ref().unwrap_or(command);
         let mut staged = self.project.clone();
         staged.apply(command)?;
+        self.check_asset(command)?;
         checkpoint::check_history_size(&staged)?;
         let record = self.prepare_commands(next, std::slice::from_ref(command))?;
         self.engine.apply(command)?;
@@ -394,7 +407,25 @@ impl<E: EngineControl> Session<E> {
     }
 
     /// O(model bytes) serialization plus atomic replacement and journal I/O.
+    /// An existing destination also requires bounded checkpoint parsing and model validation.
     fn save_project(&mut self, active: &mut ActiveFile) -> Result<Option<Value>, Error> {
+        match active.files.read_checkpoint() {
+            Ok(bytes) if checkpoint::decode(&bytes).is_ok() => {}
+            Ok(_) => {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    "destination is not a valid XynOS checkpoint",
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) if err.kind() == io::ErrorKind::InvalidData => {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    "destination is not a valid XynOS checkpoint",
+                ));
+            }
+            Err(err) => return Err(file_error(err, ErrorCode::IoError)),
+        }
         if active.journal.is_none()
             && !active
                 .files
@@ -429,6 +460,18 @@ impl<E: EngineControl> Session<E> {
         };
         active.journal = Some(journal);
         Ok(result)
+    }
+
+    /// Verify newly supplied assets on the control thread, before engine application.
+    fn check_asset(&self, command: &Command) -> Result<(), Error> {
+        if let Command::AssetRegister(asset) = command {
+            self.store
+                .as_deref()
+                .ok_or_else(|| error(ErrorCode::Unsupported, "project storage is not configured"))?
+                .verify_asset(&asset.path, &asset.sha256)
+                .map_err(|err| file_error(err, ErrorCode::InvalidArgument))?;
+        }
+        Ok(())
     }
 
     /// O(path length) to acquire a new handle. Keep the old handle until success.
@@ -585,6 +628,8 @@ impl<E: EngineControl> Session<E> {
             }
             staged
                 .apply(&command)
+                .map_err(|err| indexed_error(index, err))?;
+            self.check_asset(&command)
                 .map_err(|err| indexed_error(index, err))?;
             commands.push(command);
         }

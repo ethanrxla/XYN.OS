@@ -62,9 +62,9 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. Checkpoint reads and writes allow 2 MiB plus 256 bytes.
 
-Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 4` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
+Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 5` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
-Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 4. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
+Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 5. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
 
 ### Transport and integration
 
@@ -181,7 +181,6 @@ Checkpoint save syncs the temporary file, atomically renames it, syncs the direc
 
 A writer holds a nonblocking exclusive filesystem lock on `.xyn-locks/<checkpoint filename>`. A clean close clears the marker before releasing the lock. A live lock returns `PROJECT_LOCKED`, including when takeover was requested. An unlocked but nonempty marker from an interrupted process or previous boot returns `STALE_PROJECT_LOCK`. Set `takeOverStaleLock: true` on a writable open to acquire the file and recover it. Read-only open acquires no writer lock and refuses model edits, undo, redo, save and record. Locks apply to cooperating sessions on a local filesystem that supports advisory locks. A host implementing `ProjectStore` must supply journal-aware file handles through `attach` for session open and save.
 
-
 `project.get` normally returns the entire model plus `masterTrackId`, transport and history depths.
 When the snapshot is too large for one response, or with an explicit `cursor`, the result
 contains `projectChunks` and `nextCursor`. Concatenate the UTF-8 strings in page order,
@@ -236,3 +235,18 @@ limit, which covers two records joined by a damaged newline. A checksum
 mismatch or a line beyond that bound is corrupt. JSON parsing still uses the
 single-record limit. A checksummed oversized record within the checksum bound
 is preserved for recovery.
+
+### Assets, audio clips and tempo map
+
+- `asset.register` takes canonical lowercase `sha256`, a root-relative `path`, `sampleRate` (8000–384000 Hz) and positive source `frames`. The control layer checks the actual SHA-256 of a regular file opened without symlinks or traversal under the configured project root. The path limit is 4096 bytes and file limit 1 GiB. This model preview takes audio format metadata from the host and hashes the file without decoding it. Recovery validates registry metadata and references without reading source files. An adapter must check availability and integrity before using an asset.
+- `audioClip.place` takes `clipId`, `trackId`, `assetSha256`, `startSample`, `offsetSamples` and positive `lengthSamples`. All three sample fields are in the asset's sample rate. Placement is absolute elapsed time. Trim replaces offset and length and optionally `startSample`. Split takes `atSample` relative to the clip start and two fresh IDs (`leftClipId`, `rightClipId`). It partitions the timeline and source ranges without dropping or duplicating samples.
+- `audioClip.fade` replaces both fades (`fadeIn`, `fadeOut`). Supply length and `linear` or `equalPower` curve for each selected fade. The model anchors the envelope to the source bounds at the time of the edit, so trim and split preserve fades at the same source samples. No audio edit writes the asset.
+- `tempoMap.set` replaces the 1–128 ordered `points` starting at tick zero. Each point has `tick`, integer `microsPerQuarter` (150000–3000000) and meter `numerator` (1–32) and `denominator` (power of two up to 32). Default tempo is 120 BPM in 4/4. Tick-to-sample conversion sums exact elapsed time across segments and floors once. Sample-to-tick returns the greatest tick whose mapped sample is at or below the input. Supported sample rates guarantee distinct sample positions per tick. Meter changes do not alter conversion. The existing `clip.place.bar` shorthand retains its fixed 4/4 interpretation. `transport.setTempo` changes only acknowledged transport tempo. The model tempo map is persistent and reversible.
+- Audio clips and tick-based pattern clips share one overlap check per track. Exact rational times let adjacent clips meet without rounding gaps. A tempo edit is refused if it would create an overlap. The check takes O(clips × tempo points + clips log clips), plus map lookups. Split is O(log clips). Both model registries cap their size at 1024 entries.
+
+Schema 5 adds `assets`, `audioClips` and `tempoMap`. Schema 4 migration initializes empty registries and the default tempo map. Historical journal undo and redo records without a model version use schema 4.
+
+Save refuses registered asset paths and existing files that do not decode as
+valid XynOS checkpoints. The destination check reads through the same anchored
+project handle used for the atomic write. Save can replace a valid older
+checkpoint whose model grows past the open limit during migration.

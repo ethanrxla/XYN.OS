@@ -46,9 +46,23 @@ struct Record<P> {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum Edit<P> {
-    Commands { commands: Vec<TransactionCommand> },
-    Undo { project: P },
-    Redo { project: P },
+    Commands {
+        commands: Vec<TransactionCommand>,
+    },
+    Undo {
+        project: P,
+        #[serde(default = "legacy_history_schema", rename = "schemaVersion")]
+        schema_version: u32,
+    },
+    Redo {
+        project: P,
+        #[serde(default = "legacy_history_schema", rename = "schemaVersion")]
+        schema_version: u32,
+    },
+}
+
+fn legacy_history_schema() -> u32 {
+    4
 }
 
 #[derive(Debug)]
@@ -266,11 +280,14 @@ impl Journal {
         }
         let staged = match record.edit {
             Edit::Commands { commands } => replay_edits(project, commands),
-            Edit::Undo { project } | Edit::Redo { project } => {
-                serde_json::from_value::<Project>(project)
-                    .map_err(|_| error(ErrorCode::LoadFailed, "invalid history snapshot"))
-                    .and_then(Project::validate_checkpoint)
+            Edit::Undo {
+                project,
+                schema_version,
             }
+            | Edit::Redo {
+                project,
+                schema_version,
+            } => checkpoint::decode_project(project, schema_version),
         }?;
         // Old schemas used their own wire projection. Canonical storage sizing
         // allows bounded migration growth while preserving acknowledged edits.
