@@ -1,0 +1,262 @@
+use super::{Project, error, invalid, require_space, validate_id, validate_label};
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use xyn_protocol::{
+    ClipPlace, DEFAULT_PATTERN_STEPS, Error, ErrorCode, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS,
+    PatternCreate, PatternNote, PatternSetNotes, PatternSetSteps, TICK_TIME_DENOMINATOR,
+    TICKS_PER_BEAT,
+};
+
+const TICKS_PER_STEP: u32 = TICKS_PER_BEAT / 4;
+const TICKS_PER_BAR: u32 = TICKS_PER_BEAT * 4;
+const MAX_PATTERNS: usize = 128;
+const MAX_CLIPS: usize = 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Pattern {
+    name: String,
+    steps: Vec<u8>,
+    notes: Vec<PatternNote>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Clip {
+    pub(super) track_id: String,
+    pattern_id: String,
+    start_tick: u32,
+}
+
+impl Project {
+    /// O(steps + log patterns) time including initialization.
+    pub(super) fn create_pattern(&mut self, args: &PatternCreate) -> Result<(), Error> {
+        validate_id(&args.pattern_id)?;
+        validate_label(&args.name)?;
+        if self.patterns.contains_key(&args.pattern_id) {
+            return Err(invalid("pattern ID already exists"));
+        }
+        require_space(self.patterns.len(), MAX_PATTERNS)?;
+        let length = args.length_steps.unwrap_or(DEFAULT_PATTERN_STEPS);
+        if !(1..=MAX_PATTERN_STEPS).contains(&length) {
+            return Err(invalid("pattern step count must be 1–256"));
+        }
+        self.patterns.insert(
+            args.pattern_id.clone(),
+            Pattern {
+                name: args.name.clone(),
+                steps: vec![0; usize::from(length)],
+                notes: Vec::new(),
+            },
+        );
+        Ok(())
+    }
+
+    /// O(steps + notes log notes + clips × (log clips + log patterns)) to validate a length change.
+    pub(super) fn set_pattern_steps(&mut self, args: &PatternSetSteps) -> Result<(), Error> {
+        if !(1..=usize::from(MAX_PATTERN_STEPS)).contains(&args.steps.len())
+            || args.steps.iter().any(|velocity| *velocity > 127)
+        {
+            return Err(invalid("supply 1–256 step velocities in 0–127"));
+        }
+        let pattern = self.pattern(&args.pattern_id)?;
+        if pattern.steps.len() != args.steps.len() {
+            let length = ticks(args.steps.len());
+            validate_notes(&pattern.notes, length)?;
+            self.validate_clip_ranges(Some((&args.pattern_id, length)))?;
+        }
+        self.patterns
+            .get_mut(&args.pattern_id)
+            .expect("validated pattern")
+            .steps
+            .clone_from(&args.steps);
+        Ok(())
+    }
+
+    /// O(notes log notes) validation with O(notes) temporary space.
+    pub(super) fn set_pattern_notes(&mut self, args: &PatternSetNotes) -> Result<(), Error> {
+        let pattern = self.pattern(&args.pattern_id)?;
+        validate_notes(&args.notes, ticks(pattern.steps.len()))?;
+        self.patterns
+            .get_mut(&args.pattern_id)
+            .expect("validated pattern")
+            .notes
+            .clone_from(&args.notes);
+        Ok(())
+    }
+
+    /// O(clips × tempo points + clips log clips) wrong-range and overlap validation.
+    pub(super) fn place_clip(&mut self, args: &ClipPlace) -> Result<(), Error> {
+        self.insert_pattern_clip(args)?;
+        self.validate_clip_ranges(None)
+    }
+
+    fn insert_pattern_clip(&mut self, args: &ClipPlace) -> Result<(), Error> {
+        validate_id(&args.clip_id)?;
+        if self.clips.contains_key(&args.clip_id) || self.audio_clips.contains_key(&args.clip_id) {
+            return Err(invalid("clip ID already exists"));
+        }
+        require_space(self.clips.len(), MAX_CLIPS)?;
+        if !self.tracks.contains_key(&args.track_id) {
+            return Err(error(ErrorCode::NotFound, "track not found"));
+        }
+        let start = match (args.start_tick, args.bar) {
+            (Some(tick), None) => tick,
+            (None, Some(bar)) => bar
+                .checked_mul(TICKS_PER_BAR)
+                .ok_or_else(|| invalid("bar exceeds the timeline"))?,
+            _ => return Err(invalid("supply exactly one of startTick or bar")),
+        };
+        self.pattern(&args.pattern_id)?;
+        self.clips.insert(
+            args.clip_id.clone(),
+            Clip {
+                track_id: args.track_id.clone(),
+                pattern_id: args.pattern_id.clone(),
+                start_tick: start,
+            },
+        );
+        Ok(())
+    }
+
+    fn pattern(&self, id: &str) -> Result<&Pattern, Error> {
+        self.patterns
+            .get(id)
+            .ok_or_else(|| error(ErrorCode::NotFound, "pattern not found"))
+    }
+
+    pub(super) fn validate_clip_ranges(&self, resized: Option<(&str, u32)>) -> Result<(), Error> {
+        let mut ranges = Vec::with_capacity(self.clips.len() + self.audio_clips.len());
+        for clip in self.clips.values() {
+            let length = match resized {
+                Some((id, length)) if id == clip.pattern_id => length,
+                _ => ticks(self.pattern(&clip.pattern_id)?.steps.len()),
+            };
+            ranges.push((
+                &clip.track_id,
+                TimelineTime(
+                    self.tempo_map.time_numerator(clip.start_tick),
+                    TICK_TIME_DENOMINATOR,
+                ),
+                TimelineTime(
+                    self.tempo_map
+                        .time_numerator(clip_end(clip.start_tick, length)?),
+                    TICK_TIME_DENOMINATOR,
+                ),
+            ));
+        }
+        for clip in self.audio_clips.values() {
+            let rate = u64::from(self.assets[&clip.asset_sha256].sample_rate);
+            ranges.push((
+                &clip.track_id,
+                TimelineTime(clip.start_sample, rate),
+                TimelineTime(clip.start_sample + clip.length_samples, rate),
+            ));
+        }
+        ranges.sort_unstable();
+        if ranges
+            .windows(2)
+            .any(|pair| pair[0].0 == pair[1].0 && pair[0].2 > pair[1].1)
+        {
+            return Err(invalid("clips overlap on the same track"));
+        }
+        Ok(())
+    }
+
+    /// Rebuild using the same validators as live edits.
+    pub(super) fn restore_timeline(
+        &mut self,
+        patterns: BTreeMap<String, Pattern>,
+        clips: BTreeMap<String, Clip>,
+    ) -> Result<(), Error> {
+        for (id, pattern) in patterns {
+            self.create_pattern(&PatternCreate {
+                pattern_id: id.clone(),
+                name: pattern.name,
+                length_steps: None,
+            })?;
+            self.set_pattern_steps(&PatternSetSteps {
+                pattern_id: id.clone(),
+                steps: pattern.steps,
+            })?;
+            self.set_pattern_notes(&PatternSetNotes {
+                pattern_id: id,
+                notes: pattern.notes,
+            })?;
+        }
+        for (id, clip) in clips {
+            self.insert_pattern_clip(&ClipPlace {
+                clip_id: id,
+                track_id: clip.track_id,
+                pattern_id: clip.pattern_id,
+                start_tick: Some(clip.start_tick),
+                bar: None,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Exact time as a fraction of a second. Products fit in u128.
+#[derive(Clone, Copy, Eq)]
+struct TimelineTime(u64, u64);
+
+impl PartialEq for TimelineTime {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl PartialOrd for TimelineTime {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TimelineTime {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (u128::from(self.0) * u128::from(other.1)).cmp(&(u128::from(other.0) * u128::from(self.1)))
+    }
+}
+
+fn ticks(steps: usize) -> u32 {
+    steps as u32 * TICKS_PER_STEP
+}
+
+fn clip_end(start: u32, length: u32) -> Result<u32, Error> {
+    start
+        .checked_add(length)
+        .ok_or_else(|| invalid("clip exceeds the timeline"))
+}
+
+fn validate_notes(notes: &[PatternNote], length: u32) -> Result<(), Error> {
+    if notes.len() > MAX_PATTERN_NOTES {
+        return Err(error(
+            ErrorCode::ResourceLimit,
+            "pattern note capacity reached",
+        ));
+    }
+    let mut ranges = Vec::with_capacity(notes.len());
+    for note in notes {
+        if note.pitch > 127 || !(1..=127).contains(&note.velocity) || note.length_ticks == 0 {
+            return Err(invalid(
+                "expected pitch 0–127, velocity 1–127 and positive note length",
+            ));
+        }
+        let end = note
+            .start_tick
+            .checked_add(note.length_ticks)
+            .filter(|end| *end <= length)
+            .ok_or_else(|| invalid("note exceeds the pattern length"))?;
+        ranges.push((note.pitch, note.start_tick, end));
+    }
+    ranges.sort_unstable();
+    if ranges
+        .windows(2)
+        .any(|pair| pair[0].0 == pair[1].0 && pair[0].2 > pair[1].1)
+    {
+        return Err(invalid("notes of the same pitch overlap"));
+    }
+    Ok(())
+}

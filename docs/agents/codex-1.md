@@ -18,6 +18,134 @@ The draft includes eleven routes and an MCP 2025-06-18 stdio bridge. The native 
 
 Verified on Codex Cloud with Rust 1.99.1. Formatting, Clippy, build and 16 tests passed. Full `scripts/check` needs Nix. No native audio or RXLA plugin was exercised.
 
-The remote branch exists. Draft PR creation is blocked by an HTTP 403 from the cloud proxy for `api.github.com`. There is no PR number yet.
+PR #3 merged the initial Control API preview. Ethan opened draft PR #5 for Prompt 2 P1.
 
 Effect chain edits retain stable instance IDs and use zero-based processing slots. Bypass preserves instance state and routes. Removal rejects connected plugin inputs and sidechains so clients can explicitly unpatch them first.
+
+## Prompt 2 P1 handoff
+
+- Branch `codex/c1-review-fixes`, draft PR #5. Implementation commit `36425c9`. This notes update follows it.
+- Files changed: `crates/xyn-control/src/session.rs`, `project.rs`, `mcp.rs`, `crates/xyn-control/tests/control.rs`, `contracts/control-api.md`, and this note.
+- Snapshot validation and the wire response now share the JSON-value conversion. The boundary test checks every accepted edit in the final batch over Unix framing with non-exact 0.1 parameters. The MCP integration test accepts a 128-character multibyte name and rejects 129 characters.
+- Rust 1.99.1 in Codex Cloud. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, and `cargo build --workspace --locked --offline` exited 0. `cargo test --workspace --locked --offline` passed 17 tests, with 0 failures.
+- Pending: Claude runs `scripts/check`. macOS, production engine, RXLA and VM behavior were unexercised. No engine trait change or new dependency. No new P1 questions. RXLA parameter discovery, bus numbering and the audio-boundary acknowledgment contract remain open.
+- Next package: P2 transactions, undo/redo and channel clone. Start it on a separate branch from the latest `main`.
+
+### Chain 01 done
+
+`codex/c1-review-fixes` / PR #5. Implementation `36425c9`, handoff `8fc91e5`. Independently restoring each old behaviour made its regression test fail. Restoring both fixes passed fmt, Clippy and all 17 tests. Pending: Claude runs `scripts/check`. Starting chain 02 on the stacked transactions branch.
+
+### Chain 02 done
+
+`codex/c1-transactions`, implementation `bef7353`. Updated protocol routes, session, project validation, MCP schema, mock tests and contract. Fmt and Clippy exited 0. All 18 locked tests passed. Pending: Claude runs `scripts/check`. The adapter now needs an atomic batch operation. No new dependencies.
+
+### Chain 03 done
+
+`codex/c1-undo-redo`, implementation `8874401`. Added history module, protocol routes, session and MCP changes, mock tests and contract. The adapter now needs atomic snapshot restore. No new dependency. Fmt and Clippy exited 0. All 20 locked tests passed. Pending: Claude runs `scripts/check`.
+
+### Chain 04 done
+
+`codex/c1-clone`, implementation `60fdfe6`. Updated the protocol, project and transaction validation, MCP, T06 mock test and contract. Fmt and Clippy exited 0. All 21 locked tests passed. Pending: Claude runs `scripts/check`. No new dependency or adapter trait method. Paused before 05 per Ethan to change reasoning effort.
+
+### Chain 04a done
+
+- Branch `codex/c1-clone`, draft PR #8. Implementation `d1e097b`. The Prompt 02 and 03 branches keep their existing heads.
+- Changed the protocol transaction route, session staging, MCP schema, mock tests and Control API contract. Malformed entries retain their zero-based index. The transaction ID limit counts Unicode scalar values. A gain gesture now requires gain and excludes arming in the MCP schema. A new regression test verifies that a refused undo or redo keeps the transaction history and revision intact.
+- Before the fixes, the three review regression tests failed as expected. Afterward, Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` (24 passed, zero failed), and `cargo build --workspace --locked --offline`.
+- No new dependencies or engine trait changes. Pending: Claude runs `scripts/check`. Production engine restore and opaque plugin state are outside the mock verification. Paused before Prompt 05 for Ethan to adjust reasoning effort.
+
+### Chain 05 done
+
+- Branch `codex/c1-persistence`, based on 04a at `1665ed9`. Implementation `ec98769`. Files: the project storage and checkpoint modules, control session, project model, MCP bridge and tests, protocol routes, Control API contract, and Cargo manifest and lockfile.
+- Save and open use schema v1 and a host-selected root. The rooted store uses descriptor-relative lookup without symlinks, writes and syncs a same-directory temporary file, then renames and syncs the directory. Open validates the full model, awaits the existing engine restore, and only then replaces the project and clears both history stacks. No engine trait change. This format stores model data. Opaque plugin state remains an adapter concern.
+- Rust 1.99.1 in Codex Cloud. Formatting, Clippy with warnings denied, and the locked workspace build exited 0. The locked workspace suite passed 27 tests, zero failed. The suite covers model round-trip, refused restore, corrupt and future-version files, escapes, and interruption after temporary-file sync before rename.
+- Dependency: `rustix` 1.1.6 (MIT option) supplies safe Unix filesystem operations. Checked the manifests for locked transitive dependencies `bitflags`, `errno`, `libc`, `linux-raw-sys`, `windows-link`, and `windows-sys`; each offers MIT. No licence changes for XYN-owned code.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PR. macOS and real engine restore remain unverified. No new decision needed from Ethan. Roll back by reverting the implementation commit and retaining user project files. Paused after 05 as scoped in this session.
+
+### Chain 06 done
+
+- Branch `codex/c1-patterns`, based on 05 at `392ce4e`. Implementation `82ec1ba`. Updated the project timeline and checkpoint modules, session, MCP, protocol routes, tests and Control API contract.
+- Patterns use 960 ticks per quarter note and support 1–256 sixteenth-note steps and up to 64 explicit notes. Clips use a tick or zero-based 4/4 bar. Clips on the same track cannot overlap. Version 1 checkpoints open with empty timeline maps and save as version 2.
+- Rust 1.99.1 in Codex Cloud. Formatting, Clippy with warnings denied and the locked build passed. The locked suite passed 29 tests, zero failed. Tests cover undo/redo for each timeline route, overlap and bounds, the two-clip kick model round-trip and version 1 migration.
+- No new dependencies or engine trait changes. Playback was outside this model-only package. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Paused before 07 for Ethan to raise reasoning effort.
+
+### Chain 07 done
+
+- Branch `codex/c1-transport`, stacked on 06 at `e011eab`. Implementation `8dd0459`. Updated the protocol and transport types, session, project arm check, MCP tools, mock integration test and contract.
+- `EngineControl::transport` acknowledges play, stop, record, seek and tempo before the session reports the result. The preview uses integer tick positions and 20–400 BPM. Transport actions stay outside history, checkpoints and transactions.
+- Rust 1.99.1 formatting, Clippy and the locked build passed. All 30 locked tests passed, including refusal, unarmed recording, acknowledged seek position, revision and retry behavior, and undo skipping transport.
+- No new dependencies. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Production acknowledgment and audio capture remain unverified.
+
+### Chain 08 done
+
+- Branch `codex/c1-robustness`, stacked on 07 at `64caa38`. Implementation `c8ff2f5`. Updated Unix framing, MCP recovery, response error bounds, mock tests, Cargo manifest and lockfile, and the Control API contract.
+- Stable Rust proptest runs 96 sequences covering atomic rejection, cycle prevention, monotonic revisions and undo back to the initial model. The malformed suites cover seven Unix and nine MCP cases, including recovery after oversized input. The three robustness tests ran in 0.09 s in the final workspace suite.
+- Rust 1.99.1 formatting, Clippy with warnings denied and the locked build passed. The locked workspace suite passed 33 tests, with zero failures.
+- Added `proptest` 1.12.0 as a dev dependency with only its `std` feature enabled. Verified an MIT option in proptest and newly locked dependencies (autocfg, cfg-if, chacha20, core_detect, cpufeatures, getrandom, num-traits, r-efi, rand, rand_core, rand_xorshift, regex-syntax and unarray). No engine trait change in 08.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PRs. No native engine behavior or timing was tested. Paused before 09 for Ethan to set xhigh effort.
+
+### Chain 09 done
+
+- Branch `codex/c1-rt-boundary`, stacked on 08 at `582e15f`. Implementation `fa13efc`. Updated the RT queue API, count-instrumented tests, mock Criterion benchmark, Cargo manifest and lockfile, and Control API contract.
+- The drain now borrows its callback as `&mut FnMut` so it cannot drop captured resources. The saturation test completes with no peer running and detects no heap allocation or free. The reclamation test passes the endpoints and preallocated callback state back to control and observes both frees there. Reviewed the pinned rtrb push, pop and capacity paths for bounded index and atomic operations.
+- Deliberately inserting one heap allocation per processed command made the drain regression fail (2 allocations, 8 bytes). Removing the injection restored the pass. All three RT tests passed in debug and release. Rust 1.99.1 workspace fmt, Clippy with warnings denied and the locked build passed. The full locked suite passed 35 tests, zero failed.
+- Dev dependencies `allocation-counter` 0.8.1 and `criterion` 0.8.2 offer MIT. Checked all 35 newly locked manifests. The three ciborium crates declare Apache-2.0 only. The other new packages offer an MIT option. These licences are compatible with AGPL-3.0-or-later.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PR. Native scheduling, audio and plugin timing, and production adapter behavior are unverified. No engine trait change or new decision needed. Revert the implementation commit to roll back. Paused before 10.
+
+**Mock-only latency** on Codex Cloud, x86_64 AMD EPYC 9V74, Rust 1.99.1 optimized build. Three consecutive runs of `cargo bench -p xyn-control --bench control_latency --locked --offline`. Each ran Criterion with 30 samples, then timed 10,000 individual JSON gain edits on a 16-track session with prefilled history and receipts. The mock applied and acknowledged through the SPSC inline. These figures omit socket I/O, device and plugin work, thread scheduling and audio-block wait.
+
+| Run | p50 (ms) | p95 (ms) | p99 (ms) |
+|---:|---:|---:|---:|
+| 1 | 0.014271 | 0.014952 | 0.032629 |
+| 2 | 0.014352 | 0.015022 | 0.029314 |
+| 3 | 0.014332 | 0.015023 | 0.028843 |
+
+The mock p95 was below the 50 ms guideline in all three runs.
+
+### Chain 10 done
+
+- Branch `codex/c1-manifests`, stacked on 09 at `802c57c`. Implementation `d8db043`. Updated protocol manifest and route types, control catalog and session, MCP, project instance lookup, fixtures, mock tests and the Control API contract.
+- Host registration checks schema v1 and exact installed-version compatibility. `fx.setParamValue` validates dB, Hz/kHz, ms/s, percent, ratios, semitones and unitless values against declared bounds and types, then forwards the normalized edit. Linear and logarithmic conversion are supported. Unit errors and out-of-range values leave state unchanged. The route works inside atomic transactions and with normal undo.
+- The two CC0-1.0 fixture manifests under `tests/fixtures/manifests` link to canonical JSON beside the consuming Rust tests. Verified the files and a clean isolated Cargo build with the same inputs selected by `rust.nix`. No dependencies, engine trait or Nix files changed.
+- Rust 1.99.1 formatting, Clippy with warnings denied, and locked build passed. The locked workspace suite passed 38 tests, including all units, version mismatch, refusal, instance isolation, atomic transaction rollback and an MCP/Unix round trip.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PR. Real RXLA behavior remains unverified. Open RXLA questions include the source of the installed version and stable parameter IDs, which conversion curves and quantization real plugins need, and normal/sidechain bus numbering and MCP capability discovery.
+- Roll back by reverting the implementation commit. Paused before 11.
+
+### Chain 11 done
+
+- Branch `codex/c1-xynscript-lexer`, stacked on 10 at `4b0983e`. Implementation `a9cb4da`. Added `crates/xyn-script`, lexer golden tests, and the workspace lockfile entry. No external dependencies or engine changes.
+- Tokens carry half-open UTF-8 byte spans. The lexer preserves comments and newline tokens and recognizes typed units, compact ratios, compact integer fractions, notes, keys, escapes, keywords and punctuation. Compact fractions remain candidates for contextual interpretation in Prompt 12. Spaced slashes are division punctuation. Leading minus is separate from numeric literals.
+- Rust 1.99.1 fmt, Clippy with warnings denied, and the locked build passed. All 41 locked workspace tests passed, including three lexer golden tests.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PR. Parser and execution coverage belong to later prompts. Paused before 12.
+
+### Chain 12 done
+
+`codex/c1-xynscript-parser`, implementation `1a328fe`. Added a bounded Pratt parser, positioned AST and golden tests for the documented examples. Compact fractions become durations in duration or length arguments and normal division elsewhere. Spaced slashes always divide. No dependencies or API changes. Rust 1.99.1 formatting, Clippy, build and all 44 locked tests passed. Pending: Claude runs `scripts/check` and opens the stacked draft PR.
+
+### Chain 13 done
+
+- Branch `codex/c1-xynscript-lowering`, stacked on 12 at `a575a11`. Implementation `ba7d4c5`. Added the XynScript planner, mock Control API integration tests, crate dependencies and contract notes. No new third-party packages or engine trait changes.
+- The planner consumes an applied snapshot, host-provided channel and plugin bindings, and fresh IDs. It supports insert, FX add/remove/replace, track routing, manifest-based compression, channel clone and exclusions, and quick aliases. Reversible edits become one revision-checked transaction. The planner allows 32 statements and edits and checks a cooperative 250 ms deadline. It performs no script-directed file, network or OS operations.
+- `bpm` maps to standalone transport tempo and is rejected in a multi-statement edit script, preserving the existing side-effect boundary. The CLI still needs to supply bindings and fresh IDs. Native playback and real engine behavior are unverified.
+- Rust 1.99.1 formatting, Clippy and locked build passed. All 47 locked workspace tests passed. The mock kick-track scenario gives the same project as direct API edits and undoes the whole script in one step. Other tests cover stale snapshots, rollback, missing bindings, and limits.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PRs. Roll back by reverting this branch's implementation commit. Paused before 14.
+
+### Chain 14 done
+
+- Codex 2 took over on `codex/c1-xyn-cli`, stacked on 13 at `659d397`. Implementation commit `0840605`. Latest `main` was already an ancestor.
+- The new `crates/xyn-cli` binary reads live snapshots and dispatches file or inline scripts through the existing Unix socket. Host-supplied JSON bindings provide channel slots, plugin aliases and optional manifests. The REPL has in-session history, Tab completion, positioned diagnostics, and live undo/redo. The planner now accepts quoted unique track names. No route, engine trait or RT path changed.
+- Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` (49 passed, zero failed), and `cargo build --workspace --locked --offline`. The mock Unix-service integration test verified script dispatch, snapshot readback and undo/redo. A Linux pseudo-terminal check detected raw mode at the prompt and verified original terminal settings after `:quit`, Ctrl-D, Ctrl-C and a recoverable socket error followed by quit.
+- Rustyline 17.0.2 declares MIT. Direct use of the already-locked getrandom 0.4.3 uses its MIT option. Reviewed all 19 newly locked transitive packages, including Rustyline itself. The Windows-only clipboard-win and error-code declare Boost Software License 1.0. The remaining additions offer MIT. No Xyn-owned licence changes.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PR for architect review. Production engine, native audio and macOS are unverified. Roll back by reverting the implementation commit. The prompt chain ends at 14.
+
+### Chain 15a done
+
+- Branch `codex/c1-xyn-cli`, draft PR #20. Fixes `7c81869`, `311461b`, `d865965`, and `f295dcd` in checkpoint loading, snapshot sizing, transport and XynScript alias resolution.
+- All five review regression cases failed against the original code and passed with the fixes. Duplicate checkpoint fields and map keys are rejected before engine restore. The provisional v1 model budget retains 25 additional bytes for migration, and the measured maximum native envelope is bounded by 960 bytes. Transport is null until acknowledgment. Unquoted aliases use ASCII case-insensitive matching.
+- Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked` (55 passed, zero failed). The Serde raw JSON feature uses the already-locked serde_json package. The engine trait and frame limit are unchanged.
+- Pending: Claude runs scripts/check. Architect review remains pending. Roll back by reverting the four fix commits in reverse order.
+
+### Chain 15b done
+
+- Branch `codex/c1-xyn-cli`, fixes `de850f0` through `e1f2569`. Seven review regressions failed before the fixes. The locked workspace suite passed 60 tests afterward. Formatting and Clippy with warnings denied passed on Rust 1.99.1.
+- BigDecimal and its new locked dependencies offer MIT-compatible terms. Pending: Claude runs scripts/check.
