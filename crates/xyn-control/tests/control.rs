@@ -2543,7 +2543,7 @@ fn large_legacy_checkpoint_saves_and_reopens_without_losing_model_data() {
     }
     fs::write(
         directory.0.join("over.json"),
-        vec![b' '; 2 * MAX_MESSAGE_BYTES + 1],
+        vec![b' '; xyn_control::storage::MAX_CHECKPOINT_FILE_BYTES + 1],
     )
     .unwrap();
     failed(
@@ -3078,21 +3078,17 @@ fn migrated_model_over_history_budget_is_rejected_without_touching_the_project()
     }
 }
 
-#[test]
-fn migrated_model_at_the_budget_can_shrink_but_cannot_grow() {
+fn write_checkpoint_at_model_limit(folder: &std::path::Path) {
     use xyn_control::storage::{MAX_CHECKPOINT_BYTES, RootedProjectStore};
-    let folder = TestDirectory::new();
-    fs::create_dir(&folder.0).unwrap();
     let trial_size = MAX_CHECKPOINT_BYTES - 2048;
     fs::write(
-        folder.0.join("trial.json"),
+        folder.join("trial.json"),
         heavy_schema_two_checkpoint(trial_size),
     )
     .unwrap();
     let mock = MockEngine::default();
     let restored = mock.restored.clone();
-    let store = || RootedProjectStore::new(&folder.0).unwrap();
-    let mut trial = Session::new(mock).with_project_store(store());
+    let mut trial = Session::new(mock).with_project_store(RootedProjectStore::new(folder).unwrap());
     applied(
         invoke(
             &mut trial,
@@ -3106,13 +3102,20 @@ fn migrated_model_at_the_budget_can_shrink_but_cannot_grow() {
     drop(trial);
     // Measure the real migration overhead so the fixture hits the same bound on
     // branches with extra schema fields.
-    let file = folder.0.join("fits.json");
     fs::write(
-        &file,
+        folder.join("fits.json"),
         heavy_schema_two_checkpoint(trial_size + MAX_CHECKPOINT_BYTES - migrated_size),
     )
     .unwrap();
+}
 
+#[test]
+fn migrated_model_at_the_budget_can_shrink_restore_and_save() {
+    use xyn_control::storage::{MAX_CHECKPOINT_BYTES, RootedProjectStore};
+    let folder = TestDirectory::new();
+    fs::create_dir(&folder.0).unwrap();
+    write_checkpoint_at_model_limit(&folder.0);
+    let store = || RootedProjectStore::new(&folder.0).unwrap();
     let track = "00000000-0000-4000-8000-000000000001";
     let open = |session: &mut Session<MockEngine>| {
         invoke(session, "open", "project.open", json!({"path":"fits.json"}))
@@ -3174,5 +3177,100 @@ fn migrated_model_at_the_budget_can_shrink_but_cannot_grow() {
     drop(session);
     let mut session = Session::new(MockEngine::default()).with_project_store(store());
     applied(open(&mut session), 5);
-    assert_eq!(paged_model(&mut session)["tracks"], before["tracks"]);
+    let expected = paged_model(&mut session);
+    assert_eq!(expected["tracks"], before["tracks"]);
+
+    let in_place = invoke(
+        &mut session,
+        "save",
+        "project.save",
+        json!({"path":"fits.json"}),
+    );
+    let at_new_path = invoke(
+        &mut session,
+        "copy",
+        "project.save",
+        json!({"path":"copy.json"}),
+    );
+    assert_eq!(
+        in_place.status,
+        Status::Applied,
+        "{in_place:?}; {at_new_path:?}"
+    );
+    applied(at_new_path, 5);
+    assert!(fs::read(&journal).unwrap().is_empty());
+    drop(session);
+    for path in ["fits.json", "copy.json"] {
+        assert!(fs::metadata(folder.0.join(path)).unwrap().len() > MAX_CHECKPOINT_BYTES as u64);
+        let mut session = Session::new(MockEngine::default()).with_project_store(store());
+        applied(
+            invoke(&mut session, "reopen", "project.open", json!({"path":path})),
+            5,
+        );
+        assert_eq!(paged_model(&mut session), expected);
+    }
+}
+
+#[test]
+fn full_journal_can_be_saved_at_the_model_limit() {
+    use xyn_control::storage::RootedProjectStore;
+    let folder = TestDirectory::new();
+    fs::create_dir(&folder.0).unwrap();
+    write_checkpoint_at_model_limit(&folder.0);
+    let start = || {
+        Session::new(MockEngine::default())
+            .with_project_store(RootedProjectStore::new(&folder.0).unwrap())
+    };
+    let path = json!({"path":"fits.json"});
+    let heavy = json!({"trackId":"00000000-0000-4000-8000-000000000001"});
+    let mut session = start();
+    applied(
+        invoke(&mut session, "open", "project.open", path.clone()),
+        1,
+    );
+    let original = paged_model(&mut session);
+    applied(
+        invoke(&mut session, "shrink", "track.remove", heavy.clone()),
+        2,
+    );
+    // The repeated edits are small and share one undo record. Two undos
+    // restore the original large model on the final journal slot.
+    for revision in 3..=4095 {
+        applied(
+            invoke(
+                &mut session,
+                &format!("gain-{revision}"),
+                "track.set",
+                json!({"trackId":"00000000-0000-4000-8000-000000000002",
+                       "gainDb":if revision % 2 == 0 { -6 } else { -3 },"gestureId":"fill"}),
+            ),
+            revision,
+        );
+    }
+    applied(
+        invoke(&mut session, "undo-gains", "project.undo", json!({})),
+        4096,
+    );
+    applied(
+        invoke(&mut session, "undo-shrink", "project.undo", json!({})),
+        4097,
+    );
+    let journal = folder.0.join(".xyn-journals/fits.json");
+    assert!(!fs::read(&journal).unwrap().is_empty());
+    failed(
+        invoke(&mut session, "still-full", "track.remove", heavy.clone()),
+        ErrorCode::ResourceLimit,
+        4097,
+    );
+    applied(
+        invoke(&mut session, "save", "project.save", path.clone()),
+        4097,
+    );
+    assert!(fs::read(&journal).unwrap().is_empty());
+    drop(session);
+
+    let mut session = start();
+    applied(invoke(&mut session, "reopen", "project.open", path), 4097);
+    assert_eq!(paged_model(&mut session), original);
+    applied(invoke(&mut session, "resume", "track.remove", heavy), 4098);
 }
