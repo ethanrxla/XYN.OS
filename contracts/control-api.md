@@ -213,6 +213,12 @@ XynScript reserves `master`, `mixer` and numbered `channel` selectors in
 alias declarations. A conflicting declaration fails at its source span before
 the request is sent.
 
+Journal replay uses the canonical checkpoint model budget for command records
+as well as history replacements. New edits still use the live snapshot
+budget. A checksummed record that exceeds the replay budget or uses an
+unsupported format leaves the journal tail intact and blocks subsequent
+appends. Recovery reports the reason and restores the valid prefix.
+
 ### Assets, audio clips and tempo map
 
 - `asset.register` takes canonical lowercase `sha256`, a root-relative `path`, `sampleRate` (8000–384000 Hz) and positive source `frames`. The control layer checks the actual SHA-256 of a regular file opened without symlinks or traversal under the configured project root. The path limit is 4096 bytes and file limit 1 GiB. This model preview takes audio format metadata from the host and hashes the file without decoding it. Recovery validates registry metadata and references without reading source files. An adapter must check availability and integrity before using an asset.
