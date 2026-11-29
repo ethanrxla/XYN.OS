@@ -1,8 +1,8 @@
-# Codex 2 prompt chain (15 to 21)
+# Codex 2 prompt chain (15 to 30)
 
-You are Codex 2 on XynOS, a music-only operating system where the DAW is the OS (NixOS base, Rust-first, spec rev 0.3). This chain continues the Control API work after Codex 1's chain (01 to 14, all done; see `docs/agents/codex-1.md` and `docs/agents/prompts/codex-1/`). Read `AGENTS.md`, `contracts/control-api.md`, `docs/03-daw.md`, `docs/05-audio.md`, `docs/07-runtime.md`, `docs/10-verification.md` and `docs/13-rust-tui.md` before the first prompt.
+You are Codex 2 on XynOS, a music-only operating system where the DAW is the OS (NixOS base, Rust-first, spec rev 0.3). Chain 1 (15 to 21) is done; see `docs/agents/codex-2.md`. Chain 2 (22 to 30) starts below. Read `AGENTS.md`, `contracts/control-api.md`, `docs/03-daw.md`, `docs/05-audio.md`, `docs/07-runtime.md`, `docs/09-security-licensing.md`, `docs/10-verification.md` and `docs/13-rust-tui.md` before the first prompt.
 
-Your area is the Control API crates: `xyn-model`, `xyn-protocol`, `xyn-control`, `xyn-script`, `xyn-cli`, plus a new `xyn-tui` in prompt 21. Codex 3 owns `xyn-recall`, `xyn-trace` and `xyn-plugin-scan`, and Claude owns `spikes/maolan`. Don't edit those.
+Your area is the Control API crates: `xyn-model`, `xyn-protocol`, `xyn-control` (including the MCP bridge), `xyn-script`, `xyn-cli` and `xyn-tui`. Codex 1 owns `xyn-meter`, `xyn-media`, `xyn-midi-file` and its new `xyn-render`, `xyn-midi-sched` and `xyn-test-signals`. Codex 3 owns `xyn-recall`, `xyn-trace` and `xyn-plugin-scan`, including its patch planner. Claude owns `spikes/maolan`. Don't edit those. Don't map the model to Codex 1's `RenderPlan` yet; that adapter comes after both sides merge.
 
 ## Effort blocks
 
@@ -11,18 +11,30 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 | Block | Effort | Prompts | Status |
 | --- | --- | --- | --- |
 | A | xhigh | 15, 16 | done |
-| B | high | 16a, 16b, 17, 18, 19 | done |
-| B2 | high | 16c, 16d | done |
-| B3 | high | 16e, 16f | done |
-| B4 | high | 16g | next |
-| C | medium | 20, 21 | not started |
+| B to B4 | high | 16a to 16g, 17, 18, 19 | done |
+| C | medium | 20, 21 | done |
+| D | xhigh | 22, 23 | next |
+| E | high | 24, 25, 26, 27 | not started |
+| F | medium | 28, 29, 30 | not started |
 
-16a fixes Devin's review findings on 15 and runs first in block B, then 16b fixes the writer-lock race that fails `scripts/check` on 16, both on 16's branch, after merging `origin/codex/c2-mixer-buses` in. 16c fixes Devin's findings on 16a and 16b; 16d fixes Devin's findings on 17 to 19. Both run after 19, at the same effort, then merge forward into 17 to 19. 16e merges Codex 1's 15b fixes into the stack and fixes Devin's last two findings on #21; it runs after 16d and before block C. 16f makes every project that opens editable (Devin's red finding on #10) and runs straight after 16e. 16g makes every project that can be edited saveable (Devin's findings on #21 and #22) and runs after 16f, before block C. No prompt is out of its block. 20 needs 15, 17 and 18, and 21 needs 14; each runs after what it needs. The effort is also the first line of each prompt file.
+Chain 2 in one line each:
+
+- 22: live event stream (`events.subscribe`) with replay, per-subscriber bounded queues and MCP notifications.
+- 23: per-connection capability scopes for agents, and `project.preview` dry-run with a diff.
+- 24: Devin's review fixes on chains 20 and 21. Claude fills in the findings; if there are none, skip it.
+- 25: piano-roll note edits with stable note IDs, 4096 notes per pattern, linked and independent pattern duplicates.
+- 26: session view model: scenes, slots and quantized launch plans (model and mock only).
+- 27: `.xyn` project bundle, named snapshots restored as a copy, missing-plugin placeholders, asset audit.
+- 28: one action registry for labels, help, completion, TUI keys and MCP descriptions.
+- 29: loop region, markers and meter-aware bar placement.
+- 30: TUI step grid, note list and a transport bar driven by acknowledged events.
+
+Each prompt is stacked on the one before it in this order. 22 starts from `origin/codex/c2-tui` (chain 21's head), because its PRs are still being opened; merge `origin/main` into it first. The effort is also the first line of each prompt file.
 
 ## How to run the chain
 
 1. At the start of each session, fetch, read `docs/agents/codex-2.md` (your notes file) and find the first prompt not marked done there.
-2. Each prompt names its branch. Branches are stacked: cut each new branch from the previous prompt's branch. 15 uses the existing `codex/c2-mixer-buses`, which starts from `codex/c1-xyn-cli`. If main moves, merge main into your branch; never rebase or force-push a pushed branch.
+2. Each prompt names its branch. Branches are stacked: cut each new branch from the previous prompt's branch. 22 is cut from `origin/codex/c2-tui`. If main moves, merge main into your branch; never rebase or force-push a pushed branch.
 3. Finish the prompt, run the checks below, commit, push, and add a done entry to the notes file: prompt number, branch, head commit, checks with test count, new dependencies and licences, anything pending, how to roll back. Then start the next prompt in the block straight away.
 4. Stop and wait for Ethan only at the end of a block, or for: a blocker below the prompt can't work around, a dependency with an unclear licence, any file outside your area (the crates above, `tests/fixtures/` files you add, `contracts/control-api.md` and your notes file), any paid service, or anything on his machines. Write the question in the notes file and carry on with the next prompt if it doesn't depend on the answer.
 
