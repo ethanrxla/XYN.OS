@@ -1115,6 +1115,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xyn-midi-sched"
+version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+]
+
+[[package]]
 name = "xyn-model"
 version = "0.0.0"
 
