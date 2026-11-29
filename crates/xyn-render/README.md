@@ -99,3 +99,4 @@ signal before quantization. Silent or unavailable loudness is JSON
 render as clipped. A clipped render writes its report and exits with an
 error unless `--allow-clip` is set. Successful reports and audio files
 are each published by atomic rename, with the WAV published last.
+Concurrent CLI publications in one output directory are serialized.
