@@ -97,12 +97,18 @@ impl Validator {
         {
             return Err(Error::InvalidOptions);
         }
-        let report = self.run(build, bundle, options)?;
+        let report = self.run(build, bundle, options, registry.limits.inspection)?;
         let reports = registry.validations.entry(build).or_default();
         Ok(&*reports.entry(self.kind).insert_entry(report).into_mut())
     }
 
-    fn run(&self, build: BuildHash, bundle: &Path, options: &Options) -> Result<Report, Error> {
+    fn run(
+        &self,
+        build: BuildHash,
+        bundle: &Path,
+        options: &Options,
+        inspection: scan::discovery::Limits,
+    ) -> Result<Report, Error> {
         let limits = scan::Limits {
             timeout: options.timeout,
             output_bytes: OUTPUT_BYTES,
@@ -187,7 +193,7 @@ impl Validator {
             args.push("--verbose".into());
         }
 
-        let execution = exec(&args, Some((bundle, build)))?;
+        let execution = exec(&args, Some((bundle, build, inspection)))?;
         let mut report = self.report(build, version, Outcome::Unparsed, execution);
         let stdout = String::from_utf8_lossy(&report.stdout);
         let stderr = String::from_utf8_lossy(&report.stderr);

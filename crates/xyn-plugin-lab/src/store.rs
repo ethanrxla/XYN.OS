@@ -15,7 +15,8 @@ use crate::{BuildRecord, Format, Limits, Registry, label, uid, valid_commit};
 
 const NAME: &str = "lab-builds.json";
 const VERSION: u32 = 1;
-const MAX_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 1024 * 1024;
+pub(super) const EMPTY_BYTES: usize = b"{\"version\":1,\"builds\":[]}".len();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WarningReason {
@@ -32,6 +33,7 @@ pub struct StoreWarning {
 
 #[derive(Debug)]
 pub enum StoreError {
+    RecordCapacity { records: usize, limit: usize },
     Io(io::Error),
     TooLarge,
     Encode(serde_json::Error),
@@ -103,12 +105,19 @@ impl Registry {
         }
         let mut bytes = Vec::new();
         file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-        let warning = match decode(&bytes, limits.max_records) {
+        let warning = match decode(&bytes) {
             Ok(records) => {
+                if records.len() > limits.max_records {
+                    return Err(StoreError::RecordCapacity {
+                        records: records.len(),
+                        limit: limits.max_records,
+                    });
+                }
                 // Continue the persisted clock epoch so newest-first ordering is stable.
                 for record in records {
                     registry.tick = registry.tick.max(record.registered_at);
-                    registry.insert(record);
+                    let encoded_bytes = record_bytes(&record);
+                    registry.insert(record, encoded_bytes);
                 }
                 None
             }
@@ -186,6 +195,26 @@ impl Registry {
     }
 }
 
+pub(super) fn record_bytes(record: &BuildRecord) -> usize {
+    #[derive(Default)]
+    struct Count(usize);
+
+    impl Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut count = Count::default();
+    serde_json::to_writer(&mut count, record).expect("serializable build record");
+    count.0
+}
+
 struct Capped(Vec<u8>);
 
 impl Write for Capped {
@@ -217,7 +246,7 @@ fn preserve(dir: &impl std::os::fd::AsFd) -> Result<String, StoreError> {
     unreachable!("unbounded suffix range")
 }
 
-fn decode(bytes: &[u8], limit: usize) -> Result<Vec<BuildRecord>, WarningReason> {
+fn decode(bytes: &[u8]) -> Result<Vec<BuildRecord>, WarningReason> {
     use std::collections::BTreeSet;
     if bytes.len() > MAX_BYTES {
         return Err(WarningReason::TooLarge);
@@ -230,7 +259,7 @@ fn decode(bytes: &[u8], limit: usize) -> Result<Vec<BuildRecord>, WarningReason>
         return Err(WarningReason::Version(header.version));
     }
     let document: Document = serde_json::from_slice(bytes).map_err(|_| WarningReason::Malformed)?;
-    if document.version != VERSION || document.builds.len() > limit {
+    if document.version != VERSION {
         return Err(WarningReason::Malformed);
     }
     let mut hashes = BTreeSet::new();
