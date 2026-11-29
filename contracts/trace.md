@@ -188,8 +188,9 @@ with `MAX_TRACKED_NODES` of 256 and `HISTORY_SAMPLES` of 64 per node. `History::
 iterates from oldest to newest. `Reading` holds `quantum_frames`,
 `sample_rate_hz`, `wait_ns`, `busy_ns`, `latency_seconds`, `driver`, `cycle`
 and a `Source` (Top or Profiler).
-Missing fields remain unset. A profiler driver gets processing geometry
-only from valid clock data. Its latency remains a separate observation.
+Missing fields remain unset. A profiler driver's sample rate comes from
+a valid clock rate even if the clock duration is missing. Its quantum
+requires both fields. Its latency remains a separate observation.
 Wait and busy require ordered timestamps from the corresponding activation
 phases.
 

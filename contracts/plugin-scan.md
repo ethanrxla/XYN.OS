@@ -101,7 +101,11 @@ takes O(arguments + artifact inspection + captured output).
   file-byte and manifest-byte bounds (`max_depth`, `max_entries`,
   `max_file_bytes` and `max_moduleinfo_bytes`). The default limits are
   depth 16, 4,096 entries, 256 MiB per file and 1 MiB for metadata.
-  Bundle inspection and staging cap the total at 512 MiB. `discovery::Error`
+  Scanner discovery and staging cap the total at 512 MiB.
+  `discover_with_report` returns a `DiscoveryReport` with `candidates`
+  and sorted `oversized_bundles` paths. `discover` returns the candidates.
+  Strict Lab inspection uses the caller's inspection limits independently
+  of the scanner's aggregate cap. `discovery::Error`
   reports `Depth`, `Entries`, `TooLarge`, `InvalidModuleInfo`, path-specific
   `Io`, `UnsafeEntry`, `Changed` or `IncompleteBundle`.
   `decode_moduleinfo` requires a JSON object and returns

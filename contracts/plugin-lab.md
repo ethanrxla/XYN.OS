@@ -25,6 +25,9 @@ record size before insertion within the 1 MiB persistence budget. Moduleinfo has
 capped at 512 entries. Labels are at most 512 bytes and exclude control
 characters. A source commit is 7–64 hexadecimal digits supplied by the
 caller. Content identity is independent of the metadata the caller supplies.
+Registration can record a valid bundle above 512 MiB in total within its
+inspection limits. The validator's staging size cap still applies when
+running that build.
 
 `Registry::save` and `Registry::load` use version 1 of `lab-builds.json`, capped
 at 1 MiB. Save publishes immutable build records via a synced same-directory
@@ -88,13 +91,13 @@ repeats the hashes, rate, block size, channels and seed.
 
 | Public result | Calculation and units |
 | --- | --- |
-| `Latency` | Impulse uses the dominant peak offset in frames. Other signals use normalized absolute cross-correlation over `max_lag_frames` overlaps of at least two frames, with at most 16 Mi sample comparisons summed across lags. All-zero scores leave the lag unknown. Record `measured_frames`, `reported_frames` from `reported_latency_frames`, `tolerance_frames` from `latency_tolerance_frames` and optional `mismatch`. An indeterminate measurement leaves comparison unknown. |
+| `Latency` | Impulse uses the dominant peak offset in frames. Other signals use normalized absolute cross-correlation up to `max_lag_frames`. Each lag must cover the same signal-bearing reference window of at least two frames. The comparison budget is 16 Mi samples. All-zero scores leave the lag unknown. Record `measured_frames`, `reported_frames` from `reported_latency_frames`, `tolerance_frames` from `latency_tolerance_frames` and optional `mismatch`. An indeterminate measurement leaves comparison unknown. |
 | `Sanity` | Counts `nan_samples`, `infinite_samples` and `denormal_samples_after_input`, records the zero-based interleaved `first_nonfinite_sample` and finite `dc_offset_per_channel` in full scale. |
 | `Tail` | Looks after the input end for the last frame at or above positive finite `tail_threshold` in full scale. Nonfinite values prevent settling. `Settled` gives frames and seconds. `Truncated` gives observed frames when the recording ends before a below-threshold tail. |
 | `Bypass`, `Null`, `NullDb` | Optional bypass `output` of the same length uses the level-match `gain_offset_db` before subtraction. `residual_rms` is full scale and `residual_dbfs` is `DbFs` or typed `NegativeInfinity`. Random or nonlinear fixtures require a seed to report a null. |
 
 Impulse, sanity, tail and bypass each take O(samples). Correlation takes
-O(sum of compared samples across lags). Scratch space is O(channels).
+O(input samples + eligible lags × reference samples). Scratch space is O(channels).
 `measure::Error` covers `InvalidGeometry`, `InvalidThreshold`,
 `InvalidBypass`, `ExcessiveCorrelation` and `NonDeterministicNull`. `measure::Report`
 exposes `latency`, `sanity`, `tail` and `bypass` via `json` and `csv`

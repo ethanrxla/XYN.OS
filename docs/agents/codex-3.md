@@ -270,3 +270,48 @@ sandbox process cap. The single-spawn limit test still ran.
 - Roll back by reverting the relevant item and test commit on its owning
   branch and merging the revert forward. Revert the notes and contract
   commits on the tip if rolling back the entire review pass.
+
+## Prompt 20c — done
+
+- Item 0 (#62) was already fixed by `5cbed22`. Its cancellation test supplies
+  `launched = true` because it models a child that ran before
+  the worker published a known timeout outcome. Both `publish` call sites account for launch.
+  Reproduced E0061 from the parent source. The fixed scanner suite had 31 passes
+  as UID 1000 under umask 022. The controlled 126 and 127 exits were distinguished
+  from launcher errors, with no intermittent misclassification in these runs.
+- Item 1 (#62) is `ad07bcc` on `codex/c3-review-fixes`. Three sparse 180 MiB
+  resources reproduced a failed discovery. The new report names the oversized
+  VST3 once and preserves the unrelated CLAP. Scanner discovery and staging
+  share a named 512 MiB aggregate limit. Lab registration hashes without staging
+  and applies its configured inspection limits. A separate smoke test
+  registered the 540 MiB fixture after two matching inspections. Validator
+  staging still enforces its 512 MiB limit.
+- Item 2 (#63) is `c10ac74` on `codex/c3-lab-measure`. The measured lag changed
+  from 5 frames to 1 for the reported regression. Each eligible lag covers
+  the same signal-bearing reference window, and the work cap remains.
+- Item 3 (#65) is `eab5be9` on `codex/c3-trace-stats`. The partial-clock
+  regression now reads 48 kHz and leaves quantum unset.
+- Stack tip before these notes and contract updates was `7186055` on
+  `codex/c3-lab-contracts`. No dependency changes.
+
+Rust 1.99.1. All branches passed `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`, and
+`cargo test --workspace --locked` under umask 022 before push.
+
+| Branch | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| `codex/c3-review-fixes` | 238 | 0 | 1 |
+| `codex/c3-lab-measure` | 246 | 0 | 1 |
+| `codex/c3-validator` | 247 | 0 | 1 |
+| `codex/c3-trace-stats` | 255 | 0 | 1 |
+| `codex/c3-recall-consent` | 259 | 0 | 1 |
+| `codex/c3-recall-timeline` | 262 | 0 | 1 |
+| `codex/c3-patch-destinations` | 264 | 0 | 1 |
+| `codex/c3-lab-contracts` | 264 | 0 | 1 |
+
+The single ignored test is the existing media fixture that requires FFmpeg
+with specific encoders. Nix is unavailable here. Pending: Claude runs
+`scripts/check`, Nix lint, and VM validation, and updates the stacked PRs.
+Roll back by reverting the affected item on its owning branch and merging
+the revert forward. Revert the contract and notes commit on the tip when
+rolling back the full pass.
