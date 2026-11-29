@@ -76,3 +76,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - Reused sha2 0.10.9 (MIT OR Apache-2.0) for discovery hashes. The cancellation review fix is commit 4953add on the scanner branch and was merged through prompt 11 before the queue. Queue timing uses injected milliseconds, and the batch budget counts child launches. Tests used the fake Rust scanner and generated fixture trees only.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 05 — done
+
+- Branch codex/c3-trace-dump. Implementation d774df7.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked: 187 passed, 0 failed, 1 ignored.
+- No dependency changes. Diagnostic aliases are local to a report, shared across both sides of a diff. Text and JSON publish only aliases, whitelisted categories and numeric audio fields. Event replay and plan preview are read-only.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
