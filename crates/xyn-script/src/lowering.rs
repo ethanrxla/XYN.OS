@@ -270,12 +270,14 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
     }
 
     /// Resolve a snapshot label in O(number of tracks).
-    fn named_track(&self, name: &str, span: Span) -> Result<String, LowerError> {
-        let mut matches = self
-            .model
-            .tracks
-            .iter()
-            .filter(|(_, track)| track.name.eq_ignore_ascii_case(name));
+    fn named_track(&self, name: &str, span: Span, exact: bool) -> Result<String, LowerError> {
+        let mut matches = self.model.tracks.iter().filter(|(_, track)| {
+            if exact {
+                track.name == name
+            } else {
+                track.name.eq_ignore_ascii_case(name)
+            }
+        });
         let (id, _) = matches
             .next()
             .ok_or_else(|| at(span, "unknown track name"))?;
@@ -296,9 +298,14 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
                 if let Some(track) = self.aliases.get(&name.to_ascii_lowercase()) {
                     return Ok(track.clone());
                 }
-                self.named_track(name, expr.span)
+                self.named_track(name, expr.span, false)
             }
-            ExprKind::Literal(Literal::String(name)) => self.named_track(name, expr.span),
+            ExprKind::Literal(Literal::String(name)) => {
+                if let Some((id, _)) = self.model.tracks.get_key_value(name) {
+                    return Ok(id.clone());
+                }
+                self.named_track(name, expr.span, true)
+            }
             ExprKind::Index { object, index }
                 if matches!(object.kind, ExprKind::Identifier("mixer")) =>
             {
