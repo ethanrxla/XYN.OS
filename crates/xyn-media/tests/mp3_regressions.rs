@@ -20,6 +20,13 @@ fn ffmpeg(args: &[&str], output: &Path) {
 fn untagged_variable_bitrate_import_and_cache_preserve_the_tail() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("untagged.mp3");
+    let frames = vbr_fixture(&path);
+    let audio = decode_file(&path, |_, _| Ok(())).unwrap();
+    let waveform = open_waveform(&path, dir.path().join("cache")).unwrap();
+    assert_eq!((audio.frames, waveform.info().frames), (frames, frames));
+}
+
+fn vbr_fixture(path: &Path) -> u64 {
     ffmpeg(
         &[
             "-f",
@@ -39,7 +46,7 @@ fn untagged_variable_bitrate_import_and_cache_preserve_the_tail() {
             "-write_xing",
             "0",
         ],
-        &path,
+        path,
     );
     let result = Command::new("ffprobe")
         .args([
@@ -53,7 +60,7 @@ fn untagged_variable_bitrate_import_and_cache_preserve_the_tail() {
             "-of",
             "csv=p=0",
         ])
-        .arg(&path)
+        .arg(path)
         .output()
         .unwrap();
     assert!(result.status.success());
@@ -63,9 +70,7 @@ fn untagged_variable_bitrate_import_and_cache_preserve_the_tail() {
         .parse::<u64>()
         .unwrap()
         * 1152;
-    let audio = decode_file(&path, |_, _| Ok(())).unwrap();
-    let waveform = open_waveform(&path, dir.path().join("cache")).unwrap();
-    assert_eq!((audio.frames, waveform.info().frames), (frames, frames));
+    frames
 }
 
 fn cbr_fixture(path: &Path) -> Vec<u8> {
@@ -133,4 +138,28 @@ fn trailing_id3_footer_is_accepted_without_hiding_truncation() {
         decode_file(&path, |_, _| Ok(())),
         Err(xyn_media::Error::Truncated(_))
     ));
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe"]
+fn legacy_short_waveform_is_rebuilt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.mp3");
+    let expected = vbr_fixture(&path);
+    let hash = xyn_media::hash_file(&path).unwrap();
+    let cache = dir.path().join(format!("{hash}.xynwave"));
+    let mut bytes = [0_u8; 64 + 3 * 8];
+    bytes[..4].copy_from_slice(b"XYNW");
+    bytes[4..8].copy_from_slice(&1_u32.to_le_bytes());
+    bytes[8..40].copy_from_slice(&hash.0);
+    bytes[40] = 4; // MP3
+    bytes[41] = 1;
+    bytes[44..48].copy_from_slice(&48000_u32.to_le_bytes());
+    bytes[48..56].copy_from_slice(&1_u64.to_le_bytes());
+    fs::write(&cache, bytes).unwrap();
+    assert_eq!(
+        open_waveform(&path, dir.path()).unwrap().info().frames,
+        expected
+    );
+    assert_eq!(&fs::read(cache).unwrap()[4..8], &2_u32.to_le_bytes());
 }

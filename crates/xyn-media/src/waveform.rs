@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::audio;
 use crate::{AssetHash, AudioFormat, AudioInfo, AudioSpec, Error, MAX_CHANNELS, hash_reader};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAGIC: &[u8; 4] = b"XYNW";
 const HEADER_BYTES: usize = 64;
 const PEAK_BYTES: usize = 8;
