@@ -4,7 +4,10 @@ use std::io::{self, BufRead, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::thread::{self, ScopedJoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,11 +33,13 @@ enum Phase {
 
 struct NotificationPump<'scope> {
     cancel: UnixStream,
+    stopping: Arc<AtomicBool>,
     worker: Option<ScopedJoinHandle<'scope, ()>>,
 }
 
 impl Drop for NotificationPump<'_> {
     fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Release);
         let _ = self.cancel.shutdown(Shutdown::Both);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -103,21 +108,35 @@ pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) 
             if let Some(mut stream) = subscription {
                 let cancel = stream.cancellation()?;
                 let output = &output;
+                let stopping = Arc::new(AtomicBool::new(false));
+                let cancelled = Arc::clone(&stopping);
                 // Transfer one event at a time. Backpressure goes to the native
                 // subscriber queue, never to a growing bridge buffer.
                 let worker = scope.spawn(move || {
-                    while let Ok(Some(event)) = stream.read_event() {
-                        let notification = json!({
-                            "jsonrpc":"2.0", "method":"notifications/message",
-                            "params":{"level":"info", "logger":"xyn.events", "data":event}
-                        });
-                        if write_response(output, &notification).is_err() {
+                    while !cancelled.load(Ordering::Acquire) {
+                        let params = match stream.read_event() {
+                            Ok(Some(event)) => json!({"level":"info", "logger":"xyn.events", "data":event}),
+                            Ok(None) => break,
+                            Err(err) if !cancelled.load(Ordering::Acquire) => {
+                                let _ = write_response(output, &json!({
+                                    "jsonrpc":"2.0", "method":"notifications/message",
+                                    "params":{"level":"error","logger":"xyn.events",
+                                              "data":{"code":"EVENT_STREAM_ERROR","message":err.to_string()}}
+                                }));
+                                break;
+                            }
+                            Err(_) => break,
+                        };
+                        if write_response(output, &json!({
+                            "jsonrpc":"2.0", "method":"notifications/message", "params":params
+                        })).is_err() {
                             break;
                         }
                     }
                 });
                 pump = Some(NotificationPump {
                     cancel,
+                    stopping,
                     worker: Some(worker),
                 });
             }
@@ -576,6 +595,60 @@ mod notification_tests {
         let mut line = String::new();
         input.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn reports_a_native_event_read_failure() {
+        let dir = std::env::temp_dir().join(format!("xyn-mcp-read-error-{}", std::process::id()));
+        let listener = LocalListener::bind(&dir).unwrap();
+        let path = listener.path().to_owned();
+        let (mut client, bridge) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let mut replies = BufReader::new(client.try_clone().unwrap());
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                serve(&path, BufReader::new(bridge.try_clone().unwrap()), bridge).unwrap()
+            });
+            scope.spawn(|| {
+                let mut stream = listener.accept().unwrap();
+                let mut header = [0; 4];
+                stream.read_exact(&mut header).unwrap();
+                let mut body = vec![0; u32::from_be_bytes(header) as usize];
+                stream.read_exact(&mut body).unwrap();
+                let response = br#"{"apiVersion":1,"requestId":"sub","status":"applied","revision":0,"result":{"sequence":0}}"#;
+                stream.write_all(&(response.len() as u32).to_be_bytes()).unwrap();
+                stream.write_all(response).unwrap();
+                stream.write_all(&1u32.to_be_bytes()).unwrap();
+                stream.write_all(b"x").unwrap();
+            });
+            start_subscription(&mut client, &mut replies);
+            let mut line = String::new();
+            let result = replies.read_line(&mut line);
+            client.shutdown(Shutdown::Both).unwrap();
+            result.unwrap();
+            let notice: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(notice["method"], "notifications/message");
+            assert_eq!(notice["params"]["level"], "error");
+            assert_eq!(notice["params"]["data"]["code"], "EVENT_STREAM_ERROR");
+        });
+        drop(listener);
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    fn start_subscription(client: &mut UnixStream, replies: &mut impl BufRead) {
+        for message in [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":PROTOCOL_VERSION,"capabilities":{},"clientInfo":{}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"xyn_events_subscribe"}}),
+        ] {
+            writeln!(client, "{message}").unwrap();
+        }
+        assert_eq!(read(replies)["id"], 1);
+        let reply = read(replies);
+        assert_eq!(reply["id"], 2);
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
     }
 
     #[test]
