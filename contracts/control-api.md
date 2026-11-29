@@ -105,6 +105,54 @@ tool call before forwarding events as `notifications/message` with level
 `info` and logger `xyn.events`. Each bridge has one subscription. It forwards
 one event at a time, so a blocked output uses the native queue and resync rule.
 
+### Connection capabilities
+
+The owning user's native socket admits ordinary full-access requests. A client
+can send `session.restrict` as its first frame with a `capabilities` array. It
+can send further restriction frames before the application request. Each
+restriction must be a subset of the connection's current authority. A request to
+add a missing capability is rejected and the current scope stays in effect.
+The normal request limit and event-stream behavior still apply. Scopes live
+only on the connection and are available with read-only projects.
+
+| Capability | Routes |
+|---|---|
+| `read` | Project snapshot and preview, mixer latency, effect parameter discovery, event subscriptions |
+| `edit` | Reversible edits, transactions, undo and redo |
+| `transport` | Play, stop, record, seek and transport tempo |
+| `project` | Open, save and start an empty unsaved project |
+
+The server checks permission before dispatch or receipt lookup. Denials return
+`PERMISSION_DENIED` with the missing capability and current revision. Recording
+also requires an armed track and a writable project. `project.new` restores the
+empty model before dropping the old file handle and clearing history, and ends
+subscriptions with the same boundary as open. Its work is bounded by the old
+model and history released on success.
+
+The MCP bridge defaults to `read,edit`. The user may set an explicit scope with
+`xyn-control-mcp --scope read,edit,transport`. The bridge narrows each native
+connection before using it, including event subscriptions. Tool discovery
+lists allowed tools and direct calls are checked by the native server.
+
+### Transaction preview
+
+Send `project.preview` with the same transaction ID, 1–32 command entries
+and optional `expectedRevision` as `project.transaction`. Preview requires
+`read`. The result contains `wouldApply`, the proposed revision (current
+revision on failure), and a `diff` with `added`, `removed` and `changed`
+objects. Entries identify a collection and its stable ID where applicable,
+and changes include the changed field names. The diff includes up to 128
+entries and describes the full result with `total` and `truncated`.
+
+Preview runs the real transaction's staging, normalization, validation and
+size checks against a copy. Staging takes O(model bytes + input bytes + sum
+of edit costs), and the diff takes O(model bytes + map lookups). Failed
+validation returns the transaction's error inside the preview result. Engine
+acknowledgment and journal I/O take place only during application. Preview
+leaves the active model, revision, history, journal and mutation receipts
+untouched. CLI examples include `xyn run --dry-run edit.xyn`,
+`xyn --dry-run -c 'ch2 vol -6'` and `:preview ch2 vol -6` in the REPL.
+
 ### Transport and integration
 
 The native service uses `LocalListener::bind` with a private runtime directory, normally `$XDG_RUNTIME_DIR/xyn`. It binds `control.sock` with mode 0600 inside the mode 0700 directory. Run the accept loop on the control side and call `serve_client` with the stream and a single `Session<Engine>`. An ordinary connection carries one request and one response. Event subscriptions keep the stream open. The native server replies with `RESOURCE_LIMIT` for oversized headers and `INVALID_ARGUMENT` for truncated or malformed frames when the peer can receive a response. Error messages are capped at 512 UTF-8 bytes. Each frame has a four-byte unsigned big-endian payload length followed by UTF-8 JSON, with a 1 MiB payload limit. Track names and other validated labels accept up to 128 Unicode scalar values, matching the MCP label schema.

@@ -1,13 +1,13 @@
 use crate::{
     AssetRegister, AudioClipFade, AudioClipPlace, AudioClipSplit, AudioClipTrim, AutomationClear,
-    AutomationSetPoints, Error, ErrorCode, Request, Subscribe, TempoMapSet, TransportCommand,
-    TransportSeek, TransportSetTempo,
+    AutomationSetPoints, Capability, Error, ErrorCode, Request, Restrict, Subscribe, TempoMapSet,
+    TransportCommand, TransportSeek, TransportSetTempo,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 macro_rules! routes {
-    ($($variant:ident($args:ty) => $name:literal),+ $(,)?) => {
+    ($($variant:ident($args:ty) =>  $name:literal : $capability:ident),+ $(,)?) => {
         /// The currently implemented version 1 routes.
         #[derive(Debug, Clone, PartialEq)]
         pub enum Command {
@@ -16,6 +16,14 @@ macro_rules! routes {
 
         /// Native route names in registration order.
         pub const ROUTES: &[&str] = &[$($name),+];
+
+        /// O(1) capability lookup for a registered native route.
+        pub fn required_capability(route: &str) -> Option<Capability> {
+            match route {
+                $($name => Some(Capability::$capability)),+,
+                _ => None,
+            }
+        }
 
         impl Command {
             /// Serialize a typed command into the named route and its arguments.
@@ -52,48 +60,51 @@ macro_rules! routes {
 }
 
 routes! {
-    ProjectGet(ProjectGet) => "project.get",
-    EventsSubscribe(Subscribe) => "events.subscribe",
-    MixerLatency(Empty) => "mixer.latency",
-    ProjectSave(ProjectFile) => "project.save",
-    ProjectOpen(ProjectOpen) => "project.open",
-    ProjectUndo(Empty) => "project.undo",
-    ProjectRedo(Empty) => "project.redo",
-    ProjectTransaction(Transaction) => "project.transaction",
-    BusCreate(BusCreate) => "bus.create",
-    SendAdd(SendAdd) => "send.add",
-    SendSet(SendSet) => "send.set",
-    SendRemove(SendRemove) => "send.remove",
-    TrackCreate(TrackCreate) => "track.create",
-    TrackClone(TrackClone) => "track.clone",
-    TrackSet(TrackSet) => "track.set",
-    TrackRemove(TrackRemove) => "track.remove",
-    FxAdd(FxAdd) => "fx.add",
-    FxMove(FxMove) => "fx.move",
-    FxBypass(FxBypass) => "fx.bypass",
-    FxRemove(PluginInstance) => "fx.remove",
-    FxSetParam(FxSetParam) => "fx.setParam",
-    FxSetParamValue(FxSetParamValue) => "fx.setParamValue",
-    FxParameters(PluginInstance) => "fx.parameters",
-    RouteConnect(RouteConnect) => "route.connect",
-    RouteDisconnect(RouteDisconnect) => "route.disconnect",
-    PatternCreate(PatternCreate) => "pattern.create",
-    PatternSetSteps(PatternSetSteps) => "pattern.setSteps",
-    PatternSetNotes(PatternSetNotes) => "pattern.setNotes",
-    ClipPlace(ClipPlace) => "clip.place",
-    AssetRegister(AssetRegister) => "asset.register",
-    AudioClipPlace(AudioClipPlace) => "audioClip.place",
-    AudioClipTrim(AudioClipTrim) => "audioClip.trim",
-    AudioClipSplit(AudioClipSplit) => "audioClip.split",
-    AudioClipFade(AudioClipFade) => "audioClip.fade",
-    TempoMapSet(TempoMapSet) => "tempoMap.set",
-    AutomationSetPoints(AutomationSetPoints) => "automation.setPoints",
-    AutomationClear(AutomationClear) => "automation.clear",
-    TransportPlay(Empty) => "transport.play",
-    TransportStop(Empty) => "transport.stop",
-    TransportRecord(Empty) => "transport.record",
-    TransportSeek(TransportSeek) => "transport.seek",
-    TransportSetTempo(TransportSetTempo) => "transport.setTempo",
+    ProjectGet(ProjectGet) => "project.get": Read,
+    SessionRestrict(Restrict) => "session.restrict": Read,
+    ProjectPreview(Transaction) => "project.preview": Read,
+    ProjectNew(Empty) => "project.new": Project,
+    EventsSubscribe(Subscribe) => "events.subscribe": Read,
+    MixerLatency(Empty) => "mixer.latency": Read,
+    ProjectSave(ProjectFile) => "project.save": Project,
+    ProjectOpen(ProjectOpen) => "project.open": Project,
+    ProjectUndo(Empty) => "project.undo": Edit,
+    ProjectRedo(Empty) => "project.redo": Edit,
+    ProjectTransaction(Transaction) => "project.transaction": Edit,
+    BusCreate(BusCreate) => "bus.create": Edit,
+    SendAdd(SendAdd) => "send.add": Edit,
+    SendSet(SendSet) => "send.set": Edit,
+    SendRemove(SendRemove) => "send.remove": Edit,
+    TrackCreate(TrackCreate) => "track.create": Edit,
+    TrackClone(TrackClone) => "track.clone": Edit,
+    TrackSet(TrackSet) => "track.set": Edit,
+    TrackRemove(TrackRemove) => "track.remove": Edit,
+    FxAdd(FxAdd) => "fx.add": Edit,
+    FxMove(FxMove) => "fx.move": Edit,
+    FxBypass(FxBypass) => "fx.bypass": Edit,
+    FxRemove(PluginInstance) => "fx.remove": Edit,
+    FxSetParam(FxSetParam) => "fx.setParam": Edit,
+    FxSetParamValue(FxSetParamValue) => "fx.setParamValue": Edit,
+    FxParameters(PluginInstance) => "fx.parameters": Read,
+    RouteConnect(RouteConnect) => "route.connect": Edit,
+    RouteDisconnect(RouteDisconnect) => "route.disconnect": Edit,
+    PatternCreate(PatternCreate) => "pattern.create": Edit,
+    PatternSetSteps(PatternSetSteps) => "pattern.setSteps": Edit,
+    PatternSetNotes(PatternSetNotes) => "pattern.setNotes": Edit,
+    ClipPlace(ClipPlace) => "clip.place": Edit,
+    AssetRegister(AssetRegister) => "asset.register": Edit,
+    AudioClipPlace(AudioClipPlace) => "audioClip.place": Edit,
+    AudioClipTrim(AudioClipTrim) => "audioClip.trim": Edit,
+    AudioClipSplit(AudioClipSplit) => "audioClip.split": Edit,
+    AudioClipFade(AudioClipFade) => "audioClip.fade": Edit,
+    TempoMapSet(TempoMapSet) => "tempoMap.set": Edit,
+    AutomationSetPoints(AutomationSetPoints) => "automation.setPoints": Edit,
+    AutomationClear(AutomationClear) => "automation.clear": Edit,
+    TransportPlay(Empty) => "transport.play": Transport,
+    TransportStop(Empty) => "transport.stop": Transport,
+    TransportRecord(Empty) => "transport.record": Transport,
+    TransportSeek(TransportSeek) => "transport.seek": Transport,
+    TransportSetTempo(TransportSetTempo) => "transport.setTempo": Transport,
 }
 
 impl Command {

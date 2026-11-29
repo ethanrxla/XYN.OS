@@ -3,9 +3,10 @@ use std::io;
 
 use serde_json::Value;
 use xyn_protocol::{
-    API_VERSION, Command, Error, ErrorCode, EventKind, MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS,
-    PluginInstance, PluginManifest, PluginParameter, ProjectOpen, Request, Response, Status,
-    Transaction, TransactionCommand, TransportCommand, TransportState, tool_request,
+    API_VERSION, Capabilities, Command, Error, ErrorCode, EventKind, MAX_MESSAGE_BYTES,
+    MAX_TRANSACTION_COMMANDS, PluginInstance, PluginManifest, PluginParameter, ProjectOpen,
+    Request, Response, Status, Transaction, TransactionCommand, TransportCommand, TransportState,
+    tool_request,
 };
 
 use crate::checkpoint;
@@ -148,10 +149,11 @@ impl<E: EngineControl> Session<E> {
                 error(ErrorCode::InvalidArgument, "invalid request ID"),
             );
         }
-        if let Some((previous, receipt)) = self
-            .receipts
-            .iter()
-            .find(|(previous, _)| previous.request_id == request.request_id)
+        if request.command != "project.preview"
+            && let Some((previous, receipt)) = self
+                .receipts
+                .iter()
+                .find(|(previous, _)| previous.request_id == request.request_id)
         {
             if previous == &request {
                 return receipt.clone();
@@ -168,31 +170,31 @@ impl<E: EngineControl> Session<E> {
             Ok(command) => command,
             Err(err) => return self.failed(request.request_id, err),
         };
+        if let Command::ProjectPreview(transaction) = &command {
+            return self.preview(request, transaction);
+        }
         let is_query = matches!(
             command,
             Command::ProjectGet(_)
                 | Command::MixerLatency(_)
                 | Command::FxParameters(_)
                 | Command::EventsSubscribe(_)
+                | Command::SessionRestrict(_)
         );
-        let receipt_limit = if matches!(
-            command,
-            Command::TempoMapSet(_) | Command::AutomationSetPoints(_)
-        ) {
-            MAX_POINT_RECEIPT_BYTES
-        } else {
-            MAX_RECEIPT_BYTES
-        };
         if !is_query
-            && serde_json::to_vec(&request).map_or(true, |bytes| bytes.len() > receipt_limit)
+            && let Err(err) = check_mutation_size(
+                &request,
+                if matches!(
+                    command,
+                    Command::TempoMapSet(_) | Command::AutomationSetPoints(_)
+                ) {
+                    MAX_POINT_RECEIPT_BYTES
+                } else {
+                    MAX_RECEIPT_BYTES
+                },
+            )
         {
-            return self.failed(
-                request.request_id,
-                error(
-                    ErrorCode::ResourceLimit,
-                    "command exceeds mutation size limit",
-                ),
-            );
+            return self.failed(request.request_id, err);
         }
         let response = match self.execute(&request, &command) {
             Ok(result) => Response {
@@ -211,6 +213,74 @@ impl<E: EngineControl> Session<E> {
             self.receipts.push_back((request, response.clone()));
         }
         response
+    }
+
+    pub(crate) fn restrict(
+        &self,
+        request: &Request,
+        current: &Capabilities,
+    ) -> Result<(Response, Capabilities), Error> {
+        if request.request_id.trim().is_empty() || request.request_id.len() > 128 {
+            return Err(error(ErrorCode::InvalidArgument, "invalid request ID"));
+        }
+        self.check_context(request, false)?;
+        let Command::SessionRestrict(args) = Command::decode(request)? else {
+            return Err(error(ErrorCode::Unsupported, "expected session.restrict"));
+        };
+        if let Some(capability) = args.capabilities.first_addition(current) {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                format!("missing capability: {capability}"),
+            ));
+        }
+        Ok((
+            Response {
+                request_id: request.request_id.clone(),
+                status: Status::Applied,
+                revision: self.revision,
+                result: Some(serde_json::json!({"capabilities":args.capabilities})),
+                error: None,
+            },
+            args.capabilities,
+        ))
+    }
+
+    /// Use the transaction's copy, normalization and size checks. Diffing
+    /// additionally traverses the bounded old and staged models.
+    fn preview(&self, mut request: Request, transaction: &Transaction) -> Response {
+        request.command = "project.transaction".into();
+        let staged = (|| {
+            check_mutation_size(&request, MAX_RECEIPT_BYTES)?;
+            self.check_context(&request, true)?;
+            let next = self.next_revision()?;
+            self.require_writer()?;
+            let (staged, _) = self.stage_transaction(&request, transaction)?;
+            let diff =
+                crate::preview::diff(&project_payload(&self.project)?, &project_payload(&staged)?);
+            Ok::<_, Error>(serde_json::json!({"wouldApply":true, "revision":next, "diff":diff}))
+        })();
+        let result = match staged {
+            Ok(result) => result,
+            Err(err) => serde_json::json!({
+                "wouldApply":false,
+                "revision":self.revision,
+                "diff":crate::preview::diff(&Value::Null, &Value::Null),
+                "error":self.failed(request.request_id.clone(), err).error
+            }),
+        };
+        Response {
+            request_id: request.request_id,
+            status: Status::Applied,
+            revision: self.revision,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    fn next_revision(&self) -> Result<u64, Error> {
+        self.revision
+            .checked_add(1)
+            .ok_or_else(|| error(ErrorCode::ResourceLimit, "project revision exhausted"))
     }
 
     pub(crate) fn subscribe(
@@ -260,6 +330,12 @@ impl<E: EngineControl> Session<E> {
             return Err(error(
                 ErrorCode::Unsupported,
                 "subscribe through the native socket",
+            ));
+        }
+        if matches!(command, Command::SessionRestrict(_)) {
+            return Err(error(
+                ErrorCode::Unsupported,
+                "restrict through the native socket",
             ));
         }
         if let Command::ProjectGet(args) = command {
@@ -332,12 +408,20 @@ impl<E: EngineControl> Session<E> {
             return Ok(outcome);
         }
 
-        let next = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| error(ErrorCode::ResourceLimit, "project revision exhausted"))?;
+        let next = self.next_revision()?;
         if let Command::ProjectOpen(file) = command {
             return self.open_project(file, next);
+        }
+        if matches!(command, Command::ProjectNew(_)) {
+            let project = Project::default();
+            self.engine.restore_project(&project_payload(&project)?)?;
+            self.project = project;
+            self.active_file = None;
+            self.history = History::default();
+            self.revision = next;
+            self.events
+                .opened(next, serde_json::json!({"command":"project.new"}));
+            return Ok(None);
         }
         if let Some(action) = command.transport() {
             if action == TransportCommand::Record {
@@ -747,6 +831,16 @@ impl ActiveFile {
             "checkpoint changed during open; try again",
         ))
     }
+}
+
+fn check_mutation_size(request: &Request, limit: usize) -> Result<(), Error> {
+    if serde_json::to_vec(request).map_or(true, |bytes| bytes.len() > limit) {
+        return Err(error(
+            ErrorCode::ResourceLimit,
+            "command exceeds mutation size limit",
+        ));
+    }
+    Ok(())
 }
 
 fn journal_warning(message: String) -> Value {

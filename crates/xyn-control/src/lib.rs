@@ -6,6 +6,7 @@ mod history;
 mod journal;
 mod manifests;
 pub mod mcp;
+mod preview;
 mod project;
 pub mod rt;
 mod session;

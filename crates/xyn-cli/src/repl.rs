@@ -12,9 +12,9 @@ use rustyline::{
 use xyn_protocol::Response;
 use xyn_script::{TokenKind, lex};
 
-use crate::{Client, Result, print_response};
+use crate::{Client, Result, print_response, print_script};
 
-const COMMANDS: &[&str] = &[":get", ":latency", ":undo", ":redo", ":quit"];
+const COMMANDS: &[&str] = &[":get", ":latency", ":preview", ":undo", ":redo", ":quit"];
 const UNITS: &[&str] = &[
     "db", "hz", "khz", "ms", "s", "st", "%", ":", "bars", "beats", "samples",
 ];
@@ -40,6 +40,16 @@ pub(super) fn run(client: &Client) -> Result<()> {
             continue;
         }
         editor.add_history_entry(&line)?;
+        if let Some(script) = command.strip_prefix(":preview ") {
+            if let Err(error) = print_script(client, script, "<preview>", true) {
+                eprintln!("xyn: {error}");
+            }
+            continue;
+        }
+        if command == ":preview" {
+            eprintln!("xyn: usage: :preview <script>");
+            continue;
+        }
         if command == ":latency" {
             match client.query("mixer.latency").and_then(|response| {
                 format_latency(response.result.as_ref().ok_or("missing mixer latency")?)

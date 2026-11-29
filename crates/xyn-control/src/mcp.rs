@@ -10,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use xyn_protocol::{
-    MAX_MESSAGE_BYTES, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS, MAX_TEMPO_BPM,
-    MAX_TRANSACTION_COMMANDS, MIN_TEMPO_BPM, ROUTES, tool_request,
+    Capabilities, MAX_MESSAGE_BYTES, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS, MAX_TEMPO_BPM,
+    MAX_TRANSACTION_COMMANDS, MIN_TEMPO_BPM, ROUTES, required_capability, tool_request,
 };
 
 use crate::{project::MAX_LABEL_CHARS, unix};
@@ -45,7 +45,26 @@ impl Drop for NotificationPump<'_> {
 /// Run a local MCP bridge. Each line takes O(bytes) input processing and at
 /// most MAX_MESSAGE_BYTES + 1 bytes of framing storage. Oversized lines are
 /// discarded through their delimiter to recover for the next message.
-pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
+pub fn serve(socket: &Path, input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
+    serve_scoped(socket, &Capabilities::agent(), input, output)
+}
+
+struct Bridge<'a> {
+    socket: &'a Path,
+    capabilities: &'a Capabilities,
+}
+
+/// Run a bridge with an explicitly chosen capability set.
+pub fn serve_scoped(
+    socket: &Path,
+    capabilities: &Capabilities,
+    mut input: impl BufRead,
+    output: impl Write + Send,
+) -> io::Result<()> {
+    let bridge = Bridge {
+        socket,
+        capabilities,
+    };
     let output = Mutex::new(output);
     thread::scope(|scope| {
         let mut pump = None;
@@ -90,7 +109,7 @@ pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) 
                         .checked_add(1)
                         .ok_or_else(|| io::Error::other("MCP request sequence exhausted"))?;
                     let request_id = format!("mcp-{}-{epoch}-{sequence}", std::process::id());
-                    dispatch(socket, &mut phase, &request, request_id, &mut subscription)
+                    dispatch(&bridge, &mut phase, &request, request_id, &mut subscription)
                 }
                 Err(_) => Some(rpc_error(Value::Null, -32700, "Parse error")),
             };
@@ -135,7 +154,7 @@ fn write_response(output: &Mutex<impl Write>, response: &Value) -> io::Result<()
 }
 
 fn dispatch(
-    socket: &Path,
+    bridge: &Bridge<'_>,
     phase: &mut Phase,
     request: &Value,
     request_id: String,
@@ -175,8 +194,8 @@ fn dispatch(
         }
         "ping" => json!({}),
         _ if *phase != Phase::Ready => return Some(rpc_error(id, -32002, "Server not ready")),
-        "tools/list" => json!({"tools": tools()}),
-        "tools/call" => match call_tool(socket, params, request_id, subscription) {
+        "tools/list" => json!({"tools": tools(bridge.capabilities)}),
+        "tools/call" => match call_tool(bridge, params, request_id, subscription) {
             Some(result) => result,
             None => return Some(rpc_error(id, -32602, "Invalid tool name or arguments")),
         },
@@ -190,13 +209,15 @@ fn rpc_error(id: Value, code: i32, message: &str) -> Value {
 }
 
 fn call_tool(
-    socket: &Path,
+    bridge: &Bridge<'_>,
     params: &Value,
     generated_id: String,
     subscription: &mut Option<unix::EventStream>,
 ) -> Option<Value> {
     let name = params["name"].as_str()?;
-    let route = ROUTES.iter().find(|route| tool_name(route) == name)?;
+    let route = ROUTES
+        .iter()
+        .find(|route| **route != "session.restrict" && tool_name(route) == name)?;
     let mut args = match params.get("arguments") {
         None => json!({}).as_object()?.clone(),
         Some(value) => value.as_object()?.clone(),
@@ -221,12 +242,14 @@ fn call_tool(
     );
     request.transaction_id = transaction_id;
     let reply = if *route == "events.subscribe" {
-        unix::subscribe(socket, &request).map(|(response, stream)| {
-            *subscription = stream;
-            response
-        })
+        unix::subscribe_restricted(bridge.socket, bridge.capabilities, &request).map(
+            |(response, stream)| {
+                *subscription = stream;
+                response
+            },
+        )
     } else {
-        unix::call(socket, &request)
+        unix::call_restricted(bridge.socket, bridge.capabilities, &request)
     };
     let (structured, failed) = match reply {
         Ok(response) => {
@@ -249,8 +272,16 @@ fn tool_name(route: &str) -> String {
     format!("xyn_{}", route.replace('.', "_"))
 }
 
-fn tools() -> Vec<Value> {
-    ROUTES.iter().map(|route| tool(route)).collect()
+fn tools(capabilities: &Capabilities) -> Vec<Value> {
+    ROUTES
+        .iter()
+        .filter(|route| {
+            **route != "session.restrict"
+                && required_capability(route)
+                    .is_some_and(|capability| capabilities.allows(capability))
+        })
+        .map(|route| tool(route))
+        .collect()
 }
 
 fn tool(route: &str) -> Value {
@@ -277,8 +308,12 @@ fn tool(route: &str) -> Value {
             json!({}),
             json!([]),
         ),
-        "project.transaction" => (
-            "Apply a group of reversible commands atomically",
+        "project.transaction" | "project.preview" => (
+            if route == "project.preview" {
+                "Preview and diff a group of reversible edits"
+            } else {
+                "Apply a group of reversible commands atomically"
+            },
             json!({"transactionId": label, "commands": {"type": "array", "minItems": 1, "maxItems": MAX_TRANSACTION_COMMANDS,
                 "items": {"type": "object", "properties": {"command": label, "args": {"type": "object"}},
                           "required": ["command"], "additionalProperties": false}}}),
@@ -417,6 +452,7 @@ fn tool(route: &str) -> Value {
                 "takeOverStaleLock":{"type":"boolean"}}),
             json!(["path"]),
         ),
+        "project.new" => ("Start an empty unsaved project", json!({}), json!([])),
         "project.undo" => ("Undo the last reversible edit", json!({}), json!([])),
         "project.redo" => ("Redo the last undone edit", json!({}), json!([])),
         "track.remove" => (
@@ -570,6 +606,113 @@ mod notification_tests {
         fn apply(&mut self, _: &Command) -> Result<(), Error> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn tool_listing_and_execution_enforce_each_bridge_scope() {
+        use xyn_protocol::{TransportCommand, TransportState};
+        struct ScopedEngine;
+        impl EngineControl for ScopedEngine {
+            fn apply(&mut self, _: &Command) -> Result<(), Error> {
+                Ok(())
+            }
+            fn restore_project(&mut self, _: &Value) -> Result<(), Error> {
+                Ok(())
+            }
+            fn transport(&mut self, _: TransportCommand) -> Result<TransportState, Error> {
+                Ok(TransportState::default())
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("xyn-mcp-scopes-{}", std::process::id()));
+        let listener = LocalListener::bind(&dir).unwrap();
+        let path = listener.path().to_owned();
+        let server = thread::spawn(move || {
+            let mut session = Session::new(ScopedEngine);
+            for _ in 0..21 {
+                unix::serve_client(listener.accept().unwrap(), &mut session).unwrap();
+            }
+        });
+        for name in ["read", "edit", "transport", "project", "default"] {
+            let mut input = Vec::new();
+            for message in [
+                json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":PROTOCOL_VERSION,"capabilities":{},"clientInfo":{}}}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+            ] {
+                writeln!(input, "{message}").unwrap();
+            }
+            let mut routes = vec![
+                ("read", "xyn_project_get", json!({})),
+                (
+                    "edit",
+                    "xyn_track_create",
+                    json!({
+                        "trackId": if name == "default" { "5f845e90-2f87-4832-89ca-373045cfee02" }
+                                   else { "5f845e90-2f87-4832-89ca-373045cfee01" },
+                        "name":"Kick"
+                    }),
+                ),
+                ("transport", "xyn_transport_play", json!({})),
+                ("project", "xyn_project_new", json!({})),
+            ];
+            if name == "default" {
+                routes.push(("transport", "xyn_transport_record", json!({})));
+            }
+            for (index, (_, tool, args)) in routes.iter().enumerate() {
+                writeln!(
+                    input,
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":index+2,
+                    "method":"tools/call","params":{"name":tool,"arguments":args}})
+                )
+                .unwrap();
+            }
+            let mut output = Vec::new();
+            if name == "default" {
+                serve(&path, input.as_slice(), &mut output).unwrap();
+            } else {
+                serve_scoped(&path, &name.parse().unwrap(), input.as_slice(), &mut output).unwrap();
+            }
+            let replies: Vec<Value> = String::from_utf8(output)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let listed = replies[1]["result"]["tools"].as_array().unwrap();
+            assert_eq!(
+                listed
+                    .iter()
+                    .any(|tool| tool["name"] == "xyn_project_preview"),
+                matches!(name, "read" | "default")
+            );
+            assert!(
+                listed
+                    .iter()
+                    .all(|tool| tool["name"] != "xyn_session_restrict")
+            );
+            for (index, (capability, name_on_wire, _)) in routes.iter().enumerate() {
+                let allowed = *capability == name
+                    || (name == "default" && matches!(*capability, "read" | "edit"));
+                assert_eq!(
+                    listed.iter().any(|tool| tool["name"] == *name_on_wire),
+                    allowed
+                );
+                let result = &replies[index + 2]["result"];
+                assert_eq!(result["isError"], !allowed, "{result:?}");
+                if !allowed {
+                    assert_eq!(
+                        result["structuredContent"]["error"]["code"],
+                        "PERMISSION_DENIED"
+                    );
+                    assert_eq!(
+                        result["structuredContent"]["error"]["message"],
+                        format!("missing capability: {capability}")
+                    );
+                }
+            }
+        }
+        server.join().unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     fn read(input: &mut impl BufRead) -> Value {

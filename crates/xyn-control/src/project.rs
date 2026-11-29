@@ -160,6 +160,9 @@ impl Project {
         match command {
             Command::ProjectGet(_)
             | Command::EventsSubscribe(_)
+            | Command::SessionRestrict(_)
+            | Command::ProjectPreview(_)
+            | Command::ProjectNew(_)
             | Command::MixerLatency(_)
             | Command::ProjectSave(_)
             | Command::ProjectOpen(_)

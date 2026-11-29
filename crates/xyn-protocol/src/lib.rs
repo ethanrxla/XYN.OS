@@ -15,6 +15,8 @@ mod manifest;
 pub use manifest::*;
 mod routes;
 pub use routes::*;
+mod scope;
+pub use scope::*;
 mod transport;
 pub use transport::*;
 

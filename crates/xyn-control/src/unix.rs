@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::Serialize;
 use xyn_protocol::{
-    DecodeError, ErrorCode, Event, MAX_MESSAGE_BYTES, Request, Response, Status, decode_request,
+    Capabilities, DecodeError, ErrorCode, Event, MAX_MESSAGE_BYTES, Request, Response, Status,
+    decode_request, required_capability, tool_request,
 };
 
 use crate::{
@@ -102,43 +103,76 @@ pub fn serve_client<E: EngineControl>(
     mut stream: UnixStream,
     session: &mut Session<E>,
 ) -> io::Result<()> {
-    let frame = match read_frame(&mut stream) {
-        Ok(frame) => frame,
-        Err(err) => {
-            let code = match err.kind() {
-                io::ErrorKind::InvalidData => ErrorCode::ResourceLimit,
-                io::ErrorKind::UnexpectedEof
-                | io::ErrorKind::TimedOut
-                | io::ErrorKind::WouldBlock => ErrorCode::InvalidArgument,
-                _ => return Err(err),
+    let mut capabilities = Capabilities::full();
+    let mut restricted = false;
+    loop {
+        let frame = match read_frame(&mut stream) {
+            Ok(frame) => frame,
+            Err(err) if restricted && err.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(err) => {
+                let code = match err.kind() {
+                    io::ErrorKind::InvalidData => ErrorCode::ResourceLimit,
+                    io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::TimedOut
+                    | io::ErrorKind::WouldBlock => ErrorCode::InvalidArgument,
+                    _ => return Err(err),
+                };
+                let response = session.failed(
+                    String::new(),
+                    error(code, "invalid or incomplete request frame"),
+                );
+                return write_frame(&mut stream, &response);
+            }
+        };
+        let request = match decode_request(&frame) {
+            Ok(request) => request,
+            Err(err) => {
+                let code = match err {
+                    DecodeError::TooLarge(_) | DecodeError::StructuralLimit(_) => {
+                        ErrorCode::ResourceLimit
+                    }
+                    DecodeError::Malformed(_) => ErrorCode::InvalidArgument,
+                    DecodeError::UnsupportedVersion(_) => ErrorCode::Unsupported,
+                };
+                let response = session.failed(String::new(), error(code, err.to_string()));
+                return write_frame(&mut stream, &response);
+            }
+        };
+        if request.command == "session.restrict" {
+            let response = match session.restrict(&request, &capabilities) {
+                Ok((response, narrowed)) => {
+                    capabilities = narrowed;
+                    restricted = true;
+                    response
+                }
+                Err(err) => session.failed(request.request_id, err),
             };
+            write_frame(&mut stream, &response)?;
+            if restricted {
+                continue;
+            }
+            return Ok(());
+        }
+        if let Some(capability) = required_capability(&request.command)
+            && !capabilities.allows(capability)
+        {
             let response = session.failed(
-                String::new(),
-                error(code, "invalid or incomplete request frame"),
+                request.request_id,
+                error(
+                    ErrorCode::PermissionDenied,
+                    format!("missing capability: {capability}"),
+                ),
             );
             return write_frame(&mut stream, &response);
         }
-    };
-    let response = match decode_request(&frame) {
-        Ok(request) if request.command == "events.subscribe" => {
+        if request.command == "events.subscribe" {
             return match session.subscribe(&request) {
                 Ok((response, subscription)) => spawn_subscription(stream, response, subscription),
                 Err(err) => write_frame(&mut stream, &session.failed(request.request_id, err)),
             };
         }
-        Ok(request) => session.dispatch(request),
-        Err(err) => {
-            let code = match err {
-                DecodeError::TooLarge(_) | DecodeError::StructuralLimit(_) => {
-                    ErrorCode::ResourceLimit
-                }
-                DecodeError::Malformed(_) => ErrorCode::InvalidArgument,
-                DecodeError::UnsupportedVersion(_) => ErrorCode::Unsupported,
-            };
-            session.failed(String::new(), error(code, err.to_string()))
-        }
-    };
-    write_frame(&mut stream, &response)
+        return write_frame(&mut stream, &session.dispatch(request));
+    }
 }
 
 fn spawn_subscription(
@@ -185,6 +219,32 @@ pub fn call(path: &Path, request: &Request) -> io::Result<Response> {
     exchange(&mut UnixStream::connect(path)?, request)
 }
 
+pub(crate) fn call_restricted(
+    path: &Path,
+    capabilities: &Capabilities,
+    request: &Request,
+) -> io::Result<Response> {
+    exchange(&mut restricted_connection(path, capabilities)?, request)
+}
+
+fn restricted_connection(path: &Path, capabilities: &Capabilities) -> io::Result<UnixStream> {
+    let mut stream = UnixStream::connect(path)?;
+    let request = tool_request(
+        "session-scope".into(),
+        "session.restrict".into(),
+        serde_json::json!({"capabilities": capabilities}),
+        None,
+    );
+    let response = exchange(&mut stream, &request)?;
+    if response.status != Status::Applied || response.request_id != request.request_id {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "could not restrict the native connection",
+        ));
+    }
+    Ok(stream)
+}
+
 fn exchange(stream: &mut UnixStream, request: &Request) -> io::Result<Response> {
     write_frame(stream, request)?;
     let response = read_frame(stream)?;
@@ -198,7 +258,21 @@ pub struct EventStream(UnixStream);
 
 /// Read the normal response first, then retain the stream only on success.
 pub fn subscribe(path: &Path, request: &Request) -> io::Result<(Response, Option<EventStream>)> {
-    let mut stream = UnixStream::connect(path)?;
+    subscribe_on(UnixStream::connect(path)?, request)
+}
+
+pub(crate) fn subscribe_restricted(
+    path: &Path,
+    capabilities: &Capabilities,
+    request: &Request,
+) -> io::Result<(Response, Option<EventStream>)> {
+    subscribe_on(restricted_connection(path, capabilities)?, request)
+}
+
+fn subscribe_on(
+    mut stream: UnixStream,
+    request: &Request,
+) -> io::Result<(Response, Option<EventStream>)> {
     let response = exchange(&mut stream, request)?;
     let reader = (response.status == Status::Applied).then_some(EventStream(stream));
     Ok((response, reader))
@@ -431,6 +505,87 @@ mod event_tests {
         assert_eq!(response.status, Status::Applied);
         drop(session);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn on_socket(client: &mut UnixStream, route: &str, args: Value) -> Response {
+        exchange(
+            client,
+            &tool_request(route.into(), route.into(), args, None),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn scopes_allow_only_the_named_capability_before_dispatch() {
+        for only in ["read", "edit", "transport", "project"] {
+            for (required, route, args) in [
+                ("read", "project.get", json!({})),
+                (
+                    "edit",
+                    "track.create",
+                    json!({"trackId":TRACK,"name":"Kick"}),
+                ),
+                ("transport", "transport.play", json!({})),
+                ("project", "project.new", json!({})),
+            ] {
+                let (mut client, server) = UnixStream::pair().unwrap();
+                let mut session = Session::new(Engine);
+                std::thread::scope(|scope| {
+                    scope.spawn(|| serve_client(server, &mut session).unwrap());
+                    let restrict = on_socket(
+                        &mut client,
+                        "session.restrict",
+                        json!({"capabilities":[only]}),
+                    );
+                    assert_eq!(restrict.status, Status::Applied);
+                    let reply = on_socket(&mut client, route, args);
+                    if required == only {
+                        assert_eq!(reply.status, Status::Applied, "{reply:?}");
+                    } else {
+                        assert_eq!(reply.revision, 0);
+                        let error = reply.error.unwrap();
+                        assert_eq!(error.code, ErrorCode::PermissionDenied);
+                        assert_eq!(error.message, format!("missing capability: {required}"));
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_narrowing_cannot_restore_transport_or_reuse_a_receipt() {
+        let mut session = Session::new(Engine);
+        let seed = session.dispatch(tool_request(
+            "transport.record".into(),
+            "track.create".into(),
+            json!({"trackId":TRACK,"name":"Kick"}),
+            None,
+        ));
+        assert_eq!(seed.status, Status::Applied);
+        let (mut client, server) = UnixStream::pair().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| serve_client(server, &mut session).unwrap());
+            for kept in [json!(["read", "edit", "transport"]), json!(["edit"])] {
+                let reply = on_socket(
+                    &mut client,
+                    "session.restrict",
+                    json!({"capabilities":kept}),
+                );
+                assert_eq!(reply.status, Status::Applied);
+                assert_eq!(reply.revision, 1);
+            }
+            let widen = on_socket(
+                &mut client,
+                "session.restrict",
+                json!({"capabilities":["edit","transport"]}),
+            );
+            assert_eq!(widen.error.unwrap().code, ErrorCode::PermissionDenied);
+            let record = on_socket(&mut client, "transport.record", json!({}));
+            assert_eq!(record.revision, 1);
+            let error = record.error.unwrap();
+            assert_eq!(error.code, ErrorCode::PermissionDenied);
+            assert!(error.message.contains("transport"));
+        });
     }
 
     #[test]
