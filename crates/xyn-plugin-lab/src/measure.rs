@@ -207,7 +207,7 @@ fn correlation(
             continue;
         }
         let score = (dot / (input_energy * output_energy).sqrt()).abs();
-        if best.is_none_or(|(_, previous)| score > previous + 1e-12) {
+        if score > 0.0 && best.is_none_or(|(_, previous)| score > previous + 1e-12) {
             best = Some((lag as u32, score));
         }
     }
