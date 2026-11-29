@@ -1,14 +1,38 @@
 //! Read-only PipeWire graph snapshots. Numeric IDs are used only to resolve a single dump.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
 
 use serde_json::Value;
 
 pub const MAX_DUMP_BYTES: usize = 1024 * 1024;
 const MAX_KEY_BYTES: usize = 512;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NodeKey(pub String);
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeKey {
+    pub name: Option<String>,
+    pub object_path: Option<String>,
+    pub media_name: Option<String>,
+    pub application_name: Option<String>,
+}
+
+impl NodeKey {
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: Some(name.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn at_path(path: impl Into<String>) -> Self {
+        Self {
+            object_path: Some(path.into()),
+            ..Self::default()
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Direction {
@@ -16,7 +40,7 @@ pub enum Direction {
     Output,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Media {
     Audio,
     Midi,
@@ -37,31 +61,40 @@ pub struct LinkKey {
     pub input: PortKey,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Node {
     pub description: Option<String>,
     pub media_class: Option<String>,
     pub sample_rate: Option<u32>,
-    pub owner: Option<String>,
+    pub owner: Option<Arc<str>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Port {
     pub media: Media,
     pub channel: Option<String>,
     pub sample_rate: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Link {
     pub state: Option<String>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+/// A node observation that cannot be addressed uniquely by stable properties.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AmbiguousNode {
+    pub node: Node,
+    pub ports: BTreeMap<PortKey, Port>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Graph {
     nodes: BTreeMap<NodeKey, Node>,
     ports: BTreeMap<PortKey, Port>,
     links: BTreeMap<LinkKey, Link>,
+    ambiguous_nodes: BTreeMap<NodeKey, Vec<AmbiguousNode>>,
+    ambiguous_links: BTreeMap<LinkKey, Vec<Link>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -92,6 +125,7 @@ pub enum ObjectError {
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinkError {
     UnknownPort,
+    AmbiguousNode,
     WrongDirection,
     UnknownMedia,
     MediaMismatch,
@@ -111,6 +145,8 @@ pub struct GraphDiff {
     pub nodes: Changes<NodeKey>,
     pub ports: Changes<PortKey>,
     pub links: Changes<LinkKey>,
+    pub ambiguous_nodes: Changes<NodeKey>,
+    pub ambiguous_links: Changes<LinkKey>,
 }
 
 struct Object<'a> {
@@ -133,6 +169,27 @@ impl Object<'_> {
 
     fn props(&self) -> &Value {
         &self.value["info"]["props"]
+    }
+
+    fn identity_property(&self, field: &'static str) -> Result<Option<String>, DumpError> {
+        text(&self.props()[field])
+            .map(|value| {
+                if value.len() > MAX_KEY_BYTES {
+                    return Err(self.error(field, ObjectError::Invalid));
+                }
+                Ok(value.to_owned())
+            })
+            .transpose()
+    }
+
+    fn rate(&self) -> Option<u32> {
+        let format = &self.value["info"]["params"]["Format"];
+        let rate = |entry: &Value| numeric(&entry["rate"]).filter(|&rate| rate != 0);
+        format
+            .as_array()
+            .and_then(|formats| formats.iter().find_map(rate))
+            .or_else(|| rate(format))
+            .or_else(|| numeric(&self.props()["audio.rate"]).filter(|&rate| rate != 0))
     }
 
     fn name(&self, candidates: &[&str], fallback: &'static str) -> Result<String, DumpError> {
@@ -205,22 +262,55 @@ impl Graph {
             }
             Ok(id)
         };
+        let mut clients: HashMap<u32, Arc<str>> = HashMap::new();
+        for object in objects("PipeWire:Interface:Client") {
+            let id = check_id(&object)?;
+            if let Some(name) = text(&object.props()["application.name"]) {
+                clients.insert(id, Arc::from(name));
+            }
+        }
+
+        let mut resolved = BTreeMap::<NodeKey, Vec<_>>::new();
         for object in objects("PipeWire:Interface:Node") {
             let id = check_id(&object)?;
+            let key = NodeKey {
+                name: object.identity_property("node.name")?,
+                object_path: object.identity_property("object.path")?,
+                media_name: object.identity_property("media.name")?,
+                application_name: object.identity_property("application.name")?,
+            };
+            if key.name.is_none() && key.object_path.is_none() {
+                return Err(object.error("node.name", ObjectError::Invalid));
+            }
             let props = object.props();
-            let key = NodeKey(object.name(&["node.name", "object.path"], "node.name")?);
             let node = Node {
                 description: text(&props["node.description"]).map(str::to_owned),
                 media_class: text(&props["media.class"]).map(str::to_owned),
-                sample_rate: numeric(&props["audio.rate"]).filter(|&rate| rate != 0),
+                sample_rate: object.rate(),
                 owner: text(&props["application.name"])
                     .or_else(|| text(&props["node.owner"]))
-                    .map(str::to_owned),
+                    .map(Arc::from)
+                    .or_else(|| clients.get(&numeric(&props["client.id"])?).cloned()),
             };
-            if graph.nodes.insert(key.clone(), node).is_some() {
-                return Err(object.error("node.name", ObjectError::Duplicate));
+            resolved.entry(key).or_default().push((id, node));
+        }
+        let mut ambiguous_members = HashMap::new();
+        for (key, members) in resolved {
+            let ambiguous = members.len() > 1;
+            for (id, node) in members {
+                node_ids.insert(id, key.clone());
+                if ambiguous {
+                    ambiguous_members.insert(
+                        id,
+                        AmbiguousNode {
+                            node,
+                            ports: BTreeMap::new(),
+                        },
+                    );
+                } else {
+                    graph.nodes.insert(key.clone(), node);
+                }
             }
-            node_ids.insert(id, key);
         }
         for object in objects("PipeWire:Interface:Port") {
             let id = check_id(&object)?;
@@ -241,17 +331,33 @@ impl Graph {
                 direction,
                 name: object.name(&["port.alias", "object.path", "port.name"], "port.name")?,
             };
+            let member = ambiguous_members.get_mut(&node_id);
+            let parent = member
+                .as_ref()
+                .map_or_else(|| &graph.nodes[node], |member| &member.node);
             let port = Port {
                 media: media(props),
                 channel: text(&props["audio.channel"]).map(str::to_owned),
-                sample_rate: numeric(&props["audio.rate"])
-                    .filter(|&rate| rate != 0)
-                    .or(graph.nodes[node].sample_rate),
+                sample_rate: object.rate().or(parent.sample_rate),
             };
-            if graph.ports.insert(key.clone(), port).is_some() {
+            let ports = match member {
+                Some(member) => &mut member.ports,
+                None => &mut graph.ports,
+            };
+            if ports.insert(key.clone(), port).is_some() {
                 return Err(object.error("port.name", ObjectError::Duplicate));
             }
             port_ids.insert(id, key);
+        }
+        for (id, member) in ambiguous_members {
+            graph
+                .ambiguous_nodes
+                .entry(node_ids[&id].clone())
+                .or_default()
+                .push(member);
+        }
+        for members in graph.ambiguous_nodes.values_mut() {
+            members.sort();
         }
         for object in objects("PipeWire:Interface:Link") {
             check_id(&object)?;
@@ -276,13 +382,17 @@ impl Graph {
             let link = Link {
                 state: text(&info["state"]).map(str::to_owned),
             };
-            if graph
-                .links
-                .insert(LinkKey { output, input }, link)
-                .is_some()
+            let key = LinkKey { output, input };
+            if graph.ambiguous_nodes.contains_key(&key.output.node)
+                || graph.ambiguous_nodes.contains_key(&key.input.node)
             {
+                graph.ambiguous_links.entry(key).or_default().push(link);
+            } else if graph.links.insert(key, link).is_some() {
                 return Err(object.error("link endpoints", ObjectError::Duplicate));
             }
+        }
+        for observations in graph.ambiguous_links.values_mut() {
+            observations.sort();
         }
         Ok(graph)
     }
@@ -297,18 +407,33 @@ impl Graph {
         &self.links
     }
 
+    pub fn ambiguous_nodes(&self) -> &BTreeMap<NodeKey, Vec<AmbiguousNode>> {
+        &self.ambiguous_nodes
+    }
+
+    pub fn ambiguous_links(&self) -> &BTreeMap<LinkKey, Vec<Link>> {
+        &self.ambiguous_links
+    }
+
     /// O((old + new) log(old + new)) map comparisons. Results are sorted by stable key.
     pub fn diff(&self, next: &Self) -> GraphDiff {
         GraphDiff {
             nodes: changes(&self.nodes, &next.nodes),
             ports: changes(&self.ports, &next.ports),
             links: changes(&self.links, &next.links),
+            ambiguous_nodes: changes(&self.ambiguous_nodes, &next.ambiguous_nodes),
+            ambiguous_links: changes(&self.ambiguous_links, &next.ambiguous_links),
         }
     }
 
     /// Validate a proposal without altering the graph. Cycle detection uses iterative
     /// node-level reachability, O(nodes + links) expected time and auxiliary space.
     pub fn validate_link(&self, link: &LinkKey) -> Result<(), LinkError> {
+        if self.ambiguous_nodes.contains_key(&link.output.node)
+            || self.ambiguous_nodes.contains_key(&link.input.node)
+        {
+            return Err(LinkError::AmbiguousNode);
+        }
         let output = self.ports.get(&link.output).ok_or(LinkError::UnknownPort)?;
         let input = self.ports.get(&link.input).ok_or(LinkError::UnknownPort)?;
         if link.output.direction != Direction::Output || link.input.direction != Direction::Input {
@@ -325,7 +450,7 @@ impl Graph {
         }
 
         let mut downstream = HashMap::<&NodeKey, Vec<&NodeKey>>::new();
-        for edge in self.links.keys() {
+        for edge in self.links.keys().chain(self.ambiguous_links.keys()) {
             downstream
                 .entry(&edge.output.node)
                 .or_default()

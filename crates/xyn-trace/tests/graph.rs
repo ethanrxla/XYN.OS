@@ -9,9 +9,24 @@ const BROWSER: &[u8] = include_bytes!("fixtures/browser.json");
 const MIDI: &[u8] = include_bytes!("fixtures/midi.json");
 const ENGINE: &[u8] = include_bytes!("fixtures/engine.json");
 
+fn node_key(node: &str) -> NodeKey {
+    match node {
+        "fixture:midi" => NodeKey::at_path(node),
+        "browser.stream" => NodeKey {
+            application_name: Some("Browser fixture".into()),
+            ..NodeKey::named(node)
+        },
+        "engine" | "engine.plugin" => NodeKey {
+            application_name: Some("Engine fixture".into()),
+            ..NodeKey::named(node)
+        },
+        _ => NodeKey::named(node),
+    }
+}
+
 fn key(node: &str, direction: Direction, name: &str) -> PortKey {
     PortKey {
-        node: NodeKey(node.into()),
+        node: node_key(node),
         direction,
         name: name.into(),
     }
@@ -49,7 +64,7 @@ fn golden_interface_and_browser() {
         (2, 2, 0)
     );
     assert_eq!(
-        graph.nodes()[&NodeKey("interface.source".into())]
+        graph.nodes()[&node_key("interface.source")]
             .media_class
             .as_deref(),
         Some("Audio/Source")
@@ -75,9 +90,7 @@ fn golden_interface_and_browser() {
         (1, 3, 0)
     );
     assert_eq!(
-        graph.nodes()[&NodeKey("browser.stream".into())]
-            .owner
-            .as_deref(),
+        graph.nodes()[&node_key("browser.stream")].owner.as_deref(),
         Some("Browser fixture")
     );
     assert_eq!(
@@ -130,10 +143,7 @@ fn golden_midi_and_internal_engine_link() {
     );
 }
 
-#[test]
-fn renumbered_and_reordered_dumps_are_equal() {
-    let mut dump = combine(&[INTERFACE, BROWSER, MIDI, ENGINE]);
-    let original = parse(&dump);
+fn renumber_and_reverse(dump: &mut [Value]) {
     fn renumber(value: &mut Value) {
         let id = value
             .as_u64()
@@ -141,18 +151,27 @@ fn renumbered_and_reordered_dumps_are_equal() {
             .unwrap();
         *value = json!(id + 1000);
     }
-    for item in &mut dump {
+    for item in &mut *dump {
         renumber(&mut item["id"]);
         for field in ["output-port-id", "input-port-id"] {
             if let Some(value) = item["info"].get_mut(field) {
                 renumber(value);
             }
         }
-        if let Some(value) = item["info"]["props"].get_mut("node.id") {
-            renumber(value);
+        for field in ["node.id", "client.id"] {
+            if let Some(value) = item["info"]["props"].get_mut(field) {
+                renumber(value);
+            }
         }
     }
     dump.reverse();
+}
+
+#[test]
+fn renumbered_and_reordered_dumps_are_equal() {
+    let mut dump = combine(&[INTERFACE, BROWSER, MIDI, ENGINE]);
+    let original = parse(&dump);
+    renumber_and_reverse(&mut dump);
     let next = parse(&dump);
     assert_eq!(next, original);
     assert_eq!(
@@ -169,9 +188,9 @@ fn diff_reports_add_remove_and_change() {
     dump.last_mut().unwrap()["info"]["state"] = json!("paused");
     let to = parse(&dump);
     let diff = from.diff(&to);
-    assert_eq!(diff.nodes.added, [NodeKey("fixture:midi".into())]);
-    assert_eq!(diff.nodes.removed, [NodeKey("browser.stream".into())]);
-    assert_eq!(diff.nodes.changed, [NodeKey("interface.sink".into())]);
+    assert_eq!(diff.nodes.added, [node_key("fixture:midi")]);
+    assert_eq!(diff.nodes.removed, [node_key("browser.stream")]);
+    assert_eq!(diff.nodes.changed, [node_key("interface.sink")]);
     assert_eq!(
         diff.ports.changed,
         [input("interface.sink", "playback-left")]
@@ -284,4 +303,93 @@ fn invalid_input_has_a_position_and_a_size_limit() {
             reason: ObjectError::Invalid
         })
     );
+}
+
+const SHARED_PLAYER: &[u8] = include_bytes!("fixtures/shared-player.json");
+
+fn player(path: &str) -> NodeKey {
+    NodeKey {
+        object_path: Some(path.into()),
+        ..NodeKey::named("player")
+    }
+}
+
+#[test]
+fn shared_stream_names_resolve_ports_and_links_independent_of_dump_ids() {
+    let mut dump = combine(&[SHARED_PLAYER]);
+    let original = parse(&dump);
+    let a = player("fixture/player-a");
+    let b = player("fixture/player-b");
+    assert!(original.nodes().contains_key(&a));
+    assert!(original.nodes().contains_key(&b));
+    assert_eq!(original.links().len(), 2);
+    assert!(original.links().keys().any(|link| link.output.node == a));
+    assert!(original.links().keys().any(|link| link.output.node == b));
+    renumber_and_reverse(&mut dump);
+    assert_eq!(original, parse(&dump));
+
+    // Secondary properties distinguish otherwise identical name/path tuples.
+    let mut dump = combine(&[SHARED_PLAYER]);
+    dump[1]["info"]["props"]["object.path"] = json!("fixture/player-a");
+    dump[1]["info"]["props"]["media.name"] = json!("Another stream");
+    let graph = parse(&dump);
+    assert_eq!(graph.nodes().len(), 3);
+    assert_eq!(graph.links().len(), 2);
+    assert!(graph.ambiguous_nodes().is_empty());
+}
+
+#[test]
+fn truly_ambiguous_nodes_and_their_links_remain_in_the_snapshot() {
+    let mut dump = combine(&[SHARED_PLAYER]);
+    dump[1]["info"]["props"]["object.path"] = json!("fixture/player-a");
+    let original = parse(&dump);
+    let a = player("fixture/player-a");
+    let members = &original.ambiguous_nodes()[&a];
+    assert_eq!(members.len(), 2);
+    assert!(members.iter().all(|member| member.ports.len() == 1));
+    assert!(original.nodes().contains_key(&node_key("sink")));
+    assert!(!original.nodes().contains_key(&a));
+    let mut link = proposal(output("player", "out"), input("sink", "in"));
+    link.output.node = a;
+    assert_eq!(original.ambiguous_links()[&link].len(), 2);
+    assert_eq!(original.validate_link(&link), Err(LinkError::AmbiguousNode));
+    renumber_and_reverse(&mut dump);
+    assert_eq!(original, parse(&dump));
+}
+
+#[test]
+fn active_format_rate_changes_and_client_owner_resolves_after_node() {
+    let mut dump = combine(&[SHARED_PLAYER]);
+    let original = parse(&dump);
+    let a = player("fixture/player-a");
+    let b = player("fixture/player-b");
+    let port = PortKey {
+        node: a.clone(),
+        ..output("player", "out")
+    };
+    assert_eq!(original.nodes()[&a].sample_rate, Some(48000));
+    assert_eq!(
+        original.nodes()[&a].owner.as_deref(),
+        Some("Fixture player")
+    );
+    assert_eq!(original.nodes()[&b].owner, None);
+    assert_eq!(original.ports()[&port].sample_rate, Some(48000));
+
+    dump[0]["info"]["params"]["Format"][0]["rate"] = json!(44100);
+    dump[3]["info"]["params"]["Format"][0]["rate"] = json!(44100);
+    let next = parse(&dump);
+    assert_eq!(next.nodes()[&a].sample_rate, Some(44100));
+    assert_eq!(next.ports()[&port].sample_rate, Some(44100));
+    let diff = original.diff(&next);
+    assert_eq!(diff.nodes.changed.as_slice(), std::slice::from_ref(&a));
+    assert_eq!(diff.ports.changed.as_slice(), std::slice::from_ref(&port));
+    assert!(diff.nodes.added.is_empty() && diff.nodes.removed.is_empty());
+
+    dump[0]["info"]["params"]["Format"][0]["rate"] = json!(0);
+    dump[3]["info"]["params"]["Format"][0]["rate"] = json!(0);
+    let fallback = parse(&dump);
+    assert_eq!(fallback.nodes()[&a].sample_rate, Some(96000));
+    assert_eq!(fallback.ports()[&port].sample_rate, Some(96000));
+    dump[3]["info"]["props"]["audio.rate"] = Value::Null;
+    assert_eq!(parse(&dump).ports()[&port].sample_rate, Some(96000));
 }
