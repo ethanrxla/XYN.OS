@@ -18,7 +18,10 @@ and pink noise uses a 16-row Voss sum plus an independent white term.
 
 The CLI accepts `xyn-signal recipe.json output.wav|output.mid` or
 `xyn-signal --regenerate output.wav.json copy.wav`. The recipe format
-determines the bytes. `Error` is `Invalid`, `HashMismatch`, `Io`,
+determines the bytes. Fixture and recipe destinations must be distinct.
+When generating, the manifest and recipe paths must also be distinct.
+Regeneration accepts its own sidecar as input. JSON parsing preserves
+the full floating-point round trip. `Error` is `Invalid`, `HashMismatch`, `Io`,
 `Media`, `Midi` or `Json`. A mismatch preserves the previous fixture.
 
 ## Complexity and verification

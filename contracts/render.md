@@ -50,7 +50,7 @@ default empty. Master defaults to unity bus behavior.
 
 Output is stereo, defaults to 24-bit and uses the plan rate by default.
 Metered export accepts 44,100, 48,000 and 96,000 Hz. Integer WAV uses
-TPDF. Rate conversion stages float PCM. The sidecar `out.wav.json`
+TPDF. Rate conversion streams float PCM into the resampler. The sidecar `out.wav.json`
 contains `schemaVersion`, `sampleRate`, `lengthFrames`, linear
 `samplePeak` and `truePeak`, `integratedLufs`, `maxShortTermLufs`,
 `clippedSamples` and `clipped`. Measurements use the output-rate samples
@@ -58,8 +58,11 @@ before quantization. Unavailable loudness is null. Full-scale samples
 or true peak above 1.0 mark clipping. The report is published first
 with an atomic rename, and the WAV is published last with its own
 atomic rename. Writers targeting the same directory serialize publication.
-A clipping rejection publishes the report and exits nonzero, while
-`--allow-clip` permits WAV publication. CLI parsing, source and output
+A clipping rejection publishes `out.wav.rejected.json`, preserves the
+last successful WAV and report, and exits nonzero. A successful export,
+including one accepted with `--allow-clip`, removes the rejected report
+under the publication lock. All output paths are checked for collisions
+with the plan or any opened source. CLI parsing, source and output
 errors also exit nonzero.
 
 ## Complexity and verification

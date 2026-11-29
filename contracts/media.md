@@ -21,6 +21,7 @@ total against which a missing whole trailing frame can be checked.
 | Item | Contract |
 |---|---|
 | `resample_file(path, sample_rate, sink)` | Reads the original file and emits interleaved blocks at the requested positive rate. Equal rates pass through. Otherwise the ratio is 1/16–16, the precision metadata becomes `None`, and the result has nearest-rounded frame count (ties up) with filter latency removed. The fixed 128-tap Rubato pipeline takes O(input + output samples) with duration-independent working storage and 1,024-frame conversion blocks. |
+| `resample_pcm(channels, source_rate, output_rate, produce, sink)` | The producer submits interleaved PCM blocks to a callback. With different rates, channels 1–8 and ratio 1/16–16, the converter emits interleaved blocks and returns the nearest-rounded output length. It shares the file converter's fixed 1,024-frame state, delay flush and O(input + output samples) work. |
 | `WavEncoding` | `Int16`, `Int24`, or `Float32` in RIFF/WAV. Float includes a `fact` frame count. |
 | `WavOptions::new(sample_rate, channels, encoding)` | Initializes `sample_rate`, `channels` and `encoding`. The `dither` field defaults true and `tail_frames` defaults zero. The tail appends exact digital silence. Rate and byte rate must fit the WAV fields. Channel count is 1–8. |
 | `export_wav(path, options, produce)` | Calls the producer with a `WavStream` and returns `WavReport`. The same-directory stage is finished and synced before rename. The directory is synced afterward. Output is bounded by the 32-bit RIFF size, including header, tail and padding. A directory sync failure can occur after rename. |
@@ -34,7 +35,7 @@ before the final publish.
 ## Waveforms and errors
 
 `open_waveform(source, cache_dir)` opens or atomically builds
-`<sha256>.xynwave`. It checks magic `XYNW`, version 1, source hash,
+`<sha256>.xynwave`. It checks magic `XYNW`, version 2, source hash,
 metadata and file size. A different source hash gets a different cache
 key. Invalid headers trigger rebuild. Each `Peak { min, max }` is a
 finite linear pair per channel. `Zoom::{Frames256, Frames1024, Frames4096}`,
