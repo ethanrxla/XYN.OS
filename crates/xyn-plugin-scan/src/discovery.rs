@@ -39,7 +39,7 @@ impl Default for Limits {
     }
 }
 
-const MAX_BUNDLE_BYTES: u64 = 512 << 20;
+const MAX_SCANNABLE_BUNDLE_BYTES: u64 = 512 << 20;
 
 #[derive(Debug)]
 pub struct Candidate {
@@ -48,6 +48,13 @@ pub struct Candidate {
     pub format: Format,
     pub hash: ContentHash,
     pub moduleinfo: Option<Value>,
+}
+
+#[derive(Debug)]
+pub struct DiscoveryReport {
+    pub candidates: Vec<Candidate>,
+    /// Canonical VST3 bundle paths omitted because a size limit was exceeded.
+    pub oversized_bundles: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -66,7 +73,7 @@ struct Walker {
     limits: Limits,
     entries: usize,
     found: Vec<Candidate>,
-    bundles: HashMap<PathBuf, BundleContents>,
+    bundles: HashMap<PathBuf, Option<BundleContents>>,
 }
 
 fn io_error(path: &Path, error: impl Into<io::Error>) -> Error {
@@ -85,9 +92,18 @@ const FILE_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC)
     .union(OFlags::NONBLOCK);
 
-/// O(visited entries + bytes hashed + candidates log candidates). Explicit disk I/O.
-/// Directory symlinks and symlink candidates are skipped. Depth counts path components below a root.
+/// O(visited entries + bytes hashed + results log results). Explicit disk I/O.
+/// Directory symlinks and oversized VST3 bundles are skipped. Use
+/// [discover_with_report] to get the paths of oversized bundles.
 pub fn discover(roots: &[PathBuf], limits: Limits) -> Result<Vec<Candidate>, Error> {
+    Ok(discover_with_report(roots, limits)?.candidates)
+}
+
+/// O(visited entries + bytes hashed + results log results). Depth counts path
+/// components below a root. Discovery caps VST3 bundles at 512 MiB because
+/// a larger bundle cannot be staged by the scanner. Returns other candidates
+/// alongside sorted oversized bundle paths.
+pub fn discover_with_report(roots: &[PathBuf], limits: Limits) -> Result<DiscoveryReport, Error> {
     let mut walker = Walker {
         limits,
         entries: 0,
@@ -105,7 +121,16 @@ pub fn discover(roots: &[PathBuf], limits: Limits) -> Result<Vec<Candidate>, Err
     }
     walker.found.sort_by(|a, b| a.path.cmp(&b.path));
     walker.found.dedup_by(|a, b| a.path == b.path);
-    Ok(walker.found)
+    let mut oversized_bundles: Vec<_> = walker
+        .bundles
+        .into_iter()
+        .filter_map(|(path, contents)| contents.is_none().then_some(path))
+        .collect();
+    oversized_bundles.sort_unstable();
+    Ok(DiscoveryReport {
+        candidates: walker.found,
+        oversized_bundles,
+    })
 }
 
 impl Walker {
@@ -192,10 +217,22 @@ impl Walker {
             };
             let (hash, moduleinfo) = if let Some((root, _)) = bundle {
                 if !self.bundles.contains_key(root) {
-                    let contents = inspect(root, self.limits, None, true)?;
+                    let contents = match inspect(
+                        root,
+                        self.limits,
+                        None,
+                        true,
+                        Some(MAX_SCANNABLE_BUNDLE_BYTES),
+                    ) {
+                        Ok(contents) => Some(contents),
+                        Err(Error::TooLarge(_)) => None,
+                        Err(error) => return Err(error),
+                    };
                     self.bundles.insert(root.clone(), contents);
                 }
-                let contents = &self.bundles[root];
+                let Some(contents) = &self.bundles[root] else {
+                    continue;
+                };
                 (contents.hash, contents.moduleinfo.clone())
             } else {
                 let fd = stream.fd().map_err(|e| io_error(&path, e))?;
@@ -286,8 +323,10 @@ pub struct BundleContents {
 /// Inspect a complete Linux VST3 tree without loading it. O(bytes + entries log entries).
 /// The digest covers all regular files and directory names in deterministic relative-path
 /// order. Symlinks and special files are refused to prevent partial identities.
+/// The caller's depth, entry and per-file limits apply. This inspection does
+/// not make a staging copy or impose the scanner's aggregate byte limit.
 pub fn inspect_vst3(path: &Path, limits: Limits) -> Result<BundleContents, Error> {
-    inspect(path, limits, None, false)
+    inspect(path, limits, None, false, None)
 }
 
 // A private staging copy is populated from the same bytes read for hashing.
@@ -296,6 +335,7 @@ fn inspect(
     limits: Limits,
     stage: Option<&Path>,
     skip_symlinks: bool,
+    bundle_byte_limit: Option<u64>,
 ) -> Result<BundleContents, Error> {
     let root = open_directory(path).map_err(|e| io_error(path, e))?;
     let mut stack = vec![(
@@ -364,9 +404,9 @@ fn inspect(
                         File::create_new(stage.join(&relative)).map_err(|e| io_error(&full, e))
                     })
                     .transpose()?;
-                let limit = limits
-                    .max_file_bytes
-                    .min(MAX_BUNDLE_BYTES.saturating_sub(total_bytes));
+                let limit = bundle_byte_limit.map_or(limits.max_file_bytes, |limit| {
+                    limits.max_file_bytes.min(limit.saturating_sub(total_bytes))
+                });
                 let mut prefix = Vec::new();
                 let slot = match relative.to_str() {
                     Some("Contents/Resources/moduleinfo.json") => Some(&mut standard_info),
@@ -483,7 +523,13 @@ pub(crate) fn stage(
                 .ok_or_else(|| Error::UnsafeEntry(path.into()))?,
         );
         std::fs::create_dir(&staged).map_err(|e| io_error(path, e))?;
-        let contents = inspect(bundle, limits, Some(&staged), path != bundle)?;
+        let contents = inspect(
+            bundle,
+            limits,
+            Some(&staged),
+            path != bundle,
+            Some(MAX_SCANNABLE_BUNDLE_BYTES),
+        )?;
         let relative = path
             .strip_prefix(bundle)
             .map_err(|_| Error::UnsafeEntry(path.into()))?;

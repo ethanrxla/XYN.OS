@@ -1014,3 +1014,34 @@ fn discovery_and_verified_queue_can_share_an_inspection_limit() {
         matches!(queue.status(&path), Some(QueueStatus::Succeeded(_))).then_some(())
     });
 }
+
+#[test]
+fn oversized_vst3_does_not_hide_unrelated_candidates() {
+    use xyn_plugin_scan::discovery::{Limits, discover_with_report};
+
+    let dir = Directory::new();
+    let bundle = dir.0.join("Oversized.vst3");
+    let contents = bundle.join("Contents");
+    let modules = contents.join("x86_64-linux");
+    let resources = contents.join("Resources");
+    fs::create_dir_all(&modules).unwrap();
+    fs::create_dir_all(&resources).unwrap();
+    fs::write(modules.join("module.so"), b"fixture module").unwrap();
+    fs::write(modules.join("second.so"), b"another module").unwrap();
+    fs::write(resources.join("moduleinfo.json"), b"{}").unwrap();
+    for index in 0..3 {
+        fs::File::create(resources.join(format!("resource-{index}")))
+            .unwrap()
+            .set_len(180 << 20)
+            .unwrap();
+    }
+    let clap = dir.0.join("Independent.clap");
+    fs::write(&clap, b"fixture CLAP").unwrap();
+
+    let roots = std::slice::from_ref(&dir.0);
+    let limits = Limits::default();
+    let report = discover_with_report(roots, limits).unwrap();
+    assert_eq!(report.candidates.len(), 1);
+    assert_eq!(report.candidates[0].path, clap);
+    assert_eq!(report.oversized_bundles, [bundle]);
+}
