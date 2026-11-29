@@ -256,3 +256,11 @@ engine integration.
 
 - Branch `codex/c1-contracts`, implementation `1c97f8d`. Documented six built contracts under contracts/ and checked public declarations against the source. Recorded limits, errors, defaults, complexity, thread boundaries, unverified engine and device behavior, and architect integration questions.
 - Rust 1.99.1 formatting and Clippy passed. Locked workspace tests passed 181 with zero failures, and four separate FFmpeg cases also passed. Pending: Claude runs scripts/check and opens the stacked draft PR for architect review. Block F ends here.
+
+### Chain 27 done
+
+- PR #40 on `codex/c1-render-export`, `88b93fe`. A rejected render writes a distinct sidecar and preserves the last good WAV and report. Successful exports remove the rejected sidecar under the publication lock.
+- PR #41 on `codex/c1-midi-sched`, `9056bad` and `2e3c0a5`. CC 123 before a wrap uses only its controller slot, and cleared prior notes count once toward start admission. `d2f2157` limits the prior-note scan to the first span.
+- PR #51 on `codex/c1-test-signals`, `cae0c15` and `27aab5f`. The CLI protects the recipe and can regenerate from its own sidecar. Crate-local float round-trip parsing preserves high-precision recipe values.
+- All five items reproduced before their fixes and passed afterward. The five-branch stack merges forward through `codex/c1-benches` and `codex/c1-contracts`. The contracts reflect the shipped publication, streaming, scheduler and recipe behavior.
+- Rust 1.99.1 passed formatting, Clippy with warnings denied, 194 locked workspace tests, six separate FFmpeg tests 21 release-mode scheduler and fixture tests, and the workspace benchmark build. Pending: Claude runs scripts/check. Block G ends here.
