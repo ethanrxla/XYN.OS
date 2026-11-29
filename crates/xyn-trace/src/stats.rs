@@ -213,7 +213,7 @@ fn input(bytes: &[u8]) -> Result<&str, Error> {
 }
 
 fn time_ns(text: &str) -> Option<u64> {
-    let length = text.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    let length = text.find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | ','))?;
     let (number, unit) = text.split_at(length);
     let factor = match unit {
         "ns" => 1.0,
@@ -222,7 +222,12 @@ fn time_ns(text: &str) -> Option<u64> {
         "s" => 1_000_000_000.0,
         _ => return None,
     };
-    let ns = number.parse::<f64>().ok()? * factor;
+    let value = if number.contains(',') {
+        number.replace(',', ".").parse::<f64>()
+    } else {
+        number.parse::<f64>()
+    };
+    let ns = value.ok()? * factor;
     (ns.is_finite() && ns >= 0.0 && ns < u64::MAX as f64).then(|| ns.round() as u64)
 }
 

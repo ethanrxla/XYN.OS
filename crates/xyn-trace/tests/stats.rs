@@ -157,3 +157,15 @@ fn profiler_ignores_timestamps_from_a_previous_activation() {
     let row = history.readings(&idle).next_back().unwrap();
     assert_eq!((row.wait_ns, row.busy_ns), (Some(100), None));
 }
+
+#[test]
+fn top_timing_uses_the_recording_decimal_separator() {
+    let input = std::str::from_utf8(include_bytes!("fixtures/top-batch.txt")).unwrap();
+    let comma = input.replace("2.5us", "2,5us").replace("0.2ms", "0,2ms");
+    let samples = stats::parse_top(comma.as_bytes()).unwrap();
+    let mut history = History::default();
+    history.record(&graph(42, false), &samples[0]);
+    let driver = NodeKey::named("Driver");
+    let row = history.readings(&driver).next_back().unwrap();
+    assert_eq!((row.wait_ns, row.busy_ns), (Some(2500), Some(200_000)));
+}
