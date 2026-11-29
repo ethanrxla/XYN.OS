@@ -1,6 +1,6 @@
 Effort: high (block G, prompt 27)
 
-# 27: rejected-render report (#40) and two All Notes Off slot fixes (#41)
+# 27: rejected-render report (#40), two All Notes Off slot fixes (#41) and two test-signal fixes (#51)
 
 Branches: one commit per item with its test, on the branch its PR lives on: `codex/c1-render-export` (#40), then merge it into `codex/c1-midi-sched` (#41) and fix the #41 items there. Then merge `codex/c1-midi-sched` forward into `codex/c1-test-signals`, `codex/c1-benches` and `codex/c1-contracts`, in that order. Push each. Never rebase or force-push. Each test must fail before its fix and pass after. Claude checked every item against the code; line numbers are at `codex/c1-midi-sched` dcda87e.
 
@@ -20,8 +20,17 @@ E2's fix 6 made CC 123 clear a channel's notes without emitting offs, but slot a
 3. No credit for cleared prior notes (Devin 4732440046). `pending_prior_releases` (lines 470-471) credits only individual note-offs, not the prior notes that `clear_channel` removes on CC 123, so in a block with no wrap a start before an All Notes Off is dropped even when both fit. Credit the prior notes that a CC 123 later in the span will clear, without counting any note twice (a note with its own off before the CC 123 counts once).
    Test (Devin's case): a two-slot buffer, two notes on channel 0 in block 1; in block 2, a start on channel 1, then CC 123 on channel 0. The start is admitted and `dropped_note_ons` is 0.
 
+## #51 (`codex/c1-test-signals`, after merging `codex/c1-midi-sched` into it)
+
+Line numbers are at `codex/c1-test-signals` e4d410f.
+
+4. The CLI can overwrite its own recipe (Devin 4732463786). `crates/xyn-test-signals/src/main.rs:24-28` reads the recipe, then `generate()` publishes both the fixture and `manifest_path(fixture)` (the output name plus `.json`) without checking either against the input. `xyn-signal tone.wav.json tone.wav` overwrites the recipe with the manifest, and running it again fails. Before generating, canonicalize the input and both destinations and reject either collision. For `--regenerate`, reject only a fixture destination that collides with the input; the input may be its own sidecar.
+   Tests: CLI tests for both collisions, and a `--regenerate` run whose input is its own sidecar still works.
+5. High-precision floats don't round-trip (Devin 4732463824). The crate's `serde_json` is the workspace `"1"` without `float_roundtrip`, so a recipe value such as `hz` 999.99999999999529 can parse back to a different `f64`, and `--regenerate` rejects its own unedited manifest on a checksum mismatch. Add `features = ["float_roundtrip"]` to this crate's `serde_json` dependency (crate-local, not the workspace entry).
+   Test: a CLI test that generates a sine at that frequency and replays its unedited manifest.
+
 ## Merging forward
 
-Claude already merged #41 forward into block F (`codex/c1-test-signals` e4d410f, `codex/c1-benches` aea0296, `codex/c1-contracts` ed1f3ef) and resolved the notes-file conflict. Fetch all five branches before you start, since the stack tip moved. After your fixes, merging `codex/c1-midi-sched` forward through the three F branches should be clean.
+Claude already merged #41 forward into block F (`codex/c1-test-signals` e4d410f, `codex/c1-benches` aea0296, `codex/c1-contracts` ed1f3ef) and resolved the notes-file conflict. Fetch all five branches before you start, since the stack tip moved. After the #40 and #41 fixes, merge `codex/c1-midi-sched` into `codex/c1-test-signals`, fix 4 and 5 there, then merge forward into `codex/c1-benches` and `codex/c1-contracts`. These merges should be clean.
 
-Done when all three items have their tests, the five branches are merged forward and pushed, and the notes file lists the commits per item. Then stop; there is no block after G yet.
+Done when all five items have their tests, the five branches are merged forward and pushed, and the notes file lists the commits per item. Then stop; there is no block after G yet.
