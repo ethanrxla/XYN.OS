@@ -162,10 +162,23 @@ impl Plan<'_> {
         &self.operations
     }
 
-    /// O(snapshot size + operations log links). Apply only to a matching snapshot.
+    /// O(snapshot size + operations log links). When ambiguous member edges
+    /// exist, also recheck their actual topology in O(vertices + edges + operations log operations).
+    /// Apply only to a matching snapshot with a valid instantaneous topology.
     pub fn apply_to(&self, graph: &mut Graph) -> Result<(), StaleSnapshot> {
         if graph != self.base {
             return Err(StaleSnapshot);
+        }
+        if !graph.member_edges.is_empty() {
+            let removals = self
+                .operations
+                .iter()
+                .filter_map(|operation| match operation {
+                    Operation::Remove(link) => Some(link),
+                    Operation::Add { .. } => None,
+                })
+                .collect();
+            check_topology(graph, &self.operations, &removals).map_err(|_| StaleSnapshot)?;
         }
         for operation in &self.operations {
             match operation {
@@ -249,18 +262,7 @@ impl Graph {
             });
         }
 
-        let mut topology = Topology::new(
-            self.nodes.keys(),
-            self.instantaneous_links()
-                .filter(|(link, _, _)| !removals.contains(link)),
-        )?;
-        for operation in &operations {
-            if let Operation::Add { link, route } = operation
-                && route.delay_frames.is_none()
-            {
-                topology.insert(link)?;
-            }
-        }
+        check_topology(self, &operations, &removals)?;
         Ok(Plan {
             base: self,
             operations,
@@ -357,6 +359,27 @@ impl Graph {
             })
             .collect())
     }
+}
+
+fn check_topology(
+    graph: &Graph,
+    operations: &[Operation],
+    removals: &BTreeSet<&LinkKey>,
+) -> Result<(), PlanError> {
+    let mut topology = Topology::new(
+        graph.nodes.keys(),
+        graph
+            .instantaneous_links()
+            .filter(|(link, _, _)| !removals.contains(link)),
+    )?;
+    for operation in operations {
+        if let Operation::Add { link, route } = operation
+            && route.delay_frames.is_none()
+        {
+            topology.insert(link)?;
+        }
+    }
+    Ok(())
 }
 
 fn channel_map(

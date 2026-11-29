@@ -97,12 +97,18 @@ impl Validator {
         {
             return Err(Error::InvalidOptions);
         }
-        let report = self.run(build, bundle, options)?;
+        let report = self.run(build, bundle, options, registry.limits.inspection)?;
         let reports = registry.validations.entry(build).or_default();
         Ok(&*reports.entry(self.kind).insert_entry(report).into_mut())
     }
 
-    fn run(&self, build: BuildHash, bundle: &Path, options: &Options) -> Result<Report, Error> {
+    fn run(
+        &self,
+        build: BuildHash,
+        bundle: &Path,
+        options: &Options,
+        inspection: scan::discovery::Limits,
+    ) -> Result<Report, Error> {
         let limits = scan::Limits {
             timeout: options.timeout,
             output_bytes: OUTPUT_BYTES,
@@ -113,7 +119,16 @@ impl Validator {
         };
 
         let help = exec(&["--help".into()], None)?;
-        if help.failure.is_some() {
+        let advertised = String::from_utf8_lossy(&help.stdout);
+        let help_err = String::from_utf8_lossy(&help.stderr);
+        // SDK 3.8.0 prints this usage and exits 1 when no module was supplied.
+        let sdk_usage = self.kind == Kind::Vst3
+            && matches!(help.failure, Some(Failure::BadExit { code: 1 }))
+            && advertised
+                .lines()
+                .chain(help_err.lines())
+                .any(|line| line.trim() == "Usage: vstvalidator [options] vst3module");
+        if help.failure.is_some() && !sdk_usage {
             return Ok(self.report(
                 build,
                 None,
@@ -121,8 +136,6 @@ impl Validator {
                 help,
             ));
         }
-        let advertised = String::from_utf8_lossy(&help.stdout);
-        let help_err = String::from_utf8_lossy(&help.stderr);
         let advertises = |flag: &str| {
             [&advertised, &help_err].into_iter().any(|help| {
                 help.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
@@ -187,7 +200,7 @@ impl Validator {
             args.push("--verbose".into());
         }
 
-        let execution = exec(&args, Some((bundle, build)))?;
+        let execution = exec(&args, Some((bundle, build, inspection)))?;
         let mut report = self.report(build, version, Outcome::Unparsed, execution);
         let stdout = String::from_utf8_lossy(&report.stdout);
         let stderr = String::from_utf8_lossy(&report.stderr);

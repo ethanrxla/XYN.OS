@@ -99,7 +99,7 @@ pub struct Report {
 }
 
 /// Sanity, impulse latency, tail and bypass are O(samples). Cross-correlation
-/// takes O((max lag + 1) × compared samples), with at most 16 Mi sample
+/// sums the work over per-lag overlaps of at least two frames, with at most 16 Mi sample
 /// comparisons. Scratch space is O(channels). Intended for off-thread buffers.
 pub fn measure(
     input: &[f32],
@@ -180,16 +180,19 @@ fn correlation(
     channels: usize,
     max_lag: usize,
 ) -> Result<Option<u32>, Error> {
-    let len = input.len().min(output.len() - max_lag * channels);
-    if (max_lag + 1)
-        .checked_mul(len)
-        .is_none_or(|work| work > MAX_CORRELATION_WORK)
-    {
-        return Err(Error::ExcessiveCorrelation);
-    }
+    let min_samples = 2 * channels;
+    let mut work = 0usize;
     let mut best = None;
     for lag in 0..=max_lag {
         let shift = lag * channels;
+        let len = input.len().min(output.len() - shift);
+        if len < min_samples {
+            break;
+        }
+        work = work
+            .checked_add(len)
+            .filter(|&sum| sum <= MAX_CORRELATION_WORK)
+            .ok_or(Error::ExcessiveCorrelation)?;
         let (mut dot, mut input_energy, mut output_energy) = (0.0, 0.0, 0.0);
         for (&a, &b) in input[..len].iter().zip(&output[shift..shift + len]) {
             if !a.is_finite() || !b.is_finite() {
@@ -204,7 +207,7 @@ fn correlation(
             continue;
         }
         let score = (dot / (input_energy * output_energy).sqrt()).abs();
-        if best.is_none_or(|(_, previous)| score > previous + 1e-12) {
+        if score > 0.0 && best.is_none_or(|(_, previous)| score > previous + 1e-12) {
             best = Some((lag as u32, score));
         }
     }

@@ -174,3 +174,24 @@ fn teardown_order_preserves_routes_and_restore_waits_for_ports() {
         assert!(observe(&mut policy, &live, Transport::Idle).is_empty());
     }
 }
+
+#[test]
+fn explicit_user_patch_unlink_is_not_restored_after_unplug() {
+    use xyn_trace::patch::Edit;
+    let mut live = setup();
+    let mut policy = DevicePolicy::default();
+    policy.set_auto_restore(key(HardwareId::Serial("unit-A".into())), true);
+    observe(&mut policy, &live, Transport::Idle);
+    let before = live.snapshot().unwrap();
+    let mut graph = before.clone();
+    let link = before.links().keys().next().unwrap().clone();
+    let plan = before.plan_patch(&[Edit::Remove(link)]).unwrap();
+    policy.apply_user_patch(&plan, &mut graph).unwrap();
+    live.apply(Event::Remove(46)).unwrap();
+    observe(&mut policy, &live, Transport::Idle);
+    live.apply(Event::Remove(50)).unwrap();
+    observe(&mut policy, &live, Transport::Idle);
+    live.apply(device(51, Some("unit-A"), "usb:A")).unwrap();
+    bind_returning_device(&mut live, 51);
+    assert!(observe(&mut policy, &live, Transport::Idle).is_empty());
+}

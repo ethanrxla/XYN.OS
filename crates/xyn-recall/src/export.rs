@@ -323,7 +323,7 @@ impl SealedExport<'_> {
         name: &OsStr,
         format: WavFormat,
     ) -> Result<ExportReport, ExportError> {
-        self.write_inner(directory, name, format, publish_wav, None)
+        self.write_inner(directory, name, format, publish_wav, File::sync_all, None)
     }
 
     /// O(samples + gaps). Publish a PCM24 WAV and hash its actual encoded
@@ -346,6 +346,7 @@ impl SealedExport<'_> {
             name,
             WavFormat::Pcm24,
             publish_wav,
+            File::sync_all,
             Some(&mut digest),
         )?;
         Ok(SamplerAsset {
@@ -360,6 +361,7 @@ impl SealedExport<'_> {
         name: &OsStr,
         format: WavFormat,
         publish: impl FnOnce(&Path, &Path, bool) -> io::Result<()>,
+        sync_directory: impl FnOnce(&File) -> io::Result<()>,
         digest: Option<&mut Sha256>,
     ) -> Result<ExportReport, ExportError> {
         let publication = self
@@ -420,12 +422,13 @@ impl SealedExport<'_> {
         {
             return withdraw(&target, &dir, lease);
         }
-        dir.sync_all()?;
+        let synced = sync_directory(&dir);
         if let Some(lease) = &publication
             && !lease.allowed()
         {
             return withdraw(&target, &dir, lease);
         }
+        synced?;
         Ok(ExportReport {
             frames: export.end - export.start,
             sample_rate: export.sample_rate,
@@ -678,6 +681,7 @@ mod tests {
                         release_rx.recv().unwrap();
                         publish_wav(from, to, managed)
                     },
+                    File::sync_all,
                     None,
                 )
             });
@@ -726,6 +730,7 @@ mod tests {
                         release_rx.recv().unwrap();
                         publish_wav(from, to, managed)
                     },
+                    File::sync_all,
                     None,
                 )
             });
@@ -739,6 +744,36 @@ mod tests {
             ));
         });
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+        assert_eq!(
+            registry.audit().last().unwrap().kind,
+            AuditKind::PublicationWithdrawn
+        );
+    }
+
+    #[test]
+    fn expiry_during_failed_directory_sync_withdraws_and_audits() {
+        use crate::policy::{AuditKind, SourceId};
+
+        let directory = Directory::new();
+        let target = directory.0.join("clip.wav");
+        let (mut registry, grant) = managed_source();
+        let mut session = registry.session(SourceId(1)).unwrap();
+        let (mut producer, worker) = session.split();
+        producer.push(1, &[0.5]);
+        let result = seal_first(worker).write_inner(
+            &directory.0,
+            OsStr::new("clip.wav"),
+            WavFormat::Pcm24,
+            publish_wav,
+            |_| {
+                assert!(target.is_file());
+                grant.advance_clock(10);
+                Err(io::Error::other("simulated directory sync failure"))
+            },
+            None,
+        );
+        assert!(!target.exists());
+        assert!(matches!(result, Err(ExportError::PermissionDenied)));
         assert_eq!(
             registry.audit().last().unwrap().kind,
             AuditKind::PublicationWithdrawn
@@ -950,6 +985,7 @@ mod tests {
                     "simulated failure immediately before rename",
                 ))
             },
+            File::sync_all,
             None,
         );
         assert!(matches!(result, Err(ExportError::Io(_))));
