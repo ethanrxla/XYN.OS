@@ -17,6 +17,9 @@ use crate::storage::{ProjectStore, validate_path};
 const MAX_ERROR_MESSAGE_BYTES: usize = 512;
 const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
+// A v1 payload at the original limit gains 25 bytes for "patterns":{},"clips":{}.
+// The native response metadata fits in the remaining reserve.
+const SNAPSHOT_ENVELOPE_RESERVE: usize = 4096 - 25;
 
 /// Engine adapter called exclusively on the control thread.
 pub trait EngineControl {
@@ -415,9 +418,9 @@ fn indexed_error(index: usize, err: Error) -> Error {
 
 fn check_snapshot(staged: &Project) -> Result<(), Error> {
     // Keep an accepted project small enough to retrieve as a single native response.
-    if serde_json::to_vec(&project_payload(staged)?)
-        .map_or(true, |bytes| bytes.len() > MAX_MESSAGE_BYTES - 4096)
-    {
+    if serde_json::to_vec(&project_payload(staged)?).map_or(true, |bytes| {
+        bytes.len() > MAX_MESSAGE_BYTES - SNAPSHOT_ENVELOPE_RESERVE
+    }) {
         return Err(error(
             ErrorCode::ResourceLimit,
             "project snapshot exceeds response limit",
@@ -447,6 +450,10 @@ mod tests {
 
     impl EngineControl for MockEngine {
         fn apply(&mut self, _: &Command) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn restore_project(&mut self, _: &Value) -> Result<(), Error> {
             Ok(())
         }
     }
@@ -484,6 +491,106 @@ mod tests {
             server.join().unwrap().unwrap();
             (serde_json::from_slice(&payload).unwrap(), size)
         })
+    }
+
+    #[test]
+    fn snapshot_reserve_covers_maximum_native_envelope() {
+        let payload = json!({
+            "undoDepth": 16,
+            "redoDepth": 16,
+            "transport": {"mode": "recording", "positionTicks": u32::MAX, "bpm": 100.00000000000001},
+        });
+        let envelope = Response {
+            request_id: "\0".repeat(128), // Six JSON bytes per request ID byte.
+            status: Status::Applied,
+            revision: u64::MAX,
+            result: Some(payload),
+            error: None,
+        };
+        // Subtract the two braces and add the comma that joins the model fields.
+        let overhead = serde_json::to_vec(&envelope).unwrap().len() - 1;
+        assert_eq!(overhead, 960);
+        assert!(overhead <= SNAPSHOT_ENVELOPE_RESERVE);
+    }
+
+    #[test]
+    fn v1_snapshot_at_old_limit_round_trips_over_native_framing() {
+        // Generate a valid v1 payload at the exact old payload limit.
+        let mut effects = serde_json::Map::new();
+        for effect in 0..17 {
+            let instance = format!("00000000-0000-4000-8000-{effect:012}");
+            effects.insert(
+                instance,
+                json!({"pluginId":"fixture","bypass":false,"parameters":{}}),
+            );
+        }
+        let chain: Vec<_> = effects.keys().cloned().collect();
+        let mut project = json!({"tracks":{(TRACK):{
+            "name":"Mixer","armed":false,"gainDb":0.0,"effects":effects,"effectChain":chain
+        }},"routes":{}});
+        let limit = MAX_MESSAGE_BYTES - 4096;
+        let mut remaining = limit - serde_json::to_vec(&project).unwrap().len();
+        let effects = project["tracks"][TRACK]["effects"].as_object_mut().unwrap();
+        for effect in effects.values_mut() {
+            let parameters = effect["parameters"].as_object_mut().unwrap();
+            for index in 0..128 {
+                if remaining == 0 {
+                    break;
+                }
+                let overhead = if index == 0 { 6 } else { 7 }; // quotes, colon, 0.5, comma
+                let mut width = (remaining - overhead).min(500);
+                // Leave room for a unique nonempty key in the final entry.
+                if (1..11).contains(&(remaining - overhead - width)) {
+                    width -= 11;
+                }
+                let mut name = format!("{index:04}");
+                name.push_str(&"🎛".repeat((width - 4) / 4));
+                name.push_str(&"x".repeat((width - 4) % 4));
+                parameters.insert(name, json!(0.5));
+                remaining -= width + overhead;
+            }
+        }
+        assert_eq!(serde_json::to_vec(&project).unwrap().len(), limit);
+
+        let root = std::env::temp_dir().join(format!("xyn-v1-limit-{}", std::process::id()));
+        let dir = TestDirectory(root);
+        std::fs::create_dir(&dir.0).unwrap();
+        std::fs::write(
+            dir.0.join("legacy.json"),
+            serde_json::to_vec(&json!({"schemaVersion":1,"project":project})).unwrap(),
+        )
+        .unwrap();
+        let mut session = Session::new(MockEngine)
+            .with_project_store(crate::storage::RootedProjectStore::new(&dir.0).unwrap());
+        let open = session.dispatch(request(
+            "load",
+            "project.open",
+            json!({"path":"legacy.json"}),
+        ));
+        assert_eq!(open.status, Status::Applied, "{open:?}");
+
+        project["patterns"] = json!({});
+        project["clips"] = json!({});
+        let (snapshot, _) = native_snapshot(&mut session);
+        assert_eq!(snapshot.revision, 1);
+        assert_eq!(snapshot.result.unwrap()["tracks"], project["tracks"]);
+        let save = session.dispatch(request(
+            "save",
+            "project.save",
+            json!({"path":"saved.json"}),
+        ));
+        assert_eq!(save.status, Status::Applied, "{save:?}");
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(dir.0.join("saved.json")).unwrap()).unwrap();
+        assert_eq!(saved, json!({"schemaVersion":2,"project":project}));
+    }
+
+    struct TestDirectory(std::path::PathBuf);
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
