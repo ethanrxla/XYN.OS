@@ -19,7 +19,6 @@ const MAX_ERROR_MESSAGE_BYTES: usize = 512;
 const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
 const SNAPSHOT_ENVELOPE_RESERVE: usize = 1024;
-const SNAPSHOT_HEADER_RESERVE: usize = 512;
 const PAGE_BYTES: usize = 128 * 1024;
 const PAGE_STRING_BYTES: usize = 4096;
 
@@ -343,7 +342,7 @@ impl<E: EngineControl> Session<E> {
         let mut staged = self.project.clone();
         staged.apply(command)?;
         self.check_asset(command)?;
-        check_snapshot(&staged)?;
+        checkpoint::check_history_size(&staged)?;
         let record = self.prepare_commands(next, std::slice::from_ref(command))?;
         self.engine.apply(command)?;
         self.commit_edit(staged, Gesture::from_command(command));
@@ -625,7 +624,7 @@ impl<E: EngineControl> Session<E> {
                 .map_err(|err| indexed_error(index, err))?;
             commands.push(command);
         }
-        check_snapshot(&staged)?;
+        checkpoint::check_history_size(&staged)?;
         Ok((staged, commands))
     }
 
@@ -687,18 +686,6 @@ fn indexed_error(index: usize, err: Error) -> Error {
         message: format!("command[{index}]: {}", err.message),
         ..err
     }
-}
-
-pub(crate) fn check_snapshot(staged: &Project) -> Result<(), Error> {
-    if serde_json::to_vec(&project_payload(staged)?).map_or(true, |bytes| {
-        bytes.len() > MAX_MESSAGE_BYTES - SNAPSHOT_ENVELOPE_RESERVE - SNAPSHOT_HEADER_RESERVE
-    }) {
-        return Err(error(
-            ErrorCode::ResourceLimit,
-            "project snapshot exceeds size limit",
-        ));
-    }
-    Ok(())
 }
 
 /// O(page bytes), after serialization. Each string is cut at a UTF-8 boundary.
@@ -863,12 +850,20 @@ mod tests {
         ));
         assert_eq!(open.status, Status::Applied, "{open:?}");
 
+        let arm = session.dispatch(request(
+            "arm",
+            "track.set",
+            json!({"trackId":TRACK,"arm":true}),
+        ));
+        assert_eq!(arm.status, Status::Applied, "{arm:?}");
+
         project["patterns"] = json!({});
         project["clips"] = json!({});
         let (snapshot, _) = native_snapshot(&mut session);
-        assert_eq!(snapshot.revision, 1);
+        assert_eq!(snapshot.revision, 2);
         let migrated = snapshot.result.unwrap();
         project["tracks"][TRACK]["kind"] = "audio".into();
+        project["tracks"][TRACK]["armed"] = true.into();
         assert_eq!(migrated["tracks"][TRACK], project["tracks"][TRACK]);
         assert_eq!(migrated["tracks"].as_object().unwrap().len(), 2);
         let save = session.dispatch(request(
@@ -914,7 +909,7 @@ mod tests {
     }
 
     #[test]
-    fn accepted_near_limit_snapshots_fit_the_native_frame() {
+    fn native_snapshot_pages_when_the_wire_value_outgrows_a_frame() {
         let mut session = Session::new(MockEngine);
         // Seed through the real project validators. The final batch goes through
         // Session and checks every accepted revision over the native transport.
@@ -944,28 +939,26 @@ mod tests {
         }
 
         let instance = "00000000-0000-4000-8000-000000000015";
-        let mut largest = 0;
+        let mut largest_full_frame = 0;
         for index in 0..128 {
-            let command = parameter(instance, index);
-            let response = session.dispatch(command.clone());
-            if response.status == Status::Failed {
-                assert_eq!(response.error.unwrap().code, ErrorCode::ResourceLimit);
-                assert!(
-                    largest > MAX_MESSAGE_BYTES - 8192,
-                    "largest frame: {largest}"
-                );
-                let mut rejected = session.project.clone();
-                rejected.apply(&Command::decode(&command).unwrap()).unwrap();
-                // The old guard would accept this next edit using compact f32 encoding.
-                assert!(serde_json::to_vec(&rejected).unwrap().len() < MAX_MESSAGE_BYTES - 4096);
-                assert_eq!(native_snapshot(&mut session).0.revision, response.revision);
-                return;
-            }
+            let response = session.dispatch(parameter(instance, index));
+            assert_eq!(response.status, Status::Applied, "{response:?}");
             let (snapshot, size) = native_snapshot(&mut session);
             assert_eq!(snapshot.status, Status::Applied);
             assert_eq!(snapshot.revision, response.revision);
-            largest = size;
+            let result = snapshot.result.unwrap();
+            if result["projectChunks"].is_array() {
+                assert!(
+                    largest_full_frame > MAX_MESSAGE_BYTES - 8192,
+                    "largest full frame: {largest_full_frame}"
+                );
+                assert!(result["nextCursor"].is_number());
+                // Converting f32 values to the response's JSON Value takes more bytes.
+                assert!(serde_json::to_vec(&session.project).unwrap().len() < MAX_MESSAGE_BYTES);
+                return;
+            }
+            largest_full_frame = size;
         }
-        panic!("test data did not reach the snapshot size limit");
+        panic!("test data did not trigger native snapshot paging");
     }
 }

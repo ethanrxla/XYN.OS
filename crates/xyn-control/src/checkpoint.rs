@@ -194,7 +194,7 @@ fn check_open_model_size(project: &Project) -> Result<(), Error> {
     })
 }
 
-/// O(model bytes). History can restore a migrated model larger than a native frame.
+/// O(model bytes). Open, staged edits, history and replay share the canonical model limit.
 pub(crate) fn check_history_size(project: &Project) -> Result<(), Error> {
     let model =
         serde_json::to_vec(project).map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
