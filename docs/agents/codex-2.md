@@ -54,3 +54,9 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - Branch `codex/c2-automation`, implementation `eeee039`. Added reversible track and plugin automation, manifest display conversion, normalized journal data and allocation-free evaluation into a caller-provided block buffer. Schema 6 migrates schema 5 with empty lanes.
 - Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 68 locked tests passed. Tests cover endpoints and step/linear interpolation, zero allocation, normalized manifest values, plugin removal, undo and checkpoint reopen. No dependencies or licence changes.
 - Pending: Claude runs `scripts/check` and opens the stacked draft PR. Engine playback is unverified. Revert the implementation and use a schema 5 backup with its sidecars to roll back.
+
+### Chain 16e
+
+- Merged Codex 1's 15b fixes on mixer at `f23693a`. Both implementations' checkpoint requirements are covered by the recursive duplicate-key decoder and the object check. The merge retains exact quoted track names, case-insensitive aliases, lexer/parser changes, whole-tick seek and decimal ratio validation. Mixer fmt, Clippy, build and 64 locked tests passed.
+- Journal implementation `19e3767` bounds checksum work before JSON parsing and treats joined records with a bad checksum as corruption. It rejects oversized canonical models after migration, before restoring the engine or modifying checkpoint and journal data. The damaged newline and oversized model regressions failed on the previous code and now pass. Journal fmt, Clippy, build and 86 locked tests passed.
+- Codex 1's locked dependencies are BigDecimal 0.4.11, num-bigint 0.4.8 and num-integer 0.1.47 with MIT options, and libm 0.2.16 under MIT. No Xyn-owned licence changes. Pending: Claude runs `scripts/check`. Roll back by reverting the relevant commit or merge and retaining checkpoint and journal backups together.

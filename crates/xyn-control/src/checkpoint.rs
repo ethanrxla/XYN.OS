@@ -77,7 +77,9 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<DecodedCheckpoint, Error> {
             ));
         }
     };
-    decode_project(checkpoint.project, checkpoint.schema_version).map(|project| DecodedCheckpoint {
+    let project = decode_project(checkpoint.project, checkpoint.schema_version)?;
+    check_open_model_size(&project)?;
+    Ok(DecodedCheckpoint {
         project,
         revision,
         journal_coverage: checkpoint.journal_coverage,
@@ -176,6 +178,20 @@ fn migrate_mixer(project: &mut Value, version: u32) -> Result<(), Error> {
         }),
     );
     Ok(())
+}
+
+/// O(model bytes) after migration. Every opened project must fit undo and replay.
+fn check_open_model_size(project: &Project) -> Result<(), Error> {
+    check_history_size(project).map_err(|err| {
+        if err.code == ErrorCode::ResourceLimit {
+            error(
+                ErrorCode::ResourceLimit,
+                "migrated project exceeds the history size limit",
+            )
+        } else {
+            err
+        }
+    })
 }
 
 /// O(model bytes). History can restore a migrated model larger than a native frame.
