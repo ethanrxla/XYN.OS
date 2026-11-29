@@ -487,7 +487,11 @@ pub(crate) fn stage(
         let relative = path
             .strip_prefix(bundle)
             .map_err(|_| Error::UnsafeEntry(path.into()))?;
-        let target = staged.join(relative);
+        let target = if relative.as_os_str().is_empty() {
+            staged
+        } else {
+            staged.join(relative)
+        };
         if !target.exists() {
             return Err(Error::Changed(path.into()));
         }

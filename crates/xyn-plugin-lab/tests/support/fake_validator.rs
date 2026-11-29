@@ -17,6 +17,7 @@ fn main() {
         }
         _ => {}
     }
+    assert!(args.last().unwrap().ends_with(".vst3"), "bundle arg lost its suffix");
     let bundle = Path::new(args.last().unwrap());
     assert!(bundle.is_absolute());
     assert!(bundle.join("Contents/moduleinfo.json").is_file());
