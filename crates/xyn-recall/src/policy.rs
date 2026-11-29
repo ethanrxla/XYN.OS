@@ -260,16 +260,31 @@ pub struct Session<'a, const N: usize> {
 }
 
 impl<const N: usize> Session<'_, N> {
-    /// O(block samples). Real-time path. The injected tick is in the grant clock's units.
+    /// O(1). Split the policy-managed producer from the worker and export access.
+    pub fn split(&mut self) -> (PolicyProducer<'_, N>, PolicyWorker<'_, N>) {
+        (
+            PolicyProducer {
+                producer: self.capture.producer,
+                authority: self.authority,
+            },
+            PolicyWorker {
+                worker: self.capture.worker,
+                access: crate::registry::ExportAccess {
+                    shared: self.capture.export.shared,
+                    pool: self.capture.export.pool,
+                    authority: Some(self.authority),
+                },
+            },
+        )
+    }
+
+    /// O(block samples). Allocation-free callback path.
     pub fn push(&mut self, tick: u64, samples: &[f32; N]) -> PushOutcome {
-        let policy = self.authority;
-        let previous = policy.callback_tick.load(Ordering::Relaxed);
-        policy
-            .callback_tick
-            .store(previous.max(tick), Ordering::Release);
-        self.capture
-            .producer
-            .push_authorized(policy.allowed().then_some(samples))
+        PolicyProducer {
+            producer: self.capture.producer,
+            authority: self.authority,
+        }
+        .push(tick, samples)
     }
 
     /// O(1). Status derives from the same producer state that enforces capture.
@@ -325,4 +340,29 @@ impl<const N: usize> Session<'_, N> {
             },
         )
     }
+}
+
+#[derive(Debug)]
+pub struct PolicyProducer<'a, const N: usize> {
+    producer: &'a mut crate::CaptureProducer<N>,
+    authority: &'a Authority,
+}
+
+impl<const N: usize> PolicyProducer<'_, N> {
+    /// O(block samples). Real-time path. The injected tick is in the grant clock's units.
+    pub fn push(&mut self, tick: u64, samples: &[f32; N]) -> PushOutcome {
+        let policy = self.authority;
+        let previous = policy.callback_tick.load(Ordering::Relaxed);
+        policy
+            .callback_tick
+            .store(previous.max(tick), Ordering::Release);
+        self.producer
+            .push_authorized(policy.allowed().then_some(samples))
+    }
+}
+
+#[derive(Debug)]
+pub struct PolicyWorker<'a, const N: usize> {
+    pub worker: &'a mut CaptureWorker<N>,
+    pub access: crate::registry::ExportAccess<'a>,
 }

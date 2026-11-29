@@ -113,7 +113,11 @@ fn revocation_invalidates_a_prepared_export_and_audit_stays_bounded() {
     session.push(1, &[0.5]);
     session.worker().drain();
     let (worker, export) = session.export();
-    let mut job = export.begin(worker, Selection::Sequences(0..1)).unwrap();
+    let mut job = export
+        .begin(worker, Selection::Sequences(0..1))
+        .unwrap()
+        .allocate()
+        .unwrap();
     grant.revoke(2);
     assert!(matches!(
         job.copy_next(worker),
@@ -168,4 +172,39 @@ proptest! {
             prop_assert_eq!(session.indicator(), expected);
         }
     }
+}
+
+#[test]
+fn split_worker_drains_during_managed_export() {
+    let (mut registry, _) = setup(SourceClass::SystemOutput, 8);
+    registry.start(ID, 0).unwrap();
+    let mut session = registry.session(ID).unwrap();
+    let (mut producer, worker) = session.split();
+    let directory = std::env::temp_dir().join(format!("xyn-split-export-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    producer.push(1, &[0.5]);
+    worker.worker.drain();
+    let plan = worker
+        .access
+        .begin(worker.worker, Selection::Sequences(0..1))
+        .unwrap();
+    producer.push(2, &[0.2]);
+    worker.worker.drain();
+    let mut export = plan.allocate().unwrap();
+    export.copy_next(worker.worker).unwrap();
+    let sealed = export.seal(worker.worker).unwrap();
+    std::thread::scope(|scope| {
+        let path = &directory;
+        let write = scope.spawn(move || {
+            sealed.write(
+                path,
+                "take.wav".as_ref(),
+                xyn_recall::export::WavFormat::Float32,
+            )
+        });
+        assert_eq!(producer.push(3, &[0.1]), PushOutcome::Queued);
+        worker.worker.drain();
+        assert_eq!(write.join().unwrap().unwrap().frames, 1);
+    });
+    std::fs::remove_dir_all(directory).unwrap();
 }

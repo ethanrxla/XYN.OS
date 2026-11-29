@@ -100,6 +100,20 @@ impl std::fmt::Debug for SealedExport<'_> {
     }
 }
 
+/// Captures only source identity, geometry and generation. Holds no worker borrow.
+#[derive(Debug)]
+pub struct ExportPlan<'a> {
+    access: ExportAccess<'a>,
+    generation: u128,
+    start: u64,
+    end: u64,
+    samples: usize,
+    gap_count: usize,
+    bytes: usize,
+    channels: u8,
+    sample_rate: u32,
+}
+
 impl<'a> ExportAccess<'a> {
     fn check_authority(&self) -> Result<(), ExportError> {
         if self.authority.is_some_and(|authority| !authority.allowed()) {
@@ -108,12 +122,12 @@ impl<'a> ExportAccess<'a> {
         Ok(())
     }
 
-    /// O(selected samples) to initialize storage. Do this off the capture worker.
+    /// O(1). Select a range without reserving or initializing memory.
     pub fn begin<const N: usize>(
         self,
         worker: &CaptureWorker<N>,
         selection: Selection,
-    ) -> Result<Export<'a>, ExportError> {
+    ) -> Result<ExportPlan<'a>, ExportError> {
         self.check_authority()?;
         if !Arc::ptr_eq(self.shared, &worker.shared) {
             return Err(ExportError::WrongSource);
@@ -159,23 +173,45 @@ impl<'a> ExportAccess<'a> {
             .checked_mul(size_of::<Gap>())
             .and_then(|n| n.checked_add(pcm_bytes))
             .ok_or(ExportError::TooLarge)?;
-        let reservation = self.pool.reserve(bytes).map_err(ExportError::Budget)?;
-        let mut pcm = Vec::new();
-        pcm.try_reserve_exact(samples)
-            .map_err(|_| ExportError::Budget(BudgetError::AllocationFailed))?;
-        pcm.resize(samples, 0.0);
-        let mut gaps = Vec::new();
-        gaps.try_reserve_exact(gap_count)
-            .map_err(|_| ExportError::Budget(BudgetError::AllocationFailed))?;
-        Ok(Export {
+        Ok(ExportPlan {
             access: self,
             generation: worker.generation,
             start,
             end,
-            next: start,
-            samples: Audio(pcm),
+            samples,
+            gap_count,
+            bytes,
             channels: config.channels,
             sample_rate: config.sample_rate,
+        })
+    }
+}
+
+impl<'a> ExportPlan<'a> {
+    /// O(selected samples), off the capture worker. Can run while that worker drains.
+    pub fn allocate(self) -> Result<Export<'a>, ExportError> {
+        self.access.check_authority()?;
+        let reservation = self
+            .access
+            .pool
+            .reserve(self.bytes)
+            .map_err(ExportError::Budget)?;
+        let mut pcm = Vec::new();
+        pcm.try_reserve_exact(self.samples)
+            .map_err(|_| ExportError::Budget(BudgetError::AllocationFailed))?;
+        pcm.resize(self.samples, 0.0);
+        let mut gaps = Vec::new();
+        gaps.try_reserve_exact(self.gap_count)
+            .map_err(|_| ExportError::Budget(BudgetError::AllocationFailed))?;
+        Ok(Export {
+            access: self.access,
+            generation: self.generation,
+            start: self.start,
+            end: self.end,
+            next: self.start,
+            samples: Audio(pcm),
+            channels: self.channels,
+            sample_rate: self.sample_rate,
             gaps,
             _reservation: reservation,
         })
@@ -546,6 +582,8 @@ mod tests {
             let mut job = capture
                 .export
                 .begin(capture.worker, Selection::LastSeconds(1))
+                .unwrap()
+                .allocate()
                 .unwrap();
             assert!(job.copy_next(capture.worker).unwrap());
             let sealed = job.seal(capture.worker).unwrap();
@@ -598,6 +636,8 @@ mod tests {
         let mut job = capture
             .export
             .begin(capture.worker, Selection::Sequences(0..4097))
+            .unwrap()
+            .allocate()
             .unwrap();
         assert!(!job.copy_next(capture.worker).unwrap());
         capture.producer.push(&[1.0]);
@@ -640,6 +680,8 @@ mod tests {
             let mut export = capture
                 .export
                 .begin(capture.worker, Selection::LastSeconds(1))
+                .unwrap()
+                .allocate()
                 .unwrap();
             export.copy_next(capture.worker).unwrap();
             export.seal(capture.worker).unwrap()
@@ -708,7 +750,8 @@ mod bounded_inputs {
             capture.worker.drain();
             let measured = allocation_counter::measure(|| {
                 match capture.export.begin(capture.worker,Selection::Sequences(start..end)) {
-                    Ok(mut export) => {
+                    Ok(plan) => {
+                        let mut export = plan.allocate().unwrap();
                         assert!(start < end && end <= 4);
                         assert!(export.copy_next(capture.worker).unwrap());
                         assert!(export.seal(capture.worker).is_ok());
@@ -738,4 +781,39 @@ mod bounded_inputs {
             prop_assert_eq!(measured.count_total,0);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn clearing_after_planning_invalidates_prepared_export() {
+    let mut registry = crate::registry::SourceRegistry::<1>::new(1 << 20);
+    registry
+        .register(
+            1,
+            crate::registry::SourceKind::System,
+            crate::SourceConfig {
+                channels: 1,
+                sample_rate: 4,
+                seconds: 1,
+                queue_blocks: 4,
+                first_frame: 0,
+            },
+        )
+        .unwrap();
+    registry
+        .enable(1, crate::registry::Consent::Enable)
+        .unwrap();
+    let capture = registry.capture(1).unwrap();
+    capture.producer.push(&[0.5]);
+    capture.worker.drain();
+    let plan = capture
+        .export
+        .begin(capture.worker, Selection::Sequences(0..1))
+        .unwrap();
+    capture.worker.clear(capture.producer).unwrap();
+    let mut export = plan.allocate().unwrap();
+    assert!(matches!(
+        export.copy_next(capture.worker),
+        Err(ExportError::Cleared)
+    ));
 }

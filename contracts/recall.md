@@ -39,7 +39,8 @@ block samples and monotonic grant ticks.
   `advance_clock` operate in the adapter's monotonic tick units. Expiry is
   exclusive. Gate changes take effect on the next callback boundary.
 - `Session::push`, `indicator`, `pause`, `clear`, `worker` and `export`
-  bind the policy to the ring and export paths. Push is real-time. Pause and
+  bind the policy to the ring and export paths. Session::split returns a
+  policy producer and an independently usable worker and export access. Push is real-time. Pause and
   clear are control operations and must be coordinated with the callback.
   `Indicator` gives Off, Capturing, Paused or Cleared from the same producer state.
   `AuditEntry` stores a source, tick and `AuditKind` for starts, pause/resume,
@@ -49,8 +50,10 @@ block samples and monotonic grant ticks.
 ## Export
 
 `ExportAccess::begin` accepts a `Selection::LastSeconds` or `Sequences`.
-It reserves bounded sample-copy storage and rejects empty, reversed, overflow
-or future ranges. `Export::copy_next` copies up to 4,096 frames between drains
+It validates the range and returns an O(1) ExportPlan without keeping the
+worker borrowed. ExportPlan::allocate reserves and zeroes sample-copy
+storage off the worker. It rejects empty, reversed, overflow or future
+ranges. `Export::copy_next` copies up to 4,096 frames between drains
 without allocating. `Export::seal` rechecks the retained window and clears
 the usable portion of any earlier copied segment that expired. Send the
 `SealedExport` to an I/O thread for `write`. It writes `WavFormat::Float32`
