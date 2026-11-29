@@ -15,7 +15,8 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 | C | medium | 20, 21 | done |
 | D | xhigh | 22, 23 | done |
 | E | high | 24, 25, 26, 27 | done |
-| E2 | high | 27a | next |
+| E2 | high | 27a | running |
+| E3 | high | 27b | next |
 | F | medium | 28, 29, 30 | not started |
 
 Chain 2 in one line each:
