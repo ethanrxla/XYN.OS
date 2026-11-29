@@ -24,3 +24,9 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - Branch `codex/c2-audio-clips`, implementation `6217b59`. Verified asset SHA-256 from the configured root, non-destructive clip edits, overlap validation with patterns, and exact tempo conversion in the T09 model. Asset metadata is host-supplied. Placement is elapsed time expressed at the source sample rate.
 - Schema 5 migrates schema 4 and preserves old journal undo/redo replay. Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 65 locked tests passed. The new tests checked source bytes, file escapes, split/trim/fade, undo, migration, reopen, and round trips at 44.1, 48 and 96 kHz.
 - Added SHA-2 0.10.9 and checked all eight newly locked package manifests. Each offers MIT, with some also offering Apache-2.0. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Playback is unverified. Roll back by reverting the implementation and restoring a schema 4 checkpoint backup with its sidecars.
+
+### Chain 18 done
+
+- Branch `codex/c2-automation`, implementation `eeee039`. Added reversible track and plugin automation, manifest display conversion, normalized journal data and allocation-free evaluation into a caller-provided block buffer. Schema 6 migrates schema 5 with empty lanes.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 68 locked tests passed. Tests cover endpoints and step/linear interpolation, zero allocation, normalized manifest values, plugin removal, undo and checkpoint reopen. No dependencies or licence changes.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PR. Engine playback is unverified. Revert the implementation and use a schema 5 backup with its sidecars to roll back.
