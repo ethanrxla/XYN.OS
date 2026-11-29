@@ -124,3 +124,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - No dependency changes. The adapter rechecks the exact transport boundary before unloading, and the plan always loads the target in a fresh worker. Compatible state needs explicit confirmation, and report JSON is fixture-tested. No engine or real plugin was loaded.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 16 — done
+
+- Branch codex/c3-scan-sandbox. Implementation 77f6994.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked: 210 passed, 0 failed, 1 ignored.
+- Added landlock 0.4.8, enumflags2 and enumflags2_derive 0.7.12, thiserror and thiserror-impl 2.0.21 (all MIT OR Apache-2.0), and seccompiler 0.5.0 (Apache-2.0 OR BSD-3-Clause). Reused libc 0.2.191 and tempfile 3.27.0 (MIT OR Apache-2.0), nix 0.30.1 (MIT), and rustix 1.1.6. Cloud fixtures verified descriptor and environment cleanup, no-new-privileges, core-dump restriction, UDP and Unix socket denial, memory limit and one bounded spawn refusal. Landlock reported unavailable; filesystem-denial assertions were skipped with a printed reason and the fallback report was verified. No real plugin was loaded.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
