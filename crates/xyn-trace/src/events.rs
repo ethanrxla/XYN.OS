@@ -452,7 +452,10 @@ impl Registry {
                 column: e.column(),
             })?;
             let event = Event::from_json(value).ok_or(EventError::Shape { line: i + 1 })?;
-            self.apply(event)?;
+            self.apply(event).map_err(|error| match error {
+                EventError::Shape { .. } => EventError::Shape { line: i + 1 },
+                error => error,
+            })?;
         }
         Ok(())
     }

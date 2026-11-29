@@ -1122,6 +1122,8 @@ version = "0.0.0"
 name = "xyn-plugin-scan"
 version = "0.0.0"
 dependencies = [
+ "allocation-counter",
+ "proptest",
  "rustix",
  "serde",
  "serde_json",
@@ -1160,6 +1162,7 @@ dependencies = [
 name = "xyn-trace"
 version = "0.0.0"
 dependencies = [
+ "allocation-counter",
  "proptest",
  "serde_json",
 ]

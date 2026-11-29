@@ -281,10 +281,7 @@ impl SealedExport<'_> {
         before_rename: impl FnOnce() -> io::Result<()>,
     ) -> Result<ExportReport, ExportError> {
         self.export.access.check_authority()?;
-        let path = Path::new(name);
-        if !matches!(path.components().next(), Some(Component::Normal(n)) if n == name) {
-            return Err(ExportError::PathEscape);
-        }
+        let path = destination_name(name)?;
         let dir = File::open(directory)?;
         if !dir.metadata()?.is_dir() {
             return Err(ExportError::PathEscape);
@@ -346,6 +343,14 @@ impl SealedExport<'_> {
             disconnect: self.disconnect,
         })
     }
+}
+
+fn destination_name(name: &OsStr) -> Result<&Path, ExportError> {
+    let path = Path::new(name);
+    if !matches!(path.components().next(), Some(Component::Normal(n)) if n == name) {
+        return Err(ExportError::PathEscape);
+    }
+    Ok(path)
 }
 
 struct Temp(PathBuf);
@@ -663,5 +668,74 @@ mod tests {
         assert!(matches!(result, Err(ExportError::Io(_))));
         assert!(!destination.exists());
         assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod bounded_inputs {
+    use std::os::unix::ffi::OsStrExt;
+
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::{
+        SourceConfig,
+        registry::{Consent, SourceKind, SourceRegistry},
+    };
+
+    fn config() -> ProptestConfig {
+        let mut config = ProptestConfig::with_source_file(file!());
+        if std::env::var_os("PROPTEST_CASES").is_none() {
+            config.cases = 32;
+        }
+        config
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+        #[test]
+        fn ranges_reserve_only_bounded_capture_bytes(
+            start in prop_oneof![0u64..8, any::<u64>()],
+            end in prop_oneof![0u64..8, any::<u64>()],
+        ) {
+            let mut registry = SourceRegistry::<1>::new(1 << 20);
+            registry.register(1,SourceKind::System,SourceConfig {
+                sample_rate:4,channels:1,seconds:1,queue_blocks:4,first_frame:0,
+            }).unwrap();
+            registry.enable(1,Consent::Enable).unwrap();
+            let capture = registry.capture(1).unwrap();
+            for _ in 0..4 { capture.producer.push(&[0.5]); }
+            capture.worker.drain();
+            let measured = allocation_counter::measure(|| {
+                match capture.export.begin(capture.worker,Selection::Sequences(start..end)) {
+                    Ok(mut export) => {
+                        assert!(start < end && end <= 4);
+                        assert!(export.copy_next(capture.worker).unwrap());
+                        assert!(export.seal(capture.worker).is_ok());
+                    }
+                    Err(ExportError::InvalidRange) => assert!(start >= end),
+                    Err(ExportError::FutureAudio) => assert!(end > 4),
+                    Err(error) => panic!("unexpected selection error: {error:?}"),
+                }
+            });
+            prop_assert!(measured.bytes_max < 4096);
+        }
+
+        #[test]
+        fn filenames_are_single_components_or_typed_rejections(bytes in prop::collection::vec(any::<u8>(),0..256)) {
+            let name = OsStr::from_bytes(&bytes);
+            let measured = allocation_counter::measure(|| match destination_name(name) {
+                Ok(path) => {
+                    assert_eq!(path.file_name(), Some(name));
+                    assert_eq!(path.parent(), Some(Path::new("")));
+                    assert!(!bytes.contains(&b'/'));
+                }
+                Err(ExportError::PathEscape) => assert!(
+                    bytes.is_empty() || bytes.contains(&b'/') || bytes == b"." || bytes == b".."
+                ),
+                Err(error) => panic!("unexpected filename error: {error:?}"),
+            });
+            prop_assert_eq!(measured.count_total,0);
+        }
     }
 }

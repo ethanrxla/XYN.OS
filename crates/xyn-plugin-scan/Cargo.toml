@@ -15,3 +15,7 @@ sha2 = "0.10"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+allocation-counter = "0.8.1"
+proptest = { version = "1", default-features = false, features = ["std"] }

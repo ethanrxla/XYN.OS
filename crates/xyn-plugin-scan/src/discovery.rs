@@ -209,15 +209,12 @@ impl Walker {
                         file.take(self.limits.max_moduleinfo_bytes.saturating_add(1))
                             .read_to_end(&mut bytes)
                             .map_err(|e| io_error(&path, e))?;
-                        if bytes.len() as u64 > self.limits.max_moduleinfo_bytes {
-                            return Err(Error::TooLarge(path));
-                        }
+                        let value = decode_moduleinfo(&bytes, self.limits.max_moduleinfo_bytes)
+                            .map_err(|error| match error {
+                                ModuleInfoError::TooLarge => Error::TooLarge(path.clone()),
+                                ModuleInfoError::Invalid => Error::InvalidModuleInfo(path.clone()),
+                            })?;
                         digest.update(&bytes);
-                        let value: Value = serde_json::from_slice(&bytes)
-                            .map_err(|_| Error::InvalidModuleInfo(path.clone()))?;
-                        if !value.is_object() {
-                            return Err(Error::InvalidModuleInfo(path));
-                        }
                         Some(value)
                     }
                     Err(Error::Io { error, .. }) if error.kind() == io::ErrorKind::NotFound => None,
@@ -248,4 +245,22 @@ fn read_regular(dir: impl AsFd, name: impl rustix::path::Arg, path: &Path) -> Re
         ));
     }
     Ok(file)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleInfoError {
+    TooLarge,
+    Invalid,
+}
+
+/// O(bytes), rejected before decoding if the configured byte limit is exceeded.
+pub fn decode_moduleinfo(bytes: &[u8], limit: u64) -> Result<Value, ModuleInfoError> {
+    if bytes.len() as u64 > limit {
+        return Err(ModuleInfoError::TooLarge);
+    }
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| ModuleInfoError::Invalid)?;
+    value
+        .is_object()
+        .then_some(value)
+        .ok_or(ModuleInfoError::Invalid)
 }
