@@ -201,3 +201,16 @@ fn malformed_literals_report_precise_utf8_byte_spans() {
         assert!(error.message.contains(message), "{error}");
     }
 }
+
+#[test]
+fn ratio_can_start_denominator_with_decimal_point() {
+    let tokens = lex("5:.5").unwrap();
+    assert_eq!(
+        tokens[0].kind,
+        TokenKind::Ratio {
+            numerator: 5.0,
+            denominator: 0.5
+        }
+    );
+    assert_eq!(tokens[0].span, Span { start: 0, end: 4 });
+}
