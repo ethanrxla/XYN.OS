@@ -16,11 +16,12 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 | D | high | 09, 10, 11, 12 | done |
 | E | medium | 05, 06, 13, 07 | done |
 | F | xhigh | 14, 15, 16 | done |
-| G | high | 17, 18, 19, 20 | running |
-| G2 | high | 20a | not started |
+| G | high | 17, 18, 19, 20 | done |
+| G2 | high | 20a | running |
+| G3 | high | 20b | next |
 | H | medium | 21, 22, 23 | not started |
 
-Chain 3 (added 2026-11-29) is blocks F to H, run in file order. 14 is cut from `origin/codex/c3-contracts`, the end of chain 2, with `origin/main` merged in; each later prompt is cut from the one before (21 from 20a).
+Chain 3 (added 2026-11-29) is blocks F to H, run in file order. 14 is cut from `origin/codex/c3-contracts`, the end of chain 2, with `origin/main` merged in; each later prompt is cut from the one before (21 from 20a's branch after 20b).
 
 - 14: Plugin Lab build registry: immutable build records, complete-only publication, duplicate UIDs told apart by hash.
 - 15: Plugin Lab A/B sessions: safe swap plans, never while recording, state carried over only when compatible and confirmed.
@@ -30,6 +31,7 @@ Chain 3 (added 2026-11-29) is blocks F to H, run in file order. 14 is cut from `
 - 19: validator runner for pluginval and the VST3 validator, sandboxed, with typed options and parsed reports.
 - 20: Trace latency and xrun stats from recorded `pw-top` and profiler output, attributed to a cycle, never "caused by".
 - 20a: urgent sandbox fix (scans quarantined under a normal umask, #61), then Ethan's decision on two #45 findings: revoke stops capture without waiting on a stuck save, and a grant that expires mid-save leaves nothing published.
+- 20b: Devin fixes for #59 and #61 to #63 (VST3 moduleinfo path, symlinks, Trace equality, correlation), plus two sandbox security findings for Ethan to decide.
 - 21: Recall timeline view model, with "send to sampler" returning what `asset.register` needs.
 - 22: valid-destination query for Patch drags.
 - 23: contracts for chain 3.

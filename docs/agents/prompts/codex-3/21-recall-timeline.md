@@ -2,7 +2,7 @@ Effort: medium (block H, prompts 21, 22 and 23)
 
 # 21: Recall timeline model (docs/03-daw.md Recall)
 
-Branch: `codex/c3-recall-timeline`, from 20a's branch (`codex/c3-recall-consent`). Code in `crates/xyn-recall`.
+Branch: `codex/c3-recall-timeline`, from `codex/c3-recall-consent` after 20b's fixes are merged into it. Code in `crates/xyn-recall`.
 
 A view model the UI draws from: the selected streams, how much of each is buffered, gaps with their reasons (from 11's policy), and a selection for audition, trim and export.
 
