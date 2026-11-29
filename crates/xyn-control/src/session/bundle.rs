@@ -119,7 +119,7 @@ impl<E: EngineControl> Session<E> {
     fn active_bundle(&self) -> Result<&ActiveFile, Error> {
         self.active_file
             .as_ref()
-            .filter(|file| file.path.ends_with(".xyn"))
+            .filter(|file| file.files.is_bundle())
             .ok_or_else(|| error(ErrorCode::Unsupported, "open a .xyn bundle first"))
     }
 

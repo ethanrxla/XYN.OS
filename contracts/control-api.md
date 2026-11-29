@@ -565,7 +565,8 @@ The bundle contains `project.json`, `environment.lock.json`, content-addressed
 `assets/<sha256>`, and `history/`. Save-as verifies asset bytes as it copies
 them and atomically publishes the completed directory. Existing destinations
 are refused. `project.open` accepts a bundle path or a bare checkpoint,
-including schema 7. The bundle writer lock is inside the bundle, and its
+including schema 7. A regular file with a `.xyn` suffix is a bare
+checkpoint. Only directories with that suffix are bundles. The bundle writer lock is inside the bundle, and its
 journal is `history/journal`. Bare checkpoints retain their original sidecars.
 Use the bundle path to open or save; its checkpoint and snapshot internals
 have no direct project route. Saving into an existing bundle requires

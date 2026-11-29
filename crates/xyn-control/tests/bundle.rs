@@ -484,3 +484,45 @@ fn save_cannot_overwrite_an_exported_bundle_without_its_active_writer() {
         json!([])
     );
 }
+
+#[test]
+fn a_regular_legacy_xyn_file_opens_and_saves_as_a_bare_checkpoint() {
+    let folder = Folder::new();
+    let mut session = folder.session(Engine::default());
+    apply(
+        &mut session,
+        "save-json",
+        "project.save",
+        json!({"path":"legacy.json"}),
+    );
+    fs::rename(folder.0.join("legacy.json"), folder.0.join("Song.xyn")).unwrap();
+    apply(
+        &mut session,
+        "open",
+        "project.open",
+        json!({"path":"Song.xyn"}),
+    );
+    fail(
+        &mut session,
+        "not-bundle",
+        "project.snapshot.list",
+        json!({}),
+        ErrorCode::Unsupported,
+    );
+    apply(
+        &mut session,
+        "save-xyn",
+        "project.save",
+        json!({"path":"Song.xyn"}),
+    );
+    assert!(folder.0.join("Song.xyn").is_file());
+    assert!(folder.0.join(".xyn-locks/Song.xyn").is_file());
+    symlink("Song.xyn", folder.0.join("Link.xyn")).unwrap();
+    fail(
+        &mut session,
+        "no-follow",
+        "project.open",
+        json!({"path":"Link.xyn"}),
+        ErrorCode::PermissionDenied,
+    );
+}

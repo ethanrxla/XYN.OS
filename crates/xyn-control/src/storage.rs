@@ -250,7 +250,15 @@ impl ProjectStore for RootedProjectStore {
     ) -> io::Result<Box<dyn ProjectFileAccess>> {
         bundle::checkpoint_path(path)?;
         let (dir, name) = self.parent(path)?;
-        let is_bundle = name.ends_with(".xyn");
+        let is_bundle = match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+                FileType::RegularFile => false,
+                FileType::Directory if name.ends_with(".xyn") && name != ".xyn" => true,
+                _ => return Err(untrusted_path()),
+            },
+            Err(Errno::NOENT) => false,
+            Err(err) => return Err(path_error(err)),
+        };
         let (dir, name) = if is_bundle {
             let bundle_dir = bundle::bundle_directory(&dir, name)?;
             let _ = bundle::history_directory(&bundle_dir)?;

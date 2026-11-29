@@ -631,7 +631,7 @@ impl<E: EngineControl> Session<E> {
                 session
                     .engine
                     .restore_open_project(&bundle::engine_payload(&recovered.project)?)?;
-                session.bundle_origin = active.path.ends_with(".xyn").then(|| active.path.clone());
+                session.bundle_origin = active.files.is_bundle().then(|| active.path.clone());
                 session.launches = launch::LaunchSchedule::default();
                 let mut journal = recovered.journal;
                 let mut warning = recovered.warning;
@@ -707,7 +707,7 @@ impl<E: EngineControl> Session<E> {
         }
         let coverage = active.journal.as_ref().and_then(Journal::coverage);
         let bytes = checkpoint::encode(&self.project, self.revision, coverage)?;
-        if active.path.ends_with(".xyn") {
+        if active.files.is_bundle() {
             let environment = self.environment(&self.project)?;
             active
                 .files
