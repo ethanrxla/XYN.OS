@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "pluginId": "fixture:orbit-compressor",
+  "displayName": "Orbit Fixture Compressor",
+  "role": "compressor",
+  "compatiblePluginVersions": ["1.0.0", "1.1.0"],
+  "instanceScope": "track",
+  "mcpParameterControl": true,
+  "inputs": [
+    {"bus": 0, "name": "Main", "kind": "main", "channels": 2},
+    {"bus": 1, "name": "Auxiliary", "kind": "auxiliary", "channels": 2},
+    {"bus": 0, "name": "Detector", "kind": "sidechain", "channels": 2}
+  ],
+  "parameters": {
+    "threshold": {"displayName": "Threshold", "unit": "dB", "min": -48, "max": 0, "type": "continuous", "conversion": "linear"},
+    "ratio": {"displayName": "Ratio", "unit": "ratio", "min": 1, "max": 9, "type": "continuous", "conversion": "linear"},
+    "attack": {"displayName": "Attack", "unit": "ms", "min": 1, "max": 100, "type": "continuous", "conversion": "logarithmic"},
+    "mix": {"displayName": "Mix", "unit": "percent", "min": 0, "max": 100, "type": "continuous", "conversion": "linear"}
+  }
+}
