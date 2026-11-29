@@ -306,7 +306,7 @@ impl SealedExport<'_> {
         name: &OsStr,
         format: WavFormat,
     ) -> Result<ExportReport, ExportError> {
-        self.write_inner(directory, name, format, |from, to| fs::rename(from, to))
+        self.write_inner(directory, name, format, publish_wav)
     }
 
     fn write_inner(
@@ -314,9 +314,14 @@ impl SealedExport<'_> {
         directory: &Path,
         name: &OsStr,
         format: WavFormat,
-        publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+        publish: impl FnOnce(&Path, &Path, bool) -> io::Result<()>,
     ) -> Result<ExportReport, ExportError> {
-        self.export.access.check_authority()?;
+        let publication = self
+            .export
+            .access
+            .authority
+            .map(|authority| authority.publication().ok_or(ExportError::PermissionDenied))
+            .transpose()?;
         let path = destination_name(name)?;
         let dir = File::open(directory)?;
         if !dir.metadata()?.is_dir() {
@@ -359,9 +364,22 @@ impl SealedExport<'_> {
         )?;
         writer.flush()?;
         writer.get_ref().sync_all()?;
-        export.access.check_authority()?;
-        publish(&temp.0, &target)?;
+        if publication.as_ref().is_some_and(|lease| !lease.allowed()) {
+            return Err(ExportError::PermissionDenied);
+        }
+        publish(&temp.0, &target, publication.is_some())?;
+        drop(temp);
+        if let Some(lease) = &publication
+            && !lease.allowed()
+        {
+            return withdraw(&target, &dir, lease);
+        }
         dir.sync_all()?;
+        if let Some(lease) = &publication
+            && !lease.allowed()
+        {
+            return withdraw(&target, &dir, lease);
+        }
         Ok(ExportReport {
             frames: export.end - export.start,
             sample_rate: export.sample_rate,
@@ -369,6 +387,31 @@ impl SealedExport<'_> {
             disconnect: self.disconnect,
         })
     }
+}
+
+fn publish_wav(from: &Path, to: &Path, managed: bool) -> io::Result<()> {
+    if managed {
+        // A withdrawable publication must not replace the caller's earlier export.
+        // A same-directory hard link publishes the complete inode without clobbering.
+        fs::hard_link(from, to)
+    } else {
+        fs::rename(from, to)
+    }
+}
+
+fn withdraw<T>(
+    target: &Path,
+    directory: &File,
+    lease: &crate::policy::Publication<'_>,
+) -> Result<T, ExportError> {
+    match fs::remove_file(target) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    directory.sync_all()?;
+    lease.withdraw();
+    Err(ExportError::PermissionDenied)
 }
 
 fn destination_name(name: &OsStr) -> Result<&Path, ExportError> {
@@ -565,10 +608,10 @@ mod tests {
                     directory,
                     OsStr::new("clip.wav"),
                     WavFormat::Pcm24,
-                    |from, to| {
+                    |from, to, managed| {
                         entered_tx.send(()).unwrap();
                         release_rx.recv().unwrap();
-                        fs::rename(from, to)
+                        publish_wav(from, to, managed)
                     },
                 )
             });
@@ -580,10 +623,77 @@ mod tests {
             let revoked = revoked_rx.recv_timeout(Duration::from_secs(2));
             let pushed = producer.push(2, &[1.0]);
             release_tx.send(()).unwrap();
-            let _publication = writer.join().unwrap();
+            assert!(matches!(
+                writer.join().unwrap(),
+                Err(ExportError::PermissionDenied)
+            ));
             assert!(revoked.is_ok());
             assert_eq!(pushed, PushOutcome::PermissionDenied);
         });
+    }
+
+    #[test]
+    fn expiry_during_publication_withdraws_file_and_audits() {
+        use crate::{
+            PushOutcome,
+            policy::{AuditKind, SourceId},
+        };
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let dir = Directory::new();
+        let (mut registry, grant) = managed_source();
+        let mut session = registry.session(SourceId(1)).unwrap();
+        let (mut producer, worker) = session.split();
+        assert_eq!(producer.push(1, &[0.5]), PushOutcome::Queued);
+        let sealed = seal_first(worker);
+        thread::scope(|scope| {
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let directory = &dir.0;
+            let writer = scope.spawn(move || {
+                sealed.write_inner(
+                    directory,
+                    OsStr::new("clip.wav"),
+                    WavFormat::Pcm24,
+                    |from, to, managed| {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        publish_wav(from, to, managed)
+                    },
+                )
+            });
+            entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(producer.push(10, &[1.0]), PushOutcome::PermissionDenied);
+            grant.grant(10, None).unwrap();
+            release_tx.send(()).unwrap();
+            assert!(matches!(
+                writer.join().unwrap(),
+                Err(ExportError::PermissionDenied)
+            ));
+        });
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+        assert_eq!(
+            registry.audit().last().unwrap().kind,
+            AuditKind::PublicationWithdrawn
+        );
+    }
+
+    #[test]
+    fn managed_withdrawal_cannot_clobber_an_existing_file() {
+        use crate::policy::SourceId;
+
+        let dir = Directory::new();
+        let target = dir.0.join("clip.wav");
+        fs::write(&target, b"prior export").unwrap();
+        let (mut registry, _) = managed_source();
+        let mut session = registry.session(SourceId(1)).unwrap();
+        let (mut producer, worker) = session.split();
+        producer.push(1, &[0.5]);
+        let result = seal_first(worker).write(&dir.0, OsStr::new("clip.wav"), WavFormat::Pcm24);
+        assert!(
+            matches!(result, Err(ExportError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists)
+        );
+        assert_eq!(fs::read(target).unwrap(), b"prior export");
     }
 
     #[test]
@@ -768,7 +878,7 @@ mod tests {
             &directory.0,
             OsStr::new("clip.wav"),
             WavFormat::Pcm24,
-            |_, _| {
+            |_, _, _| {
                 Err(io::Error::other(
                     "simulated failure immediately before rename",
                 ))

@@ -57,6 +57,7 @@ pub enum AuditKind {
     Cleared,
     Grant { expires: Option<u64> },
     Revoked,
+    PublicationWithdrawn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,9 +86,29 @@ pub enum PolicyError {
 pub(crate) struct Authority {
     descriptor: Descriptor,
     deadline: AtomicU64,
+    revocation: AtomicU64,
     callback_tick: AtomicU64,
     control_tick: AtomicU64,
     audit: Arc<Mutex<Audit>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Publication<'a> {
+    authority: &'a Authority,
+    deadline: u64,
+    revocation: u64,
+}
+
+impl Publication<'_> {
+    pub(crate) fn allowed(&self) -> bool {
+        (self.deadline == u64::MAX || self.authority.now() < self.deadline)
+            && self.authority.allowed()
+            && self.authority.revocation.load(Ordering::Acquire) == self.revocation
+    }
+
+    pub(crate) fn withdraw(&self) {
+        self.authority.record(AuditKind::PublicationWithdrawn);
+    }
 }
 
 impl Authority {
@@ -100,6 +121,15 @@ impl Authority {
     pub(crate) fn allowed(&self) -> bool {
         let deadline = self.deadline.load(Ordering::Acquire);
         deadline == u64::MAX || self.now() < deadline
+    }
+
+    pub(crate) fn publication(&self) -> Option<Publication<'_>> {
+        let publication = Publication {
+            authority: self,
+            revocation: self.revocation.load(Ordering::Acquire),
+            deadline: self.deadline.load(Ordering::Acquire),
+        };
+        publication.allowed().then_some(publication)
     }
 
     fn tick(&self, tick: u64) {
@@ -149,10 +179,13 @@ impl GrantHandle {
     pub fn revoke(&self, now: u64) {
         let authority = &self.0;
         authority.deadline.store(0, Ordering::Release);
+        authority.revocation.fetch_add(1, Ordering::AcqRel);
         authority.tick(now);
         let guard = authority.audit.lock().unwrap();
-        // Order concurrent grant decisions with their audit entries.
-        authority.deadline.store(0, Ordering::Release);
+        // A concurrent grant may have re-opened the gate before we took the audit lock.
+        if authority.deadline.swap(0, Ordering::AcqRel) != 0 {
+            authority.revocation.fetch_add(1, Ordering::AcqRel);
+        }
         authority.append(guard, AuditKind::Revoked);
     }
 
@@ -206,6 +239,7 @@ impl<const N: usize> PolicyRegistry<N> {
             } else {
                 u64::MAX
             }),
+            revocation: AtomicU64::new(0),
             callback_tick: AtomicU64::new(0),
             control_tick: AtomicU64::new(0),
             audit: self.audit.clone(),

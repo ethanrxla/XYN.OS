@@ -59,16 +59,22 @@ the usable portion of any earlier copied segment that expired. Send the
 `SealedExport` to an I/O thread for `write`. It writes `WavFormat::Float32`
 or `Pcm24` with silence for lost frames. `ExportReport` includes sample rate,
 frame count, `Gap` ranges and disconnect marker. The directory is pinned on
-Linux and the destination must be one filename. A synced same-directory temp
-file is renamed atomically, followed by a directory sync. An abrupt process
-kill can leave the private temporary file.
+Linux and the destination must be one filename. A synced temporary WAV is
+published atomically in the same directory, followed by a directory sync.
+Managed writes use a hard link and require a new filename. Unmanaged writes
+use rename. An abrupt process kill can leave a private temporary file.
 
 `ExportError` covers permission, invalid or future range, size limit, wrong
 source, clear during copy, incomplete copy, path escape, budget and I/O.
-Managed exports require a live grant at start, copy, seal and publication.
-Re-grant permits export of retained frames. Frames withheld during revocation
-remain gaps. Writing is O(selected samples + gaps) and never runs on the
-capture callback.
+A managed save checks the grant at start, copy and seal. The grant active
+when WAV writing starts must remain valid through publication. Revocation
+closes the deadline before taking the audit lock, so the next callback stops
+capturing without waiting for file I/O. If consent ends during publication,
+the writer removes its published file, syncs the directory, records
+`AuditKind::PublicationWithdrawn` and returns `ExportError::PermissionDenied`.
+A later grant permits a new save of retained authorized frames. Frames
+withheld during revocation remain gaps. Writing is O(selected samples + gaps)
+on an I/O thread.
 
 Open decisions for the architect include the Control API and indicator
 subscription, adapter identity and tick authority, PipeWire tap consent
