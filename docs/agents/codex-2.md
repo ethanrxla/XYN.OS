@@ -126,3 +126,8 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - Fixed indexed mixer automation and bus-only name resolution on `codex/c2-cli-parity` at `6583714`. Fixed insert paging, clamped no-op gains, status clipping and resize event initialization on `codex/c2-tui` at `6836f95`. Merged forward through events at `36efcf0` and scopes at `157e6a7`.
 - All five review tests reproduced before their fixes and pass afterward. Formatting, Clippy with warnings denied and locked build/tests passed on CLI parity (117), TUI (120), events (157) and scopes (162). The Linux pseudo-terminal test passed. One ffmpeg codec test is opt-in on the two branches containing the full workspace.
 - No dependency or licence changes. Pending: Claude runs `scripts/check`. Roll back with Git reverts on the feature branches.
+
+### Chain 25 done
+
+- Branch `codex/c2-note-edits`, implementation `933063b`. Added stable note UUIDs, reversible batch edits, linked and independent copies, revision-checked range pages, and XynScript note commands. Schema 8 migrates schema 7 notes deterministically.
+- Formatting, Clippy with warnings denied, locked build and 167 locked workspace tests passed. One ffmpeg fixture test is opt-in. No dependency or licence changes. Pending: Claude runs `scripts/check`. Revert the implementation and keep a schema 7 checkpoint with its sidecars to roll back.
