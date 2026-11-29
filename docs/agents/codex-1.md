@@ -38,3 +38,7 @@ Effect chain edits retain stable instance IDs and use zero-based processing slot
 ### Chain 02 done
 
 `codex/c1-transactions`, implementation `bef7353`. Updated protocol routes, session, project validation, MCP schema, mock tests and contract. Fmt and Clippy exited 0. All 18 locked tests passed. Pending: Claude runs `scripts/check`. The adapter now needs an atomic batch operation. No new dependencies.
+
+### Chain 03 done
+
+`codex/c1-undo-redo`, implementation `8874401`. Added history module, protocol routes, session and MCP changes, mock tests and contract. The adapter now needs atomic snapshot restore. No new dependency. Fmt and Clippy exited 0. All 20 locked tests passed. Pending: Claude runs `scripts/check`.

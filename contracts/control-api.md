@@ -74,3 +74,9 @@ This branch tests against a mock adapter. A production engine or RXLA MCP adapte
 Send `project.transaction` with an envelope `transactionId` and an `args.commands` array of objects containing `command` and optional `args`. The MCP tool takes `transactionId` alongside `commands`. Transactions contain 1–32 reversible edits and remain subject to the 8192-byte mutation receipt limit. Queries and nested transactions are rejected. Failures tied to an edit include its zero-based index in the structured error's message as `command[index]`.
 
 The session validates the entire batch on one staged project. The adapter receives it once through `EngineControl::apply_transaction` and must either apply the entire batch or leave its state unchanged. The revision advances once on success. Retries use the same request ID and identical envelope.
+
+### Reversible history
+
+`project.undo` and `project.redo` accept empty arguments. `project.get` reports `undoDepth` and `redoDepth`. History retains up to 16 revisions. Each applied edit or transaction stores one reversible record and a new edit clears redo. Consecutive gain-only `track.set` or `fx.setParam` edits with the same explicit `gestureId` and target share one undo record. Each acknowledgment still advances the revision. Undo and redo require the adapter to atomically restore the validated prior or next snapshot through `EngineControl::restore_project`.
+
+`track.remove` accepts `trackId` and requires all incoming and outgoing routes, including plugin and sidechain inputs, to be disconnected first. Undo restores the removed track and effects under their original IDs.

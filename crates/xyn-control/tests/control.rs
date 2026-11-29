@@ -47,6 +47,10 @@ impl EngineControl for MockEngine {
         Ok(())
     }
 
+    fn restore_project(&mut self, _: &Value) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn plugin_parameters(&mut self, _: &PluginInstance) -> Result<Vec<PluginParameter>, Error> {
         Ok(vec![PluginParameter {
             parameter_id: "dust".into(),
@@ -305,7 +309,7 @@ fn rejects_stale_revisions_and_replays_a_mutation_only_once() {
         1,
     );
     failed(
-        invoke(&mut session, "unsupported", "track.remove", json!({})),
+        invoke(&mut session, "unsupported", "track.clone", json!({})),
         ErrorCode::Unsupported,
         1,
     );
@@ -588,4 +592,146 @@ fn transactions_apply_once_or_fail_with_the_command_index() {
             .unwrap()["tracks"][DRUMS]["effects"][SNARE]["parameters"]["dust"],
         0.5
     );
+}
+
+#[test]
+fn history_roundtrips_each_edit_and_clears_redo_on_new_work() {
+    let mut session = Session::new(MockEngine::default());
+    let mut serial = 0;
+    let mut call = |route, args| {
+        serial += 1;
+        invoke(&mut session, &format!("history-{serial}"), route, args)
+    };
+    let model = |response: Response| {
+        let result = response.result.unwrap();
+        json!({"tracks": result["tracks"], "routes": result["routes"]})
+    };
+    for (route, args) in [
+        ("track.create", json!({"trackId":DRUMS,"name":"Drums"})),
+        ("track.set", json!({"trackId":DRUMS,"gainDb":-6})),
+        (
+            "fx.add",
+            json!({"trackId":DRUMS,"instanceId":SNARE,"pluginId":"mock"}),
+        ),
+        (
+            "fx.add",
+            json!({"trackId":DRUMS,"instanceId":BASS_FX,"pluginId":"mock"}),
+        ),
+        (
+            "fx.move",
+            json!({"trackId":DRUMS,"instanceId":SNARE,"slot":1}),
+        ),
+        (
+            "fx.setParam",
+            json!({"trackId":DRUMS,"instanceId":SNARE,"parameterId":"dust","value":0.5}),
+        ),
+        (
+            "fx.bypass",
+            json!({"trackId":DRUMS,"instanceId":SNARE,"bypass":true}),
+        ),
+        (
+            "route.connect",
+            json!({"routeId":ROUTE_A,"source":{"kind":"device","deviceId":"mock","channel":0},"destination":{"kind":"track","trackId":DRUMS,"channel":0}}),
+        ),
+        ("route.disconnect", json!({"routeId":ROUTE_A})),
+        ("fx.remove", json!({"trackId":DRUMS,"instanceId":SNARE})),
+        ("track.remove", json!({"trackId":DRUMS})),
+    ] {
+        let before = model(call("project.get", json!({})));
+        let edit = call(route, args);
+        assert_eq!(edit.status, Status::Applied, "{edit:?}");
+        let after = model(call("project.get", json!({})));
+        applied(call("project.undo", json!({})), edit.revision + 1);
+        assert_eq!(model(call("project.get", json!({}))), before);
+        applied(call("project.redo", json!({})), edit.revision + 2);
+        assert_eq!(model(call("project.get", json!({}))), after);
+    }
+    assert_eq!(call("project.undo", json!({})).status, Status::Applied);
+    assert_eq!(
+        call("track.set", json!({"trackId":DRUMS,"arm":true})).status,
+        Status::Applied
+    );
+    assert_eq!(
+        call("project.get", json!({})).result.unwrap()["redoDepth"],
+        0
+    );
+}
+
+#[test]
+fn history_coalesces_explicit_gestures_and_bounds_depth() {
+    let mut session = Session::new(MockEngine::default());
+    applied(
+        invoke(
+            &mut session,
+            "create",
+            "track.create",
+            json!({"trackId":DRUMS,"name":"Drums"}),
+        ),
+        1,
+    );
+    applied(
+        invoke(
+            &mut session,
+            "add",
+            "fx.add",
+            json!({"trackId":DRUMS,"instanceId":SNARE,"pluginId":"mock"}),
+        ),
+        2,
+    );
+    for (index, gain) in [-3, -6].into_iter().enumerate() {
+        applied(
+            invoke(
+                &mut session,
+                &format!("gain-{index}"),
+                "track.set",
+                json!({"trackId":DRUMS,"gainDb":gain,"gestureId":"drag"}),
+            ),
+            index as u64 + 3,
+        );
+    }
+    for (index, value) in [0.25, 0.5].into_iter().enumerate() {
+        applied(
+            invoke(
+                &mut session,
+                &format!("fx-{index}"),
+                "fx.setParam",
+                json!({"trackId":DRUMS,"instanceId":SNARE,"parameterId":"dust","value":value,"gestureId":"drag"}),
+            ),
+            index as u64 + 5,
+        );
+    }
+    assert_eq!(
+        invoke(&mut session, "snapshot", "project.get", json!({}))
+            .result
+            .unwrap()["undoDepth"],
+        4
+    );
+    applied(
+        invoke(&mut session, "undo-fx", "project.undo", json!({})),
+        7,
+    );
+    let snapshot = invoke(&mut session, "snapshot", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(
+        snapshot["tracks"][DRUMS]["effects"][SNARE]["parameters"],
+        json!({})
+    );
+    assert_eq!(snapshot["tracks"][DRUMS]["gainDb"], -6.0);
+    for index in 0..20 {
+        applied(
+            invoke(
+                &mut session,
+                &format!("arm-{index}"),
+                "track.set",
+                json!({"trackId":DRUMS,"arm":index % 2 == 0}),
+            ),
+            index + 8,
+        );
+    }
+    let snapshot = invoke(&mut session, "snapshot", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(snapshot["undoDepth"], 16);
+    assert_eq!(snapshot["redoDepth"], 0);
 }
