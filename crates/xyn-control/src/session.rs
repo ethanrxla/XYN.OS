@@ -353,9 +353,12 @@ impl<E: EngineControl> Session<E> {
             ErrorCode::LoadFailed,
             |session, active| {
                 let (checkpoint, bytes) = active.read_recovery_input()?;
-                let (project, revision) = checkpoint::decode(&checkpoint)?;
-                let recovered =
-                    Journal::for_checkpoint(&checkpoint, revision).recover(project, &bytes);
+                let saved = checkpoint::decode(&checkpoint)?;
+                let recovered = Journal::for_checkpoint(&checkpoint, saved.revision).recover(
+                    saved.project,
+                    &bytes,
+                    saved.journal_coverage,
+                );
                 session
                     .engine
                     .restore_project(&project_payload(&recovered.project)?)?;
@@ -401,7 +404,8 @@ impl<E: EngineControl> Session<E> {
                 "destination has a journal; recover it or save to another path",
             ));
         }
-        let bytes = checkpoint::encode(&self.project, self.revision)?;
+        let coverage = active.journal.as_ref().and_then(Journal::coverage);
+        let bytes = checkpoint::encode(&self.project, self.revision, coverage)?;
         if let Err(err) = active.files.replace_checkpoint(&bytes) {
             // A directory sync failure may follow a successful rename. Do not
             // append against a checkpoint whose committed identity is uncertain.

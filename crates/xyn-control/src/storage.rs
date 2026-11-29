@@ -312,19 +312,27 @@ impl WriterLock {
             }
             Err(error) => return Err(error.into()),
         }
-        if file.metadata()?.len() != 0 && !takeover {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "project lock is stale; explicitly set takeOverStaleLock to recover it",
-            ));
+        let initialized = (|| {
+            if file.metadata()?.len() != 0 && !takeover {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "project lock is stale; explicitly set takeOverStaleLock to recover it",
+                ));
+            }
+            // An empty file marks a clean close. Hold the lock on this inode throughout
+            // the session, including marker updates, and never unlink the lock file.
+            let marker = format!("pid {}\n", std::process::id());
+            file.write_all(marker.as_bytes())?;
+            file.set_len(marker.len() as u64)?;
+            file.sync_all()?;
+            directory.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = initialized {
+            // Even a probe that rejects a stale marker temporarily owns the flock.
+            let _ = flock(&file, FlockOperation::Unlock);
+            return Err(err);
         }
-        // An empty file marks a clean close. Hold the lock on this inode throughout
-        // the session, including marker updates, and never unlink the lock file.
-        let marker = format!("pid {}\n", std::process::id());
-        file.write_all(marker.as_bytes())?;
-        file.set_len(marker.len() as u64)?;
-        file.sync_all()?;
-        directory.sync_all()?;
         Ok(Self(file))
     }
 }
@@ -334,6 +342,9 @@ impl Drop for WriterLock {
         if self.0.set_len(0).is_ok() {
             let _ = self.0.sync_all();
         }
+        // Release the open-file-description lock even if a forked process still
+        // has an inherited descriptor pending exec.
+        let _ = flock(&self.0, FlockOperation::Unlock);
     }
 }
 
@@ -418,6 +429,22 @@ impl Drop for TemporaryFile<'_> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn dropping_writer_unlocks_even_with_inherited_descriptor_open() {
+        let path = std::env::temp_dir().join(format!("xyn-writer-drop-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let parent = File::open(&path).unwrap();
+        let writer = WriterLock::acquire(&parent, "project.json", false).unwrap();
+        // A duplicated descriptor and a descriptor inherited during fork own the
+        // same open file description and keep its flock alive until explicit unlock.
+        let inherited = writer.0.try_clone().unwrap();
+        drop(writer);
+        let reopened = WriterLock::acquire(&parent, "project.json", false);
+        drop(inherited);
+        fs::remove_dir_all(path).unwrap();
+        assert!(reopened.is_ok(), "{reopened:?}");
+    }
 
     #[test]
     fn interruption_after_temp_sync_preserves_the_previous_file() {

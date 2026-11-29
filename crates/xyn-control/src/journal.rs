@@ -21,6 +21,16 @@ struct CheckpointId {
     checksum: u32,
 }
 
+/// Proof that the immediately preceding journal is represented in a checkpoint.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct JournalCoverage {
+    checkpoint: CheckpointId,
+    last_revision: u64,
+    bytes: usize,
+    checksum: u32,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Record<P> {
@@ -44,6 +54,7 @@ pub(crate) struct Journal {
     revision: u64,
     bytes: usize,
     records: usize,
+    prefix_checksum: u32,
     write_failed: bool,
 }
 
@@ -65,6 +76,7 @@ impl Journal {
             revision,
             bytes: 0,
             records: 0,
+            prefix_checksum: 0,
             write_failed: false,
         }
     }
@@ -79,6 +91,15 @@ impl Journal {
 
     pub fn valid_bytes(&self) -> usize {
         self.bytes
+    }
+
+    pub fn coverage(&self) -> Option<JournalCoverage> {
+        (self.records != 0).then_some(JournalCoverage {
+            checkpoint: self.checkpoint,
+            last_revision: self.revision,
+            bytes: self.bytes,
+            checksum: self.prefix_checksum,
+        })
     }
 
     pub fn mark_write_failed(&mut self) {
@@ -125,12 +146,18 @@ impl Journal {
         }
         self.revision = revision;
         self.bytes += bytes.len();
+        self.prefix_checksum = extend_checksum(self.prefix_checksum, bytes);
         self.records += 1;
         Ok(())
     }
 
     /// Replay a validated prefix in O(bytes + sum of model validation costs).
-    pub fn recover(mut self, mut project: Project, bytes: &[u8]) -> Recovery {
+    pub fn recover(
+        mut self,
+        mut project: Project,
+        bytes: &[u8],
+        coverage: Option<JournalCoverage>,
+    ) -> Recovery {
         let mut warning = None;
         let mut trim_tail = false;
         for line in bytes.split_inclusive(|&byte| byte == b'\n') {
@@ -146,6 +173,7 @@ impl Journal {
                             bytes,
                             record.checkpoint,
                             self.checkpoint.revision,
+                            coverage,
                         )
                     {
                         self.mark_write_failed();
@@ -161,6 +189,7 @@ impl Journal {
                     project = updated;
                     self.revision = revision;
                     self.bytes += line.len();
+                    self.prefix_checksum = extend_checksum(self.prefix_checksum, line);
                     self.records += 1;
                 }
                 Err(reason) => {
@@ -208,8 +237,21 @@ impl Journal {
 
 /// O(journal bytes). A durable checkpoint may already cover the old journal
 /// after a crash between rename and clearing it.
-fn covered_by_checkpoint(bytes: &[u8], old: CheckpointId, saved_revision: u64) -> bool {
-    if bytes.len() > MAX_JOURNAL_BYTES || old.revision >= saved_revision {
+fn covered_by_checkpoint(
+    bytes: &[u8],
+    old: CheckpointId,
+    saved_revision: u64,
+    coverage: Option<JournalCoverage>,
+) -> bool {
+    let Some(coverage) = coverage else {
+        return false;
+    };
+    if bytes.len() > MAX_JOURNAL_BYTES
+        || old != coverage.checkpoint
+        || bytes.len() != coverage.bytes
+        || checksum(bytes) != coverage.checksum
+        || coverage.last_revision > saved_revision
+    {
         return false;
     }
     let mut previous = old.revision;
@@ -227,7 +269,7 @@ fn covered_by_checkpoint(bytes: &[u8], old: CheckpointId, saved_revision: u64) -
         }
         previous = record.revision;
     }
-    true
+    previous == coverage.last_revision
 }
 
 /// O(record bytes). Verify raw bytes before deserializing.
@@ -276,7 +318,11 @@ fn journal_full() -> Error {
 
 /// CRC-32/ISO-HDLC over exact record bytes, for detection of accidental corruption.
 fn checksum(bytes: &[u8]) -> u32 {
-    let mut crc = !0_u32;
+    extend_checksum(0, bytes)
+}
+
+fn extend_checksum(prefix: u32, bytes: &[u8]) -> u32 {
+    let mut crc = !prefix;
     for &byte in bytes {
         crc ^= u32::from(byte);
         for _ in 0..8 {
@@ -309,8 +355,11 @@ mod tests {
                     },
                 )
                 .unwrap();
-            let recovered =
-                Journal::for_checkpoint(b"test checkpoint", 0).recover(Project::default(), &bytes);
+            let recovered = Journal::for_checkpoint(b"test checkpoint", 0).recover(
+                Project::default(),
+                &bytes,
+                None,
+            );
             assert!(recovered.warning.unwrap().contains("non-edit route"));
             assert!(recovered.trim_tail);
             assert_eq!(recovered.journal.revision(), 0);
