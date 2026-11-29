@@ -12,13 +12,15 @@ audio buffers and engine integration.
 | --- | --- |
 | `BuildHash`, `BuildRecord` | The 32-byte SHA-256 identity includes relative paths and file contents across the bundle. The immutable record holds `hash`, `source_commit`, `format`, `architecture`, `class_uids`, `vendor_version`, `dependencies` and `registered_at`. Formats are `Format::Vst3`, `Clap` and `Lv2`. Registration currently accepts VST3 on `Architecture::X86_64`. |
 | `Limits::default`, `Registry::new` | The defaults are `settle_ticks` 500, `max_pending` 256 and `max_records` 1024. The scanner's `inspection` limits are depth 10, 4096 entries, 256 MiB per file and 256 KiB of moduleinfo. Ticks belong to the caller's monotonic clock. |
-| `Registry::register`, `Metadata`, `Registration` | Register by directory path, format and optional source commit/dependency labels. Require two matching inspections at least `settle_ticks` apart. Return `Pending`, `Registered` with an immutable record or `Existing` for known content. An incomplete or changing bundle resets the settle window. A VST3 requires an x86-64 Linux module and valid moduleinfo. Inspection takes O(bytes + entries log entries). |
+| `Registry::register`, `Metadata`, `Registration` | Register by directory path, format and optional source commit/dependency labels. Require two matching inspections at least `settle_ticks` apart. Return `Pending`, `Registered` with an immutable record or `Existing` for known content. An incomplete or changing bundle resets the settle window. A VST3 requires an x86-64 Linux module and valid moduleinfo in `Contents/Resources` or the legacy location. Inspection takes O(bytes + entries log entries). |
 | `Registry::poll_drop`, `PollResults` | Inspect entries in the caller's drop directory and return path/result pairs. Stage complete bundles elsewhere and publish by atomic rename. It takes O(directory entries log entries + inspected bundle work) and clears observations for removed entries. |
 | `Registry::by_hash`, `by_uid`, `previous_build`, `duplicate_groups`, `DuplicateGroup` | Lookup by hash, iterate by class UID newest-first, or find the predecessor for a class UID. Index setup/lookups use ordered maps. Groups report `class_uid`, `vendor_version` and all member `builds` when different hashes make the same claim. Group iteration costs O(index size + emitted hashes). |
 
 The root `Error` covers `UnsupportedFormat`, `FormatMismatch`, `Inspection`,
-`DropDirectory`, `DropLimit`, `Metadata`, `PendingLimit`, `RecordLimit` and
-`ClockReversed`. Moduleinfo has a version label, 1–512 class entries and
+`DropDirectory`, `DropLimit`, `Metadata`, `PendingLimit`, `RecordLimit`,
+`StorageCapacity` and `ClockReversed`. A terminal metadata rejection
+frees its pending observation. The registry accounts for the exact encoded
+record size before insertion within the 1 MiB persistence budget. Moduleinfo has a version label, 1–512 class entries and
 32-digit hexadecimal class UIDs. Dependency labels are deduplicated and
 capped at 512 entries. Labels are at most 512 bytes and exclude control
 characters. A source commit is 7–64 hexadecimal digits supplied by the
@@ -30,7 +32,8 @@ replacement. Load returns `Load { registry, warning }` and reconstructs the
 indexes and clock epoch. Corrupt, oversized or newer data is preserved in
 a sibling file. `StoreWarning` contains `preserved_name` and `reason`
 (`WarningReason::TooLarge`, `Malformed` or `Version`). `StoreError` covers
-`Io`, `TooLarge` and `Encode`. Save takes O(serialized bytes). Load adds the
+`Io`, `TooLarge`, `Encode` and `RecordCapacity`. A valid file above
+the current record limit stays in place. Save takes O(serialized bytes). Load adds the
 cost of inserting build and class indexes. Pending observations and
 validation reports are session data.
 
@@ -85,13 +88,13 @@ repeats the hashes, rate, block size, channels and seed.
 
 | Public result | Calculation and units |
 | --- | --- |
-| `Latency` | Impulse uses the dominant peak offset in frames. Other signals use normalized absolute cross-correlation over `max_lag_frames` with at most 16 Mi sample comparisons. Record `measured_frames`, `reported_frames` from `reported_latency_frames`, `tolerance_frames` from `latency_tolerance_frames` and optional `mismatch`. An indeterminate measurement leaves comparison unknown. |
+| `Latency` | Impulse uses the dominant peak offset in frames. Other signals use normalized absolute cross-correlation over `max_lag_frames` overlaps of at least two frames, with at most 16 Mi sample comparisons summed across lags. All-zero scores leave the lag unknown. Record `measured_frames`, `reported_frames` from `reported_latency_frames`, `tolerance_frames` from `latency_tolerance_frames` and optional `mismatch`. An indeterminate measurement leaves comparison unknown. |
 | `Sanity` | Counts `nan_samples`, `infinite_samples` and `denormal_samples_after_input`, records the zero-based interleaved `first_nonfinite_sample` and finite `dc_offset_per_channel` in full scale. |
 | `Tail` | Looks after the input end for the last frame at or above positive finite `tail_threshold` in full scale. Nonfinite values prevent settling. `Settled` gives frames and seconds. `Truncated` gives observed frames when the recording ends before a below-threshold tail. |
 | `Bypass`, `Null`, `NullDb` | Optional bypass `output` of the same length uses the level-match `gain_offset_db` before subtraction. `residual_rms` is full scale and `residual_dbfs` is `DbFs` or typed `NegativeInfinity`. Random or nonlinear fixtures require a seed to report a null. |
 
 Impulse, sanity, tail and bypass each take O(samples). Correlation takes
-O((max lag + 1) × compared samples). Scratch space is O(channels).
+O(sum of compared samples across lags). Scratch space is O(channels).
 `measure::Error` covers `InvalidGeometry`, `InvalidThreshold`,
 `InvalidBypass`, `ExcessiveCorrelation` and `NonDeterministicNull`. `measure::Report`
 exposes `latency`, `sanity`, `tail` and `bypass` via `json` and `csv`
@@ -105,7 +108,8 @@ host selects installed tools and configures their runtime paths. `Options`
 accepts optional `strictness` (1–10), `sample_rates_hz` and
 `block_sizes_frames` (at most 16 positive values each), and a nonzero
 `timeout` per supervised process. Help and version probes run before
-validation. Requested options must be advertised as exact flags.
+validation. The SDK usage banner may accompany exit 1, as in SDK 3.8.0.
+Requested options must be advertised as exact flags.
 SDK releases without those flags use their built-in matrix when the
 caller leaves the options absent. The worker stages and verifies the
 input against its registered hash before loading the read-only bundle

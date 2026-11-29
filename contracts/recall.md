@@ -73,8 +73,9 @@ use rename. An abrupt process kill can leave a private temporary file.
 A managed save checks the grant at start, copy and seal. The grant active
 when WAV writing starts must remain valid through publication. Revocation
 closes the deadline before taking the audit lock, so the next callback stops
-capturing without waiting for file I/O. If consent ends during publication,
-the writer removes its published file, syncs the directory, records
+capturing without waiting for file I/O. The post-publication consent check
+runs even when the directory sync fails. If consent has ended, the writer
+removes its published file, syncs the directory, records
 `AuditKind::PublicationWithdrawn` and returns `ExportError::PermissionDenied`.
 A later grant permits a new save of retained authorized frames. Frames
 withheld during revocation remain gaps. Writing is O(selected samples + gaps)

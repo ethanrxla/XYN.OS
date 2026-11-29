@@ -27,7 +27,8 @@ its own worker. These operations belong off the audio callback.
 - `Status` is Running, Cancelling, Succeeded, Cancelled or Quarantined.
   `Failure` reports `Timeout`, `Crash`, `BadExit`, `OutputOverflow`
   (`Output::Stdout` or `Stderr`), `BadManifest`, `SandboxSetup`,
-  `Changed`, `StartChild` or `ProcessIo`. The child prints exactly one
+  `Changed`, `Exec`, `StagingLimit`, `StagingInvalid`, `StagingIo`,
+  `StartChild` or `ProcessIo`. The child prints exactly one
   JSON `Manifest` with `vendor`, `name`, `Format` (`Vst3`, `Clap`,
   `Lv2`), `uid`, `version` and `parameters`. Each `Parameter` has a unique
   `id` and finite values with `min <= default <= max`. Parsing and collection
@@ -40,7 +41,10 @@ an empty environment. The mode is explicit under an ordinary umask. It closes in
 sets no-new-privileges and disables core dumps. The scanner receives null
 stdin, the manifest pipe on stdout and a bounded diagnostics pipe on stderr.
 Only fixed `LANG=C`, `LC_ALL=C` and `TMPDIR=.` values enter the scanner
-environment. The launcher replaces itself with the scanner after setup.
+environment. The launcher replaces itself with the scanner after setup. A private
+close-on-exec channel reports the launcher errno through `Failure::Exec`
+and `Status::LaunchFailed`. That outcome leaves plugin quarantine alone.
+Plugin exits 126 and 127 remain ordinary `BadExit` results.
 
 `sandbox::Config` holds the `launcher`, trusted `library_paths` and
 `resources`. `Config::system` selects existing system library paths.
@@ -88,11 +92,16 @@ takes O(arguments + artifact inspection + captured output).
   symlink entries. It returns `Candidate` records for `.clap` files and
   `Contents/x86_64-linux/*.so` modules in VST3 bundles. A candidate stores the
   module path, optional bundle path, format, `ContentHash` and optional
-  moduleinfo. The SHA-256 VST3 identity includes relative paths and file
-  contents across the complete bundle. CLAP identity uses the single file. Directory walking and hashing cost O(visited entries +
+  moduleinfo. VST3 looks in `Contents/Resources/moduleinfo.json` first and
+  falls back to `Contents/moduleinfo.json` when the first path is absent.
+  The SHA-256 identity includes relative paths and file contents, including
+  both metadata files when present. Discovery and queue staging skip
+  symlinks. Strict Lab inspection rejects bundles containing them. CLAP identity uses the single file. Directory walking and hashing cost O(visited entries +
   bytes read + candidates log candidates). The caller supplies depth, entry,
   file-byte and manifest-byte bounds (`max_depth`, `max_entries`,
-  `max_file_bytes` and `max_moduleinfo_bytes`). `discovery::Error`
+  `max_file_bytes` and `max_moduleinfo_bytes`). The default limits are
+  depth 16, 4,096 entries, 256 MiB per file and 1 MiB for metadata.
+  Bundle inspection and staging cap the total at 512 MiB. `discovery::Error`
   reports `Depth`, `Entries`, `TooLarge`, `InvalidModuleInfo`, path-specific
   `Io`, `UnsafeEntry`, `Changed` or `IncompleteBundle`.
   `decode_moduleinfo` requires a JSON object and returns
@@ -147,10 +156,16 @@ open.
 
 `Supervisor::retry_verified` and verified queue dispatch stage the exact
 module and bundle bytes read for hashing in a private artifact directory.
-The sandbox scans that staged input.
-If the fingerprint differs from the submitted hash, the queue reports Changed
-and saves no result for the stale identity. Discovery skips symlinked
-moduleinfo files. `ScanQueue::reconcile` removes missing non-running
-entries in O((candidates + jobs) log(candidates + jobs + 2)) time. Queue snapshots
+The sandbox scans that staged input. Supply the discovery configuration
+to `retry_verified_with_limits` or `ScanQueue::with_inspection_limits`.
+`run_sandboxed` likewise takes inspection limits with its optional artifact.
+A fingerprint mismatch reports `Changed`. Limit, invalid input and
+I/O failures appear as `PreparationFailed` or queue `StartFailed` with
+`StartError::Stage`. None of these outcomes inserts a plugin quarantine
+record. `Completion::launched` records whether the supervisor created a
+launcher child, which is when the batch start budget is charged.
+`ScanQueue::reconcile` removes missing non-running entries and their
+supervisor completion and quarantine history in
+O((candidates + jobs) log(candidates + jobs + 2)) time. Queue snapshots
 retain pending order, consult completed children before saving, and spend the
 state file budget on waiting and quarantined entries before known-good caches.

@@ -83,6 +83,8 @@ The `patch` module implements batch and destination validation.
 `Plan` exposes `operations`, a list of `Operation` removals and additions.
 `apply_to` updates a matching in-memory snapshot and returns `StaleSnapshot`
 if the base changed. It costs O(snapshot size + operations log links).
+When ambiguous member edges exist, it also revalidates the target topology
+before applying any operation, including for snapshots with equal observations.
 
 `ChannelMap` describes `Direct` indices, `DuplicateMono` or
 `AverageStereo`. `ChannelError` identifies `UnknownOutputLayout`,
@@ -131,7 +133,8 @@ affected streams and routes. Output holds are immediate policy decisions,
 including during recording. `set_auto_restore` stores an opt-in per
 device in memory. While a device is present, the union of seen routes
 survives link-first and node-first teardown. `forget_route` removes an
-explicit user disconnect from remembered routes. Reappearing devices wait
+explicit user disconnect from remembered routes. Use `apply_user_patch`
+to apply a user plan and forget its deleted routes together. Reappearing devices wait
 for their ports and matching hardware endpoints before a restore can be
 offered. An offer is emitted at most once per route for the return.
 
@@ -172,8 +175,11 @@ observations. `stats::Error` covers `TooLarge`, `Utf8`, unsupported
 `Shape` and `Json` line/column. Parsing takes linear time and space in the input size. The batch parser understands the fixed-width FORMAT column, synchronous
 and asynchronous followers, and wait/busy units. Its ERR column can follow the driver
 counter for a follower, depending on the source version and available measurements.
-The profiler parser groups driver and follower observations and treats the unsigned
-invalid-counter sentinel as missing. [pw-top source](https://github.com/PipeWire/pipewire/blob/master/src/tools/pw-top.c) · [pw-profiler source](https://github.com/PipeWire/pipewire/blob/master/src/tools/pw-profiler.c)
+Batch time values accept either a decimal point or decimal comma.
+The profiler groups driver and follower observations and treats the unsigned
+invalid-counter sentinel as missing. Some versions, including 1.6.11, emit
+unescaped node names. Invalid JSON is rejected with its position and guidance
+to re-record with a producer that escapes node names. [pw-top source](https://github.com/PipeWire/pipewire/blob/master/src/tools/pw-top.c) · [pw-profiler source](https://github.com/PipeWire/pipewire/blob/master/src/tools/pw-profiler.c)
 
 `History::record` resolves a name only when the sample and graph each identify one
 node, then retains its full stable `NodeKey`. Unmatched and ambiguous names are
@@ -182,7 +188,10 @@ with `MAX_TRACKED_NODES` of 256 and `HISTORY_SAMPLES` of 64 per node. `History::
 iterates from oldest to newest. `Reading` holds `quantum_frames`,
 `sample_rate_hz`, `wait_ns`, `busy_ns`, `latency_seconds`, `driver`, `cycle`
 and a `Source` (Top or Profiler).
-Missing fields remain unset. Driver quantum alone describes the processing period.
+Missing fields remain unset. A profiler driver gets processing geometry
+only from valid clock data. Its latency remains a separate observation.
+Wait and busy require ordered timestamps from the corresponding activation
+phases.
 
 A counter decrease sets `counter_reset` and leaves `xrun_delta` unknown. Source or driver
 changes and missing previous counters also leave the delta unknown. `SameCycle`
