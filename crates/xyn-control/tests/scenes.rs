@@ -543,3 +543,60 @@ fn mixed_capture_rounds_audio_inward_at_fractional_sample_boundaries() {
     drop(session);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn capture_preserves_launched_fade_anchors_in_journal_and_after_trim() {
+    const SOURCE: &str = "00000000-0000-4000-8000-000000000007";
+    let (dir, mut session) = audio_fixture("fades", 48_000);
+    let fades = json!({"fadeIn":{"lengthSamples":300,"curve":"equalPower"},
+        "fadeOut":{"lengthSamples":400,"curve":"linear"}});
+    let mut fade = fades.clone();
+    fade["clipId"] = SOURCE.into();
+    apply(&mut session, "fades", "audioClip.fade", fade);
+    apply(
+        &mut session,
+        "save",
+        "project.save",
+        json!({"path":"base.json"}),
+    );
+    apply(
+        &mut session,
+        "launch",
+        "session.launchScene",
+        json!({"sceneId":SECOND,"quantum":"none"}),
+    );
+    apply(
+        &mut session,
+        "clear-fades",
+        "audioClip.fade",
+        json!({"clipId":SOURCE}),
+    );
+    apply(&mut session, "seek", "transport.seek", json!({"tick":100}));
+    apply(
+        &mut session,
+        "capture",
+        "session.capture",
+        json!({"sinceTick":4,"clipIds":[CAPTURE]}),
+    );
+    let model = apply(&mut session, "project", "project.get", json!({}));
+    let mut wanted = fades;
+    wanted["startSample"] = 150.into();
+    wanted["endSample"] = 2150.into();
+    assert_eq!(model["audioClips"][CAPTURE]["fades"], wanted);
+    assert_eq!(model["audioClips"][CAPTURE]["offsetSamples"], 250);
+    drop(session);
+    let mut reopened =
+        Session::new(Engine::default()).with_project_store(RootedProjectStore::new(&dir).unwrap());
+    apply(
+        &mut reopened,
+        "reopen",
+        "project.open",
+        json!({"path":"base.json"}),
+    );
+    assert_eq!(
+        apply(&mut reopened, "recovered", "project.get", json!({}))["audioClips"][CAPTURE]["fades"],
+        wanted
+    );
+    drop(reopened);
+    std::fs::remove_dir_all(dir).unwrap();
+}

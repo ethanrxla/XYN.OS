@@ -341,7 +341,9 @@ is preserved for recovery.
 ### Assets, audio clips and tempo map
 
 - `asset.register` takes canonical lowercase `sha256`, a root-relative `path`, `sampleRate` (8000–384000 Hz) and positive source `frames`. The control layer checks the actual SHA-256 of a regular file opened without symlinks or traversal under the configured project root. The path limit is 4096 bytes and file limit 1 GiB. This model preview takes audio format metadata from the host and hashes the file without decoding it. Recovery validates registry metadata and references without reading source files. An adapter must check availability and integrity before using an asset.
-- `audioClip.place` takes `clipId`, `trackId`, `assetSha256`, `startSample`, `offsetSamples` and positive `lengthSamples`. All three sample fields are in the asset's sample rate. Placement is absolute elapsed time. Trim replaces offset and length and optionally `startSample`. Split takes `atSample` relative to the clip start and two fresh IDs (`leftClipId`, `rightClipId`). It partitions the timeline and source ranges without dropping or duplicating samples.
+- `audioClip.place` takes `clipId`, `trackId`, `assetSha256`, `startSample`, `offsetSamples` and positive `lengthSamples`. All three sample fields are in the asset's sample rate. Placement is absolute elapsed time. An optional `fades` object carries the
+  existing source anchors `startSample` and `endSample` and their `fadeIn`
+  and `fadeOut` curves. Trim replaces offset and length and optionally `startSample`. Split takes `atSample` relative to the clip start and two fresh IDs (`leftClipId`, `rightClipId`). It partitions the timeline and source ranges without dropping or duplicating samples.
 - `audioClip.fade` replaces both fades (`fadeIn`, `fadeOut`). Supply length and `linear` or `equalPower` curve for each selected fade. The model anchors the envelope to the source bounds at the time of the edit, so trim and split preserve fades at the same source samples. No audio edit writes the asset.
 - `tempoMap.set` replaces the 1–128 ordered `points` starting at tick zero. Each point has `tick`, integer `microsPerQuarter` (150000–3000000) and meter `numerator` (1–32) and `denominator` (power of two up to 32). Default tempo is 120 BPM in 4/4. Tick-to-sample conversion sums exact elapsed time across segments and floors once. Sample-to-tick returns the greatest tick whose mapped sample is at or below the input. Supported sample rates guarantee distinct sample positions per tick. Meter changes do not alter conversion. The existing `clip.place.bar` shorthand retains its fixed 4/4 interpretation. `transport.setTempo` changes only acknowledged transport tempo. The model tempo map is persistent and reversible.
 - Audio clips and tick-based pattern clips share one overlap check per track. Exact rational times let adjacent clips meet without rounding gaps. A tempo edit is refused if it would create an overlap. The check takes O(clips × tempo points + clips log clips), plus map lookups. Split is O(log clips). Both model registries cap their size at 1024 entries.
@@ -549,7 +551,7 @@ the overrides takes O(tracks × log transitions).
 acknowledged timeline, and one fresh ID in `clipIds` per nonempty captured
 segment, in track UUID then time order. It copies the elapsed one-shot portion
 of each source into arrangement clips while preserving source offsets.
-Audio uses the asset and source bounds acknowledged at launch. Capture
+Audio uses the asset, source bounds and anchored fades acknowledged at launch. Capture
 rounds the audio start up and the end down to whole source-rate samples. Pattern clips accept optional `offsetTicks` and
 `lengthTicks` within the pattern. Capture is one reversible edit, subject
 to normal arrangement overlap rules, and journal replay stores its resolved

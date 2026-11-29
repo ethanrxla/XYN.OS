@@ -551,7 +551,13 @@ fn tool(route: &str) -> Value {
             "Place an audio asset slice on a track",
             json!({"clipId":id,"trackId":id,"assetSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                 "startSample":{"type":"integer","minimum":0},"offsetSamples":{"type":"integer","minimum":0},
-                "lengthSamples":{"type":"integer","minimum":1}}),
+                "lengthSamples":{"type":"integer","minimum":1},
+                "fades":{"type":"object","additionalProperties":false,"required":["startSample","endSample"],
+                    "properties":{"startSample":{"type":"integer","minimum":0},
+                        "endSample":{"type":"integer","minimum":1},
+                        "fadeIn":{"anyOf":[fade_schema(),{"type":"null"}]},
+                        "fadeOut":{"anyOf":[fade_schema(),{"type":"null"}]}}}
+            }),
             json!([
                 "clipId",
                 "trackId",
@@ -572,17 +578,11 @@ fn tool(route: &str) -> Value {
             json!({"clipId":id,"leftClipId":id,"rightClipId":id,"atSample":{"type":"integer","minimum":1}}),
             json!(["clipId", "leftClipId", "rightClipId", "atSample"]),
         ),
-        "audioClip.fade" => {
-            let fade = json!({"type":"object","additionalProperties":false,
-            "required":["lengthSamples","curve"],"properties":{
-                "lengthSamples":{"type":"integer","minimum":1},"curve":{"enum":["linear","equalPower"]}
-            }});
-            (
-                "Replace the audio clip's edge fades",
-                json!({"clipId":id,"fadeIn":fade,"fadeOut":fade}),
-                json!(["clipId"]),
-            )
-        }
+        "audioClip.fade" => (
+            "Replace the audio clip's edge fades",
+            json!({"clipId":id,"fadeIn":fade_schema(),"fadeOut":fade_schema()}),
+            json!(["clipId"]),
+        ),
         "automation.setPoints" | "automation.clear" => {
             let target = json!({"oneOf":[
                 {"type":"object","additionalProperties":false,"required":["kind","trackId"],
@@ -770,6 +770,13 @@ fn tool(route: &str) -> Value {
         schema["else"] = json!({"not":{"required":["newPatternId"]}});
     }
     json!({"name": tool_name(route), "description": description, "inputSchema": schema})
+}
+
+fn fade_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,
+        "required":["lengthSamples","curve"],"properties":{
+            "lengthSamples":{"type":"integer","minimum":1},"curve":{"enum":["linear","equalPower"]}
+    }})
 }
 
 fn port_schema(source: bool) -> Value {

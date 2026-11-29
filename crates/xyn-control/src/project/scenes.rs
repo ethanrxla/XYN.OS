@@ -329,6 +329,7 @@ impl Project {
                         start_sample,
                         offset_samples: clip.offset_samples + offset,
                         length_samples: length,
+                        fades: clip.fades,
                     })
                 }))
             }
