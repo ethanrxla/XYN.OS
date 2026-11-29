@@ -35,3 +35,12 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - Reused serde 1.0.229 and serde_json 1.0.154 (MIT OR Apache-2.0). Added rustix 1.1.6 and linux-raw-sys 0.12.1 (MIT OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception). Added locked transitive bitflags 2.13.2, errno 0.3.15, libc 0.2.191, windows-link 0.2.1 and windows-sys 0.61.2 (all MIT OR Apache-2.0). Checked the locked crate license declarations for AGPL-3.0-or-later compatibility.
 - Pending: Claude runs scripts/check and VM validation and opens the stacked draft PR for architect review.
 - Roll back by reverting the implementation and notes commits.
+
+## Prompt 08 — done, 2026-11-29
+
+- Branch `codex/c3-patch-plan`. Implementation commit `b4f95bf`. The Trace review fixes are in `aba02e4` on `codex/c3-trace-graph` and were merged into `codex/c3-plugin-scan` before branching. The stack includes `main` at `78e39f4` and preserves the Recall drop-order fix.
+- Rust 1.99.1 on Codex Cloud. `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` passed. `cargo test --workspace --locked` passed 169 tests with zero failures and one pre-existing ignored FFmpeg fixture test. `cargo test -p xyn-trace --locked` passed nine tests on the Trace review branch and 16 on the final Patch branch. The cycle property check also passed with `PROPTEST_CASES=4096`.
+- Reused the workspace's locked `proptest 1.12.0` (MIT OR Apache-2.0) as a Trace dev-dependency with the same features. No new locked packages. The hand-written PipeWire fixtures are CC0-1.0.
+- Stable identity and ambiguity handling are documented in `contracts/trace.md`. The planner emits removals first, validates incremental cycle safety, and requires exact source consent for sensitive or unknown sources connected directly to Recall. Observed links are treated as instantaneous. A validated edit may request a positive delay for a future adapter to implement.
+- Pending: Claude runs `scripts/check`, Nix lint and VM validation and opens the stacked draft PR for architect review. Live PipeWire application and delayed-feedback protection were not exercised.
+- Roll back Patch by reverting its notes and implementation commits. The Trace identity fix is a separate commit on the preceding branch.
