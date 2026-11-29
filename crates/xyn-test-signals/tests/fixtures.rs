@@ -265,3 +265,75 @@ fn cli_regenerates_manifest_and_refuses_a_bad_hash_before_replacement() {
         bad.sha256
     );
 }
+
+#[test]
+fn cli_rejects_fixture_and_sidecar_recipe_collisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = serde_json::to_vec(&wav(Audio::Silence, 480)).unwrap();
+    for (input, output) in [("tone.wav", "tone.wav"), ("tone.wav.json", "tone.wav")] {
+        let input = dir.path().join(input);
+        fs::write(&input, &data).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_xyn-signal"))
+            .arg(&input)
+            .arg(dir.path().join(output))
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("collides"));
+        assert_eq!(fs::read(input).unwrap(), data);
+    }
+}
+
+#[test]
+fn cli_regeneration_accepts_its_own_sidecar_but_not_the_fixture_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("tone.wav");
+    let manifest = generate(&output, &wav(Audio::Silence, 480)).unwrap();
+    let sidecar = manifest_path(&output);
+    let run = |input: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_xyn-signal"))
+            .arg("--regenerate")
+            .arg(input)
+            .arg(&output)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&sidecar).status.success());
+    let restored: Manifest = serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
+    assert_eq!(restored, manifest);
+    let data = fs::read(sidecar).unwrap();
+    fs::write(&output, &data).unwrap();
+    let result = run(&output);
+    assert!(!result.status.success());
+    assert_eq!(fs::read(output).unwrap(), data);
+}
+
+#[test]
+fn cli_replays_unedited_high_precision_sine_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let recipe = dir.path().join("recipe.json");
+    let output = dir.path().join("tone.wav");
+    let copy = dir.path().join("copy.wav");
+    fs::write(&recipe, br#"{"format":"wav","sampleRate":48000,"channels":1,"frames":48000,"levelDbfs":-18,"generator":{"kind":"sine","hz":999.99999999999529}}"#).unwrap();
+    let tool = env!("CARGO_BIN_EXE_xyn-signal");
+    assert!(
+        Command::new(tool)
+            .arg(recipe)
+            .arg(&output)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let replay = Command::new(tool)
+        .arg("--regenerate")
+        .arg(manifest_path(&output))
+        .arg(&copy)
+        .output()
+        .unwrap();
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(fs::read(output).unwrap(), fs::read(copy).unwrap());
+}

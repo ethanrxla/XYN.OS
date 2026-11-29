@@ -138,8 +138,11 @@ fn run_with_staging_limit(options: Options, stage_bytes: usize) -> Result<()> {
     let mut report_path = options.output.as_os_str().to_owned();
     report_path.push(".json");
     let report_path = PathBuf::from(report_path);
+    let mut rejected_path = options.output.as_os_str().to_owned();
+    rejected_path.push(".rejected.json");
+    let rejected_path = PathBuf::from(rejected_path);
     let root = parent.canonicalize()?;
-    for destination in [&options.output, &report_path] {
+    for destination in [&options.output, &report_path, &rejected_path] {
         let name = destination.file_name().ok_or("output must name a file")?;
         let canonical = root.join(name);
         if inputs.contains(&canonical)
@@ -200,18 +203,24 @@ fn run_with_staging_limit(options: Options, stage_bytes: usize) -> Result<()> {
     // Staging and measurement finish before taking the directory lock.
     let directory = File::open(parent)?;
     rustix::fs::flock(&directory, rustix::fs::FlockOperation::LockExclusive)?;
-    staged_report.persist(&report_path)?;
     if report.clipped && !options.allow_clip {
+        staged_report.persist(&rejected_path)?;
         directory.sync_all()?;
         return Err(format!(
             "render clipped ({} full-scale samples, true peak {:.6}); see {}",
             report.clipped_samples,
             report.true_peak,
-            report_path.display()
+            rejected_path.display()
         )
         .into());
     }
+    staged_report.persist(&report_path)?;
     staged_wav.persist(&options.output)?;
+    match std::fs::remove_file(&rejected_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     directory.sync_all()?;
     Ok(())
 }
