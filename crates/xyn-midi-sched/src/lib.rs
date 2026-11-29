@@ -406,7 +406,7 @@ impl Scheduler {
     /// is controlled separately by play/stop/seek and the loop.
     ///
     /// O(spans * log(events + 1) + visited events + emitted releases)
-    /// time, plus O(active notes) per All Notes Off. Uses O(1) scratch memory. No allocation, locks or syscalls.
+    /// time, plus O(active notes) for preflight and per All Notes Off. Uses O(1) scratch memory. No allocation, locks or syscalls.
     /// An insufficient mandatory output buffer leaves the block untouched.
     pub fn process_block(
         &mut self,
@@ -501,7 +501,8 @@ impl Scheduler {
                         ..
                     } => {
                         if controller == 123 {
-                            self.clear_channel(channel);
+                            pending_prior_releases = pending_prior_releases
+                                .saturating_sub(self.clear_channel(channel, span.start));
                         }
                         self.pedals.apply(event.message);
                     }
@@ -542,7 +543,7 @@ impl Scheduler {
             let first = index == 0;
             let release_prior = self.release_pending || span.wrap_before || span.wrap_after;
             let mut clears = [None; 16];
-            if first && !self.release_pending && !span.wrap_before && span.wrap_after {
+            if first && !self.release_pending && !span.wrap_before {
                 for position in self.event_range(span) {
                     if let Message::ControlChange {
                         channel,
@@ -554,6 +555,13 @@ impl Scheduler {
                     }
                 }
             }
+            // Each active note on a cleared channel earns one credit,
+            // whether it first leaves by a scheduled off or by CC 123.
+            prior_releases += self
+                .active
+                .iter()
+                .filter(|note| clears[usize::from(note.channel)].is_some())
+                .count();
             if first && !self.release_pending && release_prior {
                 required = required.saturating_add(
                     self.active
@@ -576,7 +584,7 @@ impl Scheduler {
                             && !span.wrap_before
                             && self.slots[origin].is_some()
                             && clear.is_none_or(|clear| position < clear);
-                        prior_releases += usize::from(prior);
+                        prior_releases += usize::from(prior && clear.is_none());
                         prior && (!release_prior || clear.is_some())
                     }),
                     Message::ControlChange { .. } => {
@@ -591,15 +599,18 @@ impl Scheduler {
     }
 
     // O(active notes). Each removal updates the reverse slot index.
-    fn clear_channel(&mut self, channel: u8) {
+    fn clear_channel(&mut self, channel: u8, span_start: u64) -> usize {
         let mut index = 0;
+        let mut cleared_prior = 0;
         while let Some(note) = self.active.get(index) {
             if note.channel == channel {
+                cleared_prior += usize::from(note.started < span_start);
                 self.remove_sounding(note.id);
             } else {
                 index += 1;
             }
         }
+        cleared_prior
     }
 
     fn remove_sounding(&mut self, id: usize) -> Option<Sounding> {

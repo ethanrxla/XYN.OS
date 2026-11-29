@@ -372,3 +372,40 @@ fn channel_clear_before_wrap_needs_no_individual_release_slots() {
         ]
     );
 }
+
+#[test]
+fn channel_clear_credits_prior_notes_without_double_counting_offs() {
+    let other = Event {
+        tick: 4,
+        message: Message::NoteOn {
+            channel: 1,
+            key: 62,
+            velocity: 96,
+        },
+    };
+    let mut slots = [ScheduledEvent::default(); 2];
+    let mut s = scheduler(vec![on(0, 60), on(0, 61), other, cc(5, 123, 0)]);
+    assert_eq!(s.process_block(0, 100, &mut slots).unwrap().written, 2);
+    let block = s.process_block(100, 50, &mut slots).unwrap();
+    assert_eq!((block.written, block.dropped_note_ons), (2, 0));
+    assert_eq!(
+        slots.map(|event| event.message),
+        [other.message, cc(5, 123, 0).message]
+    );
+
+    let mut s = scheduler(vec![
+        on(0, 60),
+        on(0, 61),
+        off(4, 60),
+        cc(5, 123, 0),
+        on(6, 62),
+    ]);
+    let mut slots = [ScheduledEvent::default(); 3];
+    assert_eq!(s.process_block(0, 100, &mut slots).unwrap().written, 2);
+    let block = s.process_block(100, 51, &mut slots).unwrap();
+    assert_eq!((block.written, block.dropped_note_ons), (3, 0));
+    assert_eq!(
+        slots.map(|event| event.message),
+        [off(4, 60).message, cc(5, 123, 0).message, on(6, 62).message]
+    );
+}
