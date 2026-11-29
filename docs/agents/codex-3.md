@@ -140,3 +140,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - No dependency changes. The scanner hashes bytes read from the source descriptors while writing a private staging copy, then scans the staged module and bundle resources. Ethan retains the two open #45 consent-rule decisions.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the three implementation commits in reverse order.
+
+## Prompt 18 — done
+
+- Branch codex/c3-lab-measure. Implementation 02785d2.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked reports 229 passed, 0 failed, 1 ignored.
+- No dependency changes. Generated buffers verify three impulse delays, bounded normalized correlation, sanity, tail truncation and seeded bypass nulls. Tail results describe the supplied observation window. Exact nulls have a typed negative-infinity value. No plugin was loaded.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
