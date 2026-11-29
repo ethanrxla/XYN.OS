@@ -6,7 +6,7 @@ use crate::Error;
 // Symphonia's MP3 reader treats EOF inside a final frame as clean EOF.
 // Check frame extents independently without buffering audio or changing the
 // decoder file position. Complete untagged frames have no declared total.
-pub(super) fn check_extent(file: &File) -> Result<bool, Error> {
+pub(super) fn check_extent(file: &File) -> Result<Option<u64>, Error> {
     let mut end = file.metadata()?.len();
     let mut tag = [0; 3];
     if end >= 128 {
@@ -57,7 +57,7 @@ pub(super) fn check_extent(file: &File) -> Result<bool, Error> {
         }
     }
 
-    let mut declared_count = false;
+    let mut declared_count = None;
     let first = position;
     while position < end {
         if end - position < 4 {
@@ -76,7 +76,7 @@ pub(super) fn check_extent(file: &File) -> Result<bool, Error> {
             let mut prefix = [0; 62];
             let len = (position - frame_start).min(prefix.len() as u64) as usize;
             file.read_exact_at(&mut prefix[..len], frame_start)?;
-            declared_count = has_frame_count(&prefix[..len], header);
+            declared_count = tagged_sample_count(&prefix[..len], header, position - frame_start);
         }
     }
     Ok(declared_count)
@@ -117,7 +117,8 @@ fn frame_bytes(header: u32) -> Result<u64, Error> {
     Ok(factor * bitrate / rate + padding)
 }
 
-fn has_frame_count(frame: &[u8], header: [u8; 4]) -> bool {
+// Return the declared PCM frame count before encoder delay/padding.
+fn tagged_sample_count(frame: &[u8], header: [u8; 4], frame_len: u64) -> Option<u64> {
     let mono = header[3] >> 6 == 3;
     let mpeg1 = (header[1] >> 3) & 3 == 3;
     let side_info = match (mpeg1, mono) {
@@ -130,11 +131,25 @@ fn has_frame_count(frame: &[u8], header: [u8; 4]) -> bool {
     let zero_side = |end| {
         frame
             .get(side_start..end)
-            .is_some_and(|side| side.iter().all(|&b| b == 0))
+            .is_some_and(|side| side.iter().all(|&byte| byte == 0))
     };
-    (frame
-        .get(xing..xing + 12)
-        .is_some_and(|tag| matches!(&tag[..4], b"Xing" | b"Info") && tag[7] & 1 != 0)
-        && zero_side(xing))
-        || (frame.len() >= 62 && &frame[36..42] == b"VBRI\x00\x01" && zero_side(36))
+    let count = if let Some(tag) = frame.get(xing..xing + 12)
+        && matches!(&tag[..4], b"Xing" | b"Info")
+        && zero_side(xing)
+    {
+        let flags = tag[7];
+        let needed = xing as u64
+            + 12
+            + 4 * u64::from((flags & 10).count_ones())
+            + if flags & 4 != 0 { 100 } else { 0 };
+        if flags & 1 == 0 || needed > frame_len {
+            return None;
+        }
+        u32::from_be_bytes(tag[8..12].try_into().expect("four count bytes"))
+    } else if frame.len() >= 62 && &frame[36..42] == b"VBRI\x00\x01" && zero_side(36) {
+        u32::from_be_bytes(frame[50..54].try_into().expect("four count bytes"))
+    } else {
+        return None;
+    };
+    (count != 0).then_some(u64::from(count) * if mpeg1 { 1152 } else { 576 })
 }

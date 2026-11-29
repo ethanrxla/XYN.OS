@@ -1,4 +1,4 @@
-use std::{path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
 use xyn_media::{decode_file, open_waveform};
 
 fn ffmpeg(args: &[&str], output: &Path) {
@@ -66,4 +66,52 @@ fn untagged_variable_bitrate_import_and_cache_preserve_the_tail() {
     let audio = decode_file(&path, |_, _| Ok(())).unwrap();
     let waveform = open_waveform(&path, dir.path().join("cache")).unwrap();
     assert_eq!((audio.frames, waveform.info().frames), (frames, frames));
+}
+
+fn cbr_fixture(path: &Path) -> Vec<u8> {
+    ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:sample_rate=48000:duration=1",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "128k",
+            "-write_xing",
+            "0",
+            "-id3v2_version",
+            "0",
+        ],
+        path,
+    );
+    fs::read(path).unwrap()
+}
+
+#[test]
+#[ignore = "requires FFmpeg"]
+fn vbri_frame_count_detects_a_missing_final_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.mp3");
+    let audio = cbr_fixture(&path);
+    const SIZE: usize = 384; // MPEG-1, 128 kbps, 48 kHz.
+    assert!(audio.len().is_multiple_of(SIZE));
+    let count = (audio.len() / SIZE) as u32;
+    let mut frame = vec![0; SIZE];
+    frame[..4].copy_from_slice(&audio[..4]);
+    frame[36..42].copy_from_slice(b"VBRI\x00\x01");
+    frame[46..50].copy_from_slice(&((audio.len() + SIZE) as u32).to_be_bytes());
+    frame[50..54].copy_from_slice(&count.to_be_bytes());
+    frame.extend(&audio);
+    fs::write(&path, &frame).unwrap();
+    assert_eq!(
+        decode_file(&path, |_, _| Ok(())).unwrap().frames,
+        u64::from(count) * 1152
+    );
+    fs::write(&path, &frame[..frame.len() - SIZE]).unwrap();
+    assert!(matches!(
+        decode_file(&path, |_, _| Ok(())),
+        Err(xyn_media::Error::Truncated(_))
+    ));
 }
