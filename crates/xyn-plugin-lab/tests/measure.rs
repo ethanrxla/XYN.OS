@@ -163,3 +163,20 @@ fn correlation_without_shared_channel_signal_does_not_report_a_lag() {
     assert_eq!(report.latency.measured_frames, None);
     assert_eq!(report.latency.mismatch, None);
 }
+
+#[test]
+fn correlation_keeps_a_short_tail_from_outscoring_the_full_reference() {
+    let input = [1.0, -1.0, 0.5, 0.25];
+    let output = [0.0, 1.0, -1.0, 0.25, 0.25, 1.0, -1.0];
+    let options = Settings {
+        kind: FixtureKind::Other,
+        reported_latency_frames: 1,
+        latency_tolerance_frames: 0,
+        max_lag_frames: 5,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.measured_frames, Some(1));
+    assert_eq!(report.latency.mismatch, Some(false));
+}

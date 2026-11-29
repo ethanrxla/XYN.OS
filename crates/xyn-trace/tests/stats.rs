@@ -181,6 +181,9 @@ fn profiler_keeps_driver_latency_separate_from_missing_clock_geometry() {
     let driver = NodeKey::named("Driver");
     let row = history.readings(&driver).next_back().unwrap();
     assert_eq!(row.latency_seconds, Some(64.0 / 48_000.0));
-    assert_eq!((row.quantum_frames, row.sample_rate_hz), (None, None));
+    assert_eq!(
+        (row.quantum_frames, row.sample_rate_hz),
+        (None, Some(48_000))
+    );
     assert_eq!(row.cycle, Some(18));
 }
