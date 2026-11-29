@@ -68,7 +68,7 @@ Open rejects corrupt files (including duplicate object fields or map keys), unsu
 
 ### Transport and integration
 
-The native service uses `LocalListener::bind` with a private runtime directory, normally `$XDG_RUNTIME_DIR/xyn`. It binds `control.sock` with mode 0600 inside the mode 0700 directory. Run the accept loop on the control side and call `serve_client` with the stream and a single `Session<Engine>`. A connection carries one request and one response. The native server replies with `RESOURCE_LIMIT` for oversized headers and `INVALID_ARGUMENT` for truncated or malformed frames when the peer can receive a response. Error messages are capped at 512 UTF-8 bytes. Each frame has a four-byte unsigned big-endian payload length followed by UTF-8 JSON, with a 1 MiB payload limit. The session measures the JSON value used in the snapshot response before committing an edit. Track names and other validated labels accept up to 128 Unicode scalar values, matching the MCP label schema.
+The native service uses `LocalListener::bind` with a private runtime directory, normally `$XDG_RUNTIME_DIR/xyn`. It binds `control.sock` with mode 0600 inside the mode 0700 directory. Run the accept loop on the control side and call `serve_client` with the stream and a single `Session<Engine>`. A connection carries one request and one response. The native server replies with `RESOURCE_LIMIT` for oversized headers and `INVALID_ARGUMENT` for truncated or malformed frames when the peer can receive a response. Error messages are capped at 512 UTF-8 bytes. Each frame has a four-byte unsigned big-endian payload length followed by UTF-8 JSON, with a 1 MiB payload limit. Track names and other validated labels accept up to 128 Unicode scalar values, matching the MCP label schema.
 
 The adapter implements `EngineControl`. Application must be atomic from the session's perspective. Only acknowledge a mutation after the adapter has applied it. An adapter error must guarantee the command cannot apply later. For callback-bound changes, prepare resources on the control side and pass fixed-size, `Copy` commands and acknowledgments through the preallocated `rt::channel`. The audio endpoint processes at most one command per call in O(1) queue work. A full command queue returns the unsent command to control. A full acknowledgment queue leaves the next command queued and skips the callback. An empty command queue returns immediately. The audio drain takes a borrowed callback so it cannot free captured resources when it returns. Prepare its state before the audio loop and transfer the endpoints and callback state back to control for teardown. The adapter owns any pool of prepared graph resources and reclaims them off the audio thread.
 
@@ -183,9 +183,9 @@ A writer holds a nonblocking exclusive filesystem lock on `.xyn-locks/<checkpoin
 
 
 `project.get` normally returns the entire model plus `masterTrackId`, transport and history depths.
-The service can open a legacy checkpoint even when migration makes its model too large for one
-response. In that case, or with an explicit `cursor`, the result contains `projectChunks` and
-`nextCursor`. Concatenate the UTF-8 strings in page order, then parse the assembled snapshot JSON.
+When the snapshot is too large for one response, or with an explicit `cursor`, the result
+contains `projectChunks` and `nextCursor`. Concatenate the UTF-8 strings in page order,
+then parse the assembled snapshot JSON.
 Pass the first page's revision as `expectedRevision` on every continuation. A null cursor ends the
 snapshot. Clients can start with cursor zero and an explicit revision. Each page contains up to
 128 KiB of JSON before string escaping. Changes during paging produce a revision conflict.
@@ -196,35 +196,33 @@ Native graph commands address the master by `masterTrackId` like other UUID endp
 
 ### Checkpoint and history size
 
-Checkpoint reads, encoding and atomic writes use a separate 2 MiB storage limit.
-The additional MiB leaves room for legacy track-kind and master migration and
-checkpoint metadata. The native frame remains 1 MiB. A file above the storage
-limit fails open with `LOAD_FAILED`. Reading and writing take O(file bytes).
+Checkpoint reads, encoding and atomic writes allow up to 2 MiB for the whole
+file, including the checkpoint envelope. A file above the storage limit fails
+open with `LOAD_FAILED`. Reading and writing take O(file bytes).
 Checkpoint parsing requires object-shaped envelopes and project payloads at
 each schema version. It rejects duplicate keys at every depth before migration
 or engine restore. Parsing takes O(file bytes + object-key lookups) and linear
 space within the input bound.
 
-Live and replayed undo and redo share the 2 MiB canonical model size rule.
+Open, single edits, transactions, undo, redo and journal replay use the same
+2 MiB limit for the canonical project model. The size check takes O(model
+bytes). Open checks the model after migration and validation, before restoring
+the engine or repairing the journal. Read-only open follows the same rule.
+An oversized migrated model returns `RESOURCE_LIMIT` and leaves its checkpoint
+and journal untouched. A staged edit that exceeds the limit returns
+`RESOURCE_LIMIT` before changing the engine, model or journal.
+
 A journal record can hold a full model plus 1024 bytes of record envelope.
-Ordinary edits retain the existing snapshot validation. Oversized restored
-snapshots continue to use revision-checked `project.get` pages.
+The native frame limit is 1 MiB. Larger snapshots use revision-checked
+`project.get` pages, and mixer latency is read through `mixer.latency`.
 
 XynScript reserves `master`, `mixer` and numbered `channel` selectors in
 alias declarations. A conflicting declaration fails at its source span before
 the request is sent.
 
-Journal replay uses the canonical checkpoint model budget for command records
-as well as history replacements. New edits still use the live snapshot
-budget. A checksummed record that exceeds the replay budget or uses an
-unsupported format leaves the journal tail intact and blocks subsequent
-appends. Recovery reports the reason and restores the valid prefix.
-
-Open checks the canonical model against the 2 MiB history budget after migration
-and validation, before restoring the engine or repairing the journal. Read-only
-open follows the same rule. The size check is O(model bytes). An oversized
-migrated model returns `RESOURCE_LIMIT` and leaves its checkpoint and journal
-untouched.
+A checksummed record that exceeds the replay budget or uses an unsupported
+format leaves the journal tail intact and blocks subsequent appends. Recovery
+reports the reason and restores the valid prefix.
 
 Journal recovery verifies framing and CRC-32 before classifying an oversized
 record as incompatible. Checksum work is O(line bytes) up to twice the record
