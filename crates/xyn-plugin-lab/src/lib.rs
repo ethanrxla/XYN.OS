@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use xyn_plugin_scan::discovery::{self, BundleContents};
 
+pub mod measure;
 pub mod session;
 mod store;
 

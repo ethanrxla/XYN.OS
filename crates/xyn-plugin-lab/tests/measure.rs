@@ -1,0 +1,134 @@
+use xyn_plugin_lab::measure::{Bypass, Error, FixtureKind, NullDb, Settings, Tail, measure};
+
+fn settings() -> Settings {
+    Settings {
+        fixture_hash: [3; 32],
+        build_hash: [6; 32],
+        sample_rate_hz: 48_000,
+        block_frames: 64,
+        channels: 1,
+        kind: FixtureKind::Impulse,
+        seed: None,
+        reported_latency_frames: 3,
+        latency_tolerance_frames: 1,
+        max_lag_frames: 20,
+        input_end_frame: 1,
+        tail_threshold: 0.1,
+    }
+}
+
+#[test]
+fn impulse_latency_and_mismatch() {
+    let mut input = [0.0; 32];
+    input[0] = 1.0;
+    for delay in [0, 3, 12] {
+        let mut output = [0.0; 32];
+        output[delay] = -1.0;
+        let report = measure(&input, &output, settings(), None).unwrap();
+        assert_eq!(report.latency.measured_frames, Some(delay as u32));
+        assert_eq!(report.latency.mismatch, Some(delay != 3));
+    }
+}
+
+#[test]
+fn correlation_finds_shifted_waveform() {
+    let input: Vec<_> = (0..48)
+        .map(|n| ((n * n * 13 % 53) - 26) as f32 / 26.0)
+        .collect();
+    let mut output = [0.0; 68];
+    output[7..55].copy_from_slice(&input);
+    let options = Settings {
+        kind: FixtureKind::Other,
+        input_end_frame: 48,
+        ..settings()
+    };
+    let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.measured_frames, Some(7));
+}
+
+#[test]
+fn nonfinite_dc_and_denormal_sanity() {
+    let input = [1.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    let output = [0.5, -0.5, f32::NAN, f32::INFINITY, 0.5, f32::from_bits(1)];
+    let report = measure(
+        &input,
+        &output,
+        Settings {
+            channels: 2,
+            ..settings()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.sanity.nan_samples, 1);
+    assert_eq!(report.sanity.infinite_samples, 1);
+    assert_eq!(report.sanity.first_nonfinite_sample, Some(2));
+    assert_eq!(
+        report.sanity.dc_offset_per_channel,
+        vec![Some(0.5), Some(-0.25)]
+    );
+    assert_eq!(report.sanity.denormal_samples_after_input, 1);
+}
+
+#[test]
+fn tail_uses_last_threshold_crossing() {
+    let mut output = vec![1.0];
+    output.extend((0..12).map(|n| 0.5_f32.powi(n)));
+    output[8] = 0.12;
+    let report = measure(&[1.0], &output, settings(), None).unwrap();
+    assert_eq!(
+        report.tail,
+        Tail::Settled {
+            frames: 8,
+            seconds: 8.0 / 48_000.0
+        }
+    );
+    let report = measure(&[1.0], &output[..9], settings(), None).unwrap();
+    assert_eq!(report.tail, Tail::Truncated { observed_frames: 8 });
+}
+
+#[test]
+fn bypass_null_respects_gain_and_seed_and_exports_units() {
+    let input = [1.0, -1.0];
+    let output = [0.5, -0.5];
+    let bypass = |gain_offset_db| {
+        Some(Bypass {
+            output: &output,
+            gain_offset_db,
+        })
+    };
+    let exact = measure(&input, &output, settings(), bypass(20.0 * 2f64.log10())).unwrap();
+    assert_eq!(
+        exact.bypass.unwrap().residual_dbfs,
+        NullDb::NegativeInfinity
+    );
+    let report = measure(&input, &output, settings(), bypass(0.0)).unwrap();
+    let NullDb::DbFs(db) = report.bypass.unwrap().residual_dbfs else {
+        panic!("expected finite null")
+    };
+    assert!((db - 20.0 * 0.5f64.log10()).abs() < 1e-9);
+    let json: serde_json::Value = serde_json::from_str(&report.json().unwrap()).unwrap();
+    assert_eq!(json["sample_rate_hz"], 48_000);
+    assert_eq!(json["build_hash"][0], 6);
+    assert!(report.csv().contains("block_size,64,frames"));
+    assert!(report.csv().contains("bypass_rms,0.5,full scale"));
+    for kind in [FixtureKind::Random, FixtureKind::Nonlinear] {
+        let options = Settings { kind, ..settings() };
+        assert_eq!(
+            measure(&input, &output, options, bypass(0.0)).unwrap_err(),
+            Error::NonDeterministicNull
+        );
+        assert!(
+            measure(
+                &input,
+                &output,
+                Settings {
+                    seed: Some(42),
+                    ..options
+                },
+                bypass(0.0)
+            )
+            .is_ok()
+        );
+    }
+}
