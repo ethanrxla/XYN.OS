@@ -6,6 +6,11 @@ const { pathToFileURL } = require("url");
 const PAGES = [["layout", 1920, 1080, 1, false], ["pianoroll", 1440, 810, 1, false], ["components", 1280, 900, 1, true], ["rack_skin", 620, 300, 2, true]];
 (async () => {
   const only = process.argv.slice(2);
+  const unknown = only.filter((name) => !PAGES.some(([file]) => file === name));
+  if (unknown.length) {
+    console.error(`Unknown preview: ${unknown.join(", ")}. Choose from: ${PAGES.map(([file]) => file).join(", ")}.`);
+    process.exit(1);
+  }
   const browser = await chromium.launch();
   for (const [file, width, height, scale, fullPage] of PAGES) {
     if (only.length && !only.includes(file)) continue;
