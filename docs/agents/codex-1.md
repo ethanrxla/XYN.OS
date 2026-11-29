@@ -211,3 +211,9 @@ Reproduced the eight prompt 20 findings on the merged block A/B code. Block E ow
 - Branch `codex/c1-midi-sched`, stacked on chain 22. Implementation `f79be84` adds the independent xyn-midi-sched crate. Exact 960 PPQ conversion retains rational time across tempo/meter segments. Blocks use the caller's buffer, preserve same-sample note-off ordering, and release held notes and hold pedals at transport discontinuities. Insufficient mandatory buffer space allows retry at the same clock position. The new runtime has no third-party dependencies.
 - Generation, block-size invariance, roughly 24-hour drift, looping, transport releases, overflows, and zero heap allocation/free passed in all eight optimized scheduler tests. The renderer publication follow-up `ad22b1b` passed six CLI fixture tests and is included via `9194628`.
 - Rust 1.99.1 passed workspace formatting, Clippy with warnings denied, and the locked build and test suite (176 passed, zero failed, four FFmpeg cases skipped by default). All four separate FFmpeg cases passed. Pending: Claude runs scripts/check and opens the stacked draft PR for architect review. Roll back the scheduler by reverting `f79be84`. Block E ends here.
+
+### Chain 24 done
+
+- Branch `codex/c1-test-signals`, implementation `f358c4b`. Added nine generated fixture types, xyn-signal, versioned CC0-1.0 manifests and reproducible SHA-256 verification. Audio uses float WAV with peak-level scaling. MIDI uses ticks, tempo, channel and velocity.
+- Rust 1.99.1 formatting and Clippy passed. The locked workspace suite passed 181 tests and skipped four FFmpeg cases by default. All five fixture tests passed in release, including nine golden hashes and a fitted pink-noise slope within −3.0 ± 0.9 dB/octave. Pure-Rust libm uses the already locked MIT-compatible version.
+- Pending: Claude runs scripts/check and opens the stacked draft PR.
