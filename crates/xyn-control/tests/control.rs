@@ -2445,3 +2445,95 @@ fn malformed_checkpoint_shapes_preserve_active_history_and_engine() {
         assert!(restores.borrow().is_empty());
     }
 }
+
+#[test]
+fn duplicate_v1_tracks_field_does_not_restore_or_clear_history() {
+    use xyn_control::storage::RootedProjectStore;
+
+    let root = TestDirectory::new();
+    fs::create_dir(&root.0).unwrap();
+    let file = root.0.join("duplicate.json");
+    fs::write(
+        &file,
+        format!(
+            r#"{{"schemaVersion":1,"project":{{"tracks":{{"{DRUMS}":{{"name":"Kick","armed":false,"gainDb":0,"effects":{{}},"effectChain":[]}}}},"tracks":{{}},"routes":{{}}}}}}"#
+        ),
+    )
+    .unwrap();
+    let mock = MockEngine::default();
+    let restored = mock.restored.clone();
+    let mut session =
+        Session::new(mock).with_project_store(RootedProjectStore::new(&root.0).unwrap());
+    for (id, track) in [("drums", DRUMS), ("bass", BASS)] {
+        invoke(
+            &mut session,
+            id,
+            "track.create",
+            json!({"trackId":track,"name":id}),
+        );
+    }
+    applied(invoke(&mut session, "undo", "project.undo", json!({})), 3);
+    let before = invoke(&mut session, "get", "project.get", json!({}));
+    assert_eq!(before.result.as_ref().unwrap()["undoDepth"], 1);
+    assert_eq!(before.result.as_ref().unwrap()["redoDepth"], 1);
+    let restore_count = restored.borrow().len();
+
+    failed(
+        invoke(
+            &mut session,
+            "open",
+            "project.open",
+            json!({"path":"duplicate.json"}),
+        ),
+        ErrorCode::LoadFailed,
+        before.revision,
+    );
+    assert_eq!(restored.borrow().len(), restore_count);
+    assert_eq!(
+        invoke(&mut session, "get", "project.get", json!({})),
+        before
+    );
+}
+
+#[test]
+fn positional_checkpoints_cannot_replace_live_projects() {
+    use xyn_control::storage::RootedProjectStore;
+    let root = TestDirectory::new();
+    fs::create_dir(&root.0).unwrap();
+    let mock = MockEngine::default();
+    let restored = mock.restored.clone();
+    let mut session =
+        Session::new(mock).with_project_store(RootedProjectStore::new(&root.0).unwrap());
+    applied(
+        invoke(
+            &mut session,
+            "track",
+            "track.create",
+            json!({"trackId":DRUMS,"name":"Kick"}),
+        ),
+        1,
+    );
+    let before = invoke(&mut session, "get", "project.get", json!({}));
+    for (version, project) in [(1, json!([{}, {}])), (2, json!([{}, {}, {}, {}]))] {
+        fs::write(
+            root.0.join("array.json"),
+            json!({"schemaVersion":version,"project":project}).to_string(),
+        )
+        .unwrap();
+        failed(
+            invoke(
+                &mut session,
+                &format!("open-{version}"),
+                "project.open",
+                json!({"path":"array.json"}),
+            ),
+            ErrorCode::LoadFailed,
+            1,
+        );
+        assert_eq!(
+            invoke(&mut session, "get", "project.get", json!({})),
+            before
+        );
+        assert!(restored.borrow().is_empty());
+    }
+}

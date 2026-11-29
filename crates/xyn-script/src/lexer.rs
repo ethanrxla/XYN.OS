@@ -28,7 +28,7 @@ pub fn lex(source: &str) -> Result<Vec<Token<'_>>, LexError> {
             }
             '"' => lexer.string(start)?,
             '0'..='9' => lexer.number(start)?,
-            '.' if lexer.after_char().is_some_and(|c| c.is_ascii_digit()) => lexer.number(start)?,
+            '.' if starts_number(&lexer.source[start..]) => lexer.number(start)?,
             ch if ch == '_' || ch.is_alphabetic() => lexer.word(start)?,
             _ => lexer.punctuation(start)?,
         };
@@ -145,9 +145,11 @@ impl<'a> Lexer<'a> {
     fn number(&mut self, start: usize) -> Result<TokenKind<'a>, LexError> {
         let value = self.decimal(start)?;
         let number_end = self.next;
-        if matches!(self.peek(), Some(':' | '/'))
-            && self.after_char().is_some_and(|c| c.is_ascii_digit())
-        {
+        if match self.peek() {
+            Some(':') => starts_number(&self.source[self.next + 1..]),
+            Some('/') => self.after_char().is_some_and(|c| c.is_ascii_digit()),
+            _ => false,
+        } {
             let delimiter = self.bump();
             let right_start = self.next;
             let right = self.decimal(start)?;
@@ -235,7 +237,13 @@ impl<'a> Lexer<'a> {
                 return Ok(TokenKind::Key { pitch, mode });
             }
             let digits = ending.strip_prefix('-').unwrap_or(ending);
-            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            let decimal_subtraction = ending.starts_with('-')
+                && self.peek() == Some('.')
+                && starts_number(&self.source[self.next..]);
+            if !decimal_subtraction
+                && !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+            {
                 let octave = ending
                     .parse::<i16>()
                     .map_err(|_| self.error(start, "note octave out of range"))?;
@@ -311,4 +319,11 @@ impl<'a> Lexer<'a> {
 
 fn is_word(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
+}
+
+fn starts_number(source: &str) -> bool {
+    matches!(
+        source.as_bytes(),
+        [b'0'..=b'9', ..] | [b'.', b'0'..=b'9', ..]
+    )
 }

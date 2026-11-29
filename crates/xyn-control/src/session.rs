@@ -97,7 +97,7 @@ pub struct Session<E> {
     manifests: Manifests,
     revision: u64,
     history: History,
-    transport: TransportState,
+    transport: Option<TransportState>,
     receipts: VecDeque<(Request, Response)>,
 }
 
@@ -111,7 +111,7 @@ impl<E: EngineControl> Session<E> {
             manifests: Manifests::default(),
             revision: 0,
             history: History::default(),
-            transport: TransportState::default(),
+            transport: None,
             receipts: VecDeque::new(),
         }
     }
@@ -289,7 +289,7 @@ impl<E: EngineControl> Session<E> {
                 }
             }
             let acknowledged = self.engine.transport(action)?;
-            self.transport = acknowledged;
+            self.transport = Some(acknowledged);
             self.revision = next;
             return Ok(Some(serde_json::json!(acknowledged)));
         }
@@ -707,6 +707,10 @@ mod tests {
         fn apply(&mut self, _: &Command) -> Result<(), Error> {
             Ok(())
         }
+
+        fn restore_project(&mut self, _: &Value) -> Result<(), Error> {
+            Ok(())
+        }
     }
 
     fn request(id: &str, command: &str, args: Value) -> Request {
@@ -742,6 +746,132 @@ mod tests {
             server.join().unwrap().unwrap();
             (serde_json::from_slice(&payload).unwrap(), size)
         })
+    }
+
+    #[test]
+    fn snapshot_reserve_covers_maximum_native_envelope() {
+        let payload = json!({
+            "undoDepth": 16,
+            "redoDepth": 16,
+            "transport": {"mode": "recording", "positionTicks": u32::MAX, "bpm": 100.00000000000001},
+        });
+        let envelope = Response {
+            request_id: "\0".repeat(128), // Six JSON bytes per request ID byte.
+            status: Status::Applied,
+            revision: u64::MAX,
+            result: Some(payload),
+            error: None,
+        };
+        // Subtract the two braces and add the comma that joins the model fields.
+        let overhead = serde_json::to_vec(&envelope).unwrap().len() - 1;
+        assert_eq!(overhead, 960);
+        assert!(overhead <= SNAPSHOT_ENVELOPE_RESERVE);
+    }
+
+    #[test]
+    fn v1_snapshot_at_old_limit_round_trips_over_native_framing() {
+        // Generate a valid v1 payload at the exact old payload limit.
+        let mut effects = serde_json::Map::new();
+        for effect in 0..17 {
+            let instance = format!("00000000-0000-4000-8000-{effect:012}");
+            effects.insert(
+                instance,
+                json!({"pluginId":"fixture","bypass":false,"parameters":{}}),
+            );
+        }
+        let chain: Vec<_> = effects.keys().cloned().collect();
+        let mut project = json!({"tracks":{(TRACK):{
+            "name":"Mixer","armed":false,"gainDb":0.0,"effects":effects,"effectChain":chain
+        }},"routes":{}});
+        let limit = MAX_MESSAGE_BYTES - 4096;
+        let mut remaining = limit - serde_json::to_vec(&project).unwrap().len();
+        let effects = project["tracks"][TRACK]["effects"].as_object_mut().unwrap();
+        for effect in effects.values_mut() {
+            let parameters = effect["parameters"].as_object_mut().unwrap();
+            for index in 0..128 {
+                if remaining == 0 {
+                    break;
+                }
+                let overhead = if index == 0 { 6 } else { 7 }; // quotes, colon, 0.5, comma
+                let mut width = (remaining - overhead).min(500);
+                // Leave room for a unique nonempty key in the final entry.
+                if (1..11).contains(&(remaining - overhead - width)) {
+                    width -= 11;
+                }
+                let mut name = format!("{index:04}");
+                name.push_str(&"🎛".repeat((width - 4) / 4));
+                name.push_str(&"x".repeat((width - 4) % 4));
+                parameters.insert(name, json!(0.5));
+                remaining -= width + overhead;
+            }
+        }
+        assert_eq!(serde_json::to_vec(&project).unwrap().len(), limit);
+
+        let root = std::env::temp_dir().join(format!("xyn-v1-limit-{}", std::process::id()));
+        let dir = TestDirectory(root);
+        std::fs::create_dir(&dir.0).unwrap();
+        std::fs::write(
+            dir.0.join("legacy.json"),
+            serde_json::to_vec(&json!({"schemaVersion":1,"project":project})).unwrap(),
+        )
+        .unwrap();
+        let mut session = Session::new(MockEngine)
+            .with_project_store(crate::storage::RootedProjectStore::new(&dir.0).unwrap());
+        let open = session.dispatch(request(
+            "load",
+            "project.open",
+            json!({"path":"legacy.json"}),
+        ));
+        assert_eq!(open.status, Status::Applied, "{open:?}");
+
+        project["patterns"] = json!({});
+        project["clips"] = json!({});
+        let (snapshot, _) = native_snapshot(&mut session);
+        assert_eq!(snapshot.revision, 1);
+        let migrated = snapshot.result.unwrap();
+        project["tracks"][TRACK]["kind"] = "audio".into();
+        assert_eq!(migrated["tracks"][TRACK], project["tracks"][TRACK]);
+        assert_eq!(migrated["tracks"].as_object().unwrap().len(), 2);
+        let save = session.dispatch(request(
+            "save",
+            "project.save",
+            json!({"path":"saved.json"}),
+        ));
+        assert_eq!(save.status, Status::Applied, "{save:?}");
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(dir.0.join("saved.json")).unwrap()).unwrap();
+        assert_eq!(saved["schemaVersion"], checkpoint::SCHEMA_VERSION);
+        assert_eq!(saved["project"]["tracks"], migrated["tracks"]);
+        for key in ["patterns", "clips", "routes"] {
+            assert_eq!(saved["project"][key], project[key]);
+        }
+    }
+
+    struct TestDirectory(std::path::PathBuf);
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn unsupported_transport_has_no_initial_state() {
+        let mut session = Session::new(MockEngine);
+        assert_eq!(
+            session
+                .dispatch(request("play", "transport.play", json!({})))
+                .error
+                .unwrap()
+                .code,
+            ErrorCode::Unsupported,
+        );
+        let (snapshot, _) = native_snapshot(&mut session);
+        assert_eq!(snapshot.revision, 0);
+        assert_eq!(
+            snapshot.result.unwrap().get("transport"),
+            Some(&Value::Null)
+        );
     }
 
     #[test]
