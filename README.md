@@ -65,3 +65,8 @@ How to contribute: [CONTRIBUTING.md](CONTRIBUTING.md).
 **MUST** = baseline requirement; **SHOULD** = target unless documented trade-off; **MAY** = optional. P0 = release-critical; P1 = target for April but may be cut; P2 = post-v1. All proposed APIs, schemas, commands using `xyn`, and UI wireframes are design contracts, not existing working software. Public links are collected in the reference catalogue with verification notes. Exact revisions and license compliance are to be locked during Phase 1; no third-party code is bundled here.
 
 Rust is the default for new Xyn-owned code, not a requirement to rewrite Linux, Nix, PipeWire, KDE or existing RXLA plugins. Any C/C++ bridge must be justified by an ADR. XynShell includes an optional keyboard-first terminal UI (TUI) with the same control API as the graphical music workspace. See the new Rust/TUI specification. Revision 0.3 supersedes earlier engine and toolkit preferences.
+
+## Licence
+
+Xyn-owned code is licensed [AGPL-3.0-or-later](LICENSE) ([ADR 018](docs/adr/018-license.md)). Third-party
+components keep their own licences.

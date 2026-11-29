@@ -7,7 +7,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
-# Licence for Xyn code is not decided yet (docs/09). No `license` field until it is.
+license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
 xyn-model = { path = "crates/xyn-model" }

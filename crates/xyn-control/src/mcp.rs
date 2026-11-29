@@ -1,0 +1,488 @@
+//! MCP stdio mapping into the same versioned Unix Control API.
+
+use std::io::{self, BufRead, Read, Write};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use xyn_protocol::{
+    MAX_MESSAGE_BYTES, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS, MAX_TEMPO_BPM,
+    MAX_TRANSACTION_COMMANDS, MIN_TEMPO_BPM, ROUTES, tool_request,
+};
+
+use crate::{project::MAX_LABEL_CHARS, unix};
+
+const MAX_RPC_ID_BYTES: usize = 128;
+
+const PROTOCOL_VERSION: &str = "2025-06-18";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    New,
+    Initializing,
+    Ready,
+}
+
+/// Run a local MCP bridge. Each line takes O(bytes) input processing and at
+/// most MAX_MESSAGE_BYTES + 1 bytes of framing storage. Oversized lines are
+/// discarded through their delimiter to recover for the next message.
+pub fn serve(socket: &Path, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    let mut phase = Phase::default();
+    let epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    let mut sequence = 0u64;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = (&mut input)
+            .take(MAX_MESSAGE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Ok(());
+        }
+        let newline = line.last() == Some(&b'\n');
+        if newline {
+            line.pop();
+        }
+        if line.len() > MAX_MESSAGE_BYTES {
+            write_response(
+                &mut output,
+                &rpc_error(Value::Null, -32001, "MCP message exceeds size limit"),
+            )?;
+            if !newline {
+                input.skip_until(b'\n')?;
+            }
+            continue;
+        }
+
+        if let Err(limit) = xyn_protocol::check_json_limits(&line) {
+            write_response(
+                &mut output,
+                &rpc_error(Value::Null, -32001, &limit.to_string()),
+            )?;
+            continue;
+        }
+        let response = match serde_json::from_slice::<Value>(&line) {
+            Ok(request) => {
+                sequence = sequence
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("MCP request sequence exhausted"))?;
+                let request_id = format!("mcp-{}-{epoch}-{sequence}", std::process::id());
+                dispatch(socket, &mut phase, &request, request_id)
+            }
+            Err(_) => Some(rpc_error(Value::Null, -32700, "Parse error")),
+        };
+        if let Some(response) = response {
+            write_response(&mut output, &response)?;
+        }
+    }
+}
+
+fn write_response(output: &mut impl Write, response: &Value) -> io::Result<()> {
+    serde_json::to_writer(&mut *output, response).map_err(io::Error::other)?;
+    output.write_all(b"\n")?;
+    output.flush()
+}
+
+fn dispatch(
+    socket: &Path,
+    phase: &mut Phase,
+    request: &Value,
+    request_id: String,
+) -> Option<Value> {
+    let id = request.get("id").cloned();
+    let method = request["method"].as_str();
+    if request["jsonrpc"] != "2.0"
+        || method.is_none()
+        || id.as_ref().is_some_and(|value| match value.as_str() {
+            Some(id) => id.len() > MAX_RPC_ID_BYTES,
+            None => !value.is_i64() && !value.is_u64(),
+        })
+    {
+        return Some(rpc_error(Value::Null, -32600, "Invalid Request"));
+    }
+    let method = method.expect("validated method");
+    let params = &request["params"];
+    if method == "notifications/initialized" && id.is_none() && *phase == Phase::Initializing {
+        *phase = Phase::Ready;
+    }
+    let id = id?;
+    let result = match method {
+        "initialize" if *phase == Phase::New => {
+            if params["protocolVersion"].as_str().is_none()
+                || !params["clientInfo"].is_object()
+                || !params["capabilities"].is_object()
+            {
+                return Some(rpc_error(id, -32602, "Invalid initialize parameters"));
+            }
+            *phase = Phase::Initializing;
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "xyn-control", "version": env!("CARGO_PKG_VERSION")}
+            })
+        }
+        "ping" => json!({}),
+        _ if *phase != Phase::Ready => return Some(rpc_error(id, -32002, "Server not ready")),
+        "tools/list" => json!({"tools": tools()}),
+        "tools/call" => match call_tool(socket, params, request_id) {
+            Some(result) => result,
+            None => return Some(rpc_error(id, -32602, "Invalid tool name or arguments")),
+        },
+        _ => return Some(rpc_error(id, -32601, "Method not found")),
+    };
+    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+}
+
+fn rpc_error(id: Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn call_tool(socket: &Path, params: &Value, generated_id: String) -> Option<Value> {
+    let name = params["name"].as_str()?;
+    let route = ROUTES.iter().find(|route| tool_name(route) == name)?;
+    let mut args = match params.get("arguments") {
+        None => json!({}).as_object()?.clone(),
+        Some(value) => value.as_object()?.clone(),
+    };
+    let request_id = match args.remove("requestId") {
+        Some(value) => value.as_str()?.to_owned(),
+        None => generated_id,
+    };
+    let revision = match args.remove("expectedRevision") {
+        Some(value) => Some(value.as_u64()?),
+        None => None,
+    };
+    let transaction_id = match args.remove("transactionId") {
+        Some(value) => Some(value.as_str()?.to_owned()),
+        None => None,
+    };
+    let mut request = tool_request(
+        request_id,
+        (*route).to_owned(),
+        Value::Object(args),
+        revision,
+    );
+    request.transaction_id = transaction_id;
+    let (structured, failed) = match unix::call(socket, &request) {
+        Ok(response) => {
+            let failed = response.status == xyn_protocol::Status::Failed;
+            (serde_json::to_value(response).ok()?, failed)
+        }
+        Err(err) => (
+            json!({"error": {"code": "IO_ERROR", "message": err.to_string()}}),
+            true,
+        ),
+    };
+    Some(json!({
+        "content": [{"type": "text", "text": structured.to_string()}],
+        "structuredContent": structured,
+        "isError": failed
+    }))
+}
+
+fn tool_name(route: &str) -> String {
+    format!("xyn_{}", route.replace('.', "_"))
+}
+
+fn tools() -> Vec<Value> {
+    ROUTES.iter().map(|route| tool(route)).collect()
+}
+
+fn tool(route: &str) -> Value {
+    let id = json!({"type": "string", "format": "uuid"});
+    let label = json!({"type": "string", "minLength": 1, "maxLength": MAX_LABEL_CHARS});
+    let slot = json!({"type": "integer", "minimum": 0, "maximum": 65535});
+    let (description, properties, required) = match route {
+        "project.get" => (
+            "Read the active project or a continuation page",
+            json!({"cursor":{"type":"integer","minimum":0}}),
+            json!([]),
+        ),
+        "mixer.latency" => (
+            "Read current mixer latency and compensation",
+            json!({}),
+            json!([]),
+        ),
+        "project.transaction" => (
+            "Apply a group of reversible commands atomically",
+            json!({"transactionId": label, "commands": {"type": "array", "minItems": 1, "maxItems": MAX_TRANSACTION_COMMANDS,
+                "items": {"type": "object", "properties": {"command": label, "args": {"type": "object"}},
+                          "required": ["command"], "additionalProperties": false}}}),
+            json!(["transactionId", "commands"]),
+        ),
+        "project.save" => (
+            "Save to a relative path inside the configured project root",
+            json!({"path": {"type": "string", "minLength": 1}}),
+            json!(["path"]),
+        ),
+        "pattern.create" => (
+            "Create an empty sixteenth-note pattern",
+            json!({"patternId": id, "name": label, "lengthSteps": {"type": "integer", "minimum": 1, "maximum": MAX_PATTERN_STEPS}}),
+            json!(["patternId", "name"]),
+        ),
+        "pattern.setSteps" => (
+            "Replace the pattern's step velocities",
+            json!({"patternId": id, "steps": {"type": "array", "minItems": 1, "maxItems": MAX_PATTERN_STEPS,
+                "items": {"type": "integer", "minimum": 0, "maximum": 127}}}),
+            json!(["patternId", "steps"]),
+        ),
+        "pattern.setNotes" => (
+            "Replace the pattern's notes in integer ticks",
+            json!({"patternId": id, "notes": {"type": "array", "maxItems": MAX_PATTERN_NOTES, "items": {
+                "type": "object", "additionalProperties": false,
+                "required": ["startTick", "lengthTicks", "pitch", "velocity"],
+                "properties": {"startTick": {"type": "integer", "minimum": 0, "maximum": u32::MAX},
+                    "lengthTicks": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                    "pitch": {"type": "integer", "minimum": 0, "maximum": 127},
+                    "velocity": {"type": "integer", "minimum": 1, "maximum": 127}}
+            }}}),
+            json!(["patternId", "notes"]),
+        ),
+        "asset.register" => (
+            "Verify and register a project-relative audio asset",
+            json!({"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}, "path":{"type":"string"},
+                "sampleRate":{"type":"integer","minimum":8000,"maximum":384000},"frames":{"type":"integer","minimum":1}}),
+            json!(["sha256", "path", "sampleRate", "frames"]),
+        ),
+        "audioClip.place" => (
+            "Place an audio asset slice on a track",
+            json!({"clipId":id,"trackId":id,"assetSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "startSample":{"type":"integer","minimum":0},"offsetSamples":{"type":"integer","minimum":0},
+                "lengthSamples":{"type":"integer","minimum":1}}),
+            json!([
+                "clipId",
+                "trackId",
+                "assetSha256",
+                "startSample",
+                "offsetSamples",
+                "lengthSamples"
+            ]),
+        ),
+        "audioClip.trim" => (
+            "Set an audio clip's source bounds and optional new start",
+            json!({"clipId":id,"offsetSamples":{"type":"integer","minimum":0},
+                "lengthSamples":{"type":"integer","minimum":1},"startSample":{"type":"integer","minimum":0}}),
+            json!(["clipId", "offsetSamples", "lengthSamples"]),
+        ),
+        "audioClip.split" => (
+            "Split a clip at an interior source-frame offset",
+            json!({"clipId":id,"leftClipId":id,"rightClipId":id,"atSample":{"type":"integer","minimum":1}}),
+            json!(["clipId", "leftClipId", "rightClipId", "atSample"]),
+        ),
+        "audioClip.fade" => {
+            let fade = json!({"type":"object","additionalProperties":false,
+            "required":["lengthSamples","curve"],"properties":{
+                "lengthSamples":{"type":"integer","minimum":1},"curve":{"enum":["linear","equalPower"]}
+            }});
+            (
+                "Replace the audio clip's edge fades",
+                json!({"clipId":id,"fadeIn":fade,"fadeOut":fade}),
+                json!(["clipId"]),
+            )
+        }
+        "automation.setPoints" | "automation.clear" => {
+            let target = json!({"oneOf":[
+                {"type":"object","additionalProperties":false,"required":["kind","trackId"],
+                    "properties":{"kind":{"const":"trackGain"},"trackId":id}},
+                {"type":"object","additionalProperties":false,"required":["kind","trackId","instanceId","parameterId"],
+                    "properties":{"kind":{"const":"pluginParameter"},"trackId":id,"instanceId":id,"parameterId":label}}
+            ]});
+            if route == "automation.clear" {
+                (
+                    "Remove an automation lane",
+                    json!({"target":target}),
+                    json!(["target"]),
+                )
+            } else {
+                (
+                    "Replace an automation lane",
+                    json!({"target":target,"curve":{"enum":["step","linear"]},"points":{
+                        "type":"array","minItems":1,"maxItems":256,"items":{
+                            "type":"object","additionalProperties":false,"required":["tick","value"],
+                            "properties":{"tick":{"type":"integer","minimum":0,"maximum":u32::MAX},
+                                "value":{"anyOf":[{"type":"number","minimum":0,"maximum":1},label]}}
+                        }
+                    }}),
+                    json!(["target", "curve", "points"]),
+                )
+            }
+        }
+        "tempoMap.set" => (
+            "Replace the project tempo and meter map",
+            json!({"points":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object",
+                "additionalProperties":false,"required":["tick","microsPerQuarter","numerator","denominator"],
+                "properties":{"tick":{"type":"integer","minimum":0,"maximum":u32::MAX},
+                    "microsPerQuarter":{"type":"integer","minimum":150000,"maximum":3000000},
+                    "numerator":{"type":"integer","minimum":1,"maximum":32},
+                    "denominator":{"enum":[1,2,4,8,16,32]}}}}}),
+            json!(["points"]),
+        ),
+        "clip.place" => (
+            "Place a pattern clip at a tick or zero-based 4/4 bar",
+            json!({"clipId": id, "patternId": id, "trackId": id,
+                "startTick": {"type": "integer", "minimum": 0, "maximum": u32::MAX},
+                "bar": {"type": "integer", "minimum": 0, "maximum": u32::MAX / (4 * xyn_protocol::TICKS_PER_BEAT)}}),
+            json!(["clipId", "patternId", "trackId"]),
+        ),
+        "transport.play" => ("Start playback", json!({}), json!([])),
+        "transport.stop" => ("Stop playback or recording", json!({}), json!([])),
+        "transport.record" => ("Start recording on armed tracks", json!({}), json!([])),
+        "transport.seek" => (
+            "Seek to an integer project tick",
+            json!({"tick":{"type":"integer","minimum":0,"maximum":u32::MAX}}),
+            json!(["tick"]),
+        ),
+        "transport.setTempo" => (
+            "Set transport tempo in BPM",
+            json!({"bpm":{"type":"number","minimum":MIN_TEMPO_BPM,"maximum":MAX_TEMPO_BPM}}),
+            json!(["bpm"]),
+        ),
+        "project.open" => (
+            "Open and recover a project from the configured root",
+            json!({"path": {"type": "string", "minLength": 1}, "readOnly":{"type":"boolean"},
+                "takeOverStaleLock":{"type":"boolean"}}),
+            json!(["path"]),
+        ),
+        "project.undo" => ("Undo the last reversible edit", json!({}), json!([])),
+        "project.redo" => ("Redo the last undone edit", json!({}), json!([])),
+        "track.remove" => (
+            "Remove a track after disconnecting its routes",
+            json!({"trackId": id}),
+            json!(["trackId"]),
+        ),
+        "track.clone" => (
+            "Copy a track, optionally excluding effects, with independent instance and route IDs",
+            json!({"sourceTrackId": id, "newTrackId": id, "name": label,
+                "instanceIds": {"type": "object", "additionalProperties": id},
+                "routeIds": {"type": "object", "additionalProperties": id},
+                "exceptInstanceIds": {"type": "array", "items": id}}),
+            json!(["sourceTrackId", "newTrackId"]),
+        ),
+        "bus.create" => (
+            "Create a mixer bus",
+            json!({"trackId": id, "name": label}),
+            json!(["trackId", "name"]),
+        ),
+        "send.add" => (
+            "Send a track to a bus before or after its fader",
+            json!({"sendId": id, "sourceTrackId": id, "targetBusId": id,
+                "tap": {"enum":["preFader","postFader"]}, "gainDb": {"type":"number"}}),
+            json!(["sendId", "sourceTrackId", "targetBusId", "tap", "gainDb"]),
+        ),
+        "send.set" => (
+            "Update a send's bus, tap or gain",
+            json!({"sendId": id, "targetBusId": id, "tap": {"enum":["preFader","postFader"]},
+                "gainDb": {"type":"number"}}),
+            json!(["sendId"]),
+        ),
+        "send.remove" => (
+            "Remove a mixer send",
+            json!({"sendId": id}),
+            json!(["sendId"]),
+        ),
+        "track.create" => (
+            "Create an audio or instrument track",
+            json!({"trackId": id, "name": label, "kind": {"enum":["audio","instrument"]}}),
+            json!(["trackId", "name"]),
+        ),
+        "track.set" => (
+            "Set recording arm or track gain",
+            json!({"trackId": id, "arm": {"type": "boolean"}, "gainDb": {"type": "number", "minimum": -144, "maximum": 24}, "gestureId": label}),
+            json!(["trackId"]),
+        ),
+        "fx.add" => (
+            "Create a track-owned plugin instance",
+            json!({"trackId": id, "instanceId": id, "pluginId": label, "slot": slot}),
+            json!(["trackId", "instanceId", "pluginId"]),
+        ),
+        "fx.move" => (
+            "Move an effect to a zero-based slot in its track's chain",
+            json!({"trackId": id, "instanceId": id, "slot": slot}),
+            json!(["trackId", "instanceId", "slot"]),
+        ),
+        "fx.bypass" => (
+            "Set whether one effect is bypassed",
+            json!({"trackId": id, "instanceId": id, "bypass": {"type": "boolean"}}),
+            json!(["trackId", "instanceId", "bypass"]),
+        ),
+        "fx.remove" => (
+            "Remove an effect after disconnecting its input routes",
+            json!({"trackId": id, "instanceId": id}),
+            json!(["trackId", "instanceId"]),
+        ),
+        "fx.parameters" => (
+            "Discover parameter IDs for one instance",
+            json!({"trackId": id, "instanceId": id}),
+            json!(["trackId", "instanceId"]),
+        ),
+        "fx.setParamValue" => (
+            "Set a manifested parameter from its display value and unit",
+            json!({"trackId":id,"instanceId":id,"parameterId":label,"value":label,"gestureId":label}),
+            json!(["trackId", "instanceId", "parameterId", "value"]),
+        ),
+        "fx.setParam" => (
+            "Set a normalized parameter on one plugin instance",
+            json!({"trackId": id, "instanceId": id, "parameterId": label, "value": {"type": "number", "minimum": 0, "maximum": 1}, "gestureId": label}),
+            json!(["trackId", "instanceId", "parameterId", "value"]),
+        ),
+        "route.connect" => (
+            "Patch a device or track output into a track, plugin input or sidechain",
+            json!({"routeId": id, "source": port_schema(true), "destination": port_schema(false)}),
+            json!(["routeId", "source", "destination"]),
+        ),
+        "route.disconnect" => (
+            "Remove a patch by its ID",
+            json!({"routeId": id}),
+            json!(["routeId"]),
+        ),
+        _ => unreachable!("missing MCP tool definition for {route}"),
+    };
+    let mut properties = properties.as_object().expect("properties object").clone();
+    properties.insert(
+        "requestId".into(),
+        json!({"type": "string", "minLength": 1, "maxLength": 128}),
+    );
+    properties.insert(
+        "expectedRevision".into(),
+        json!({"type": "integer", "minimum": 0}),
+    );
+    let mut schema = json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false});
+    if route == "clip.place" {
+        schema["oneOf"] = json!([{"required": ["startTick"]}, {"required": ["bar"]}]);
+    }
+    if route == "track.set" {
+        schema["anyOf"] = json!([{"required": ["arm"]}, {"required": ["gainDb"]}]);
+        schema["if"] = json!({"required": ["gestureId"]});
+        schema["then"] = json!({"required": ["gainDb"], "not": {"required": ["arm"]}});
+    }
+    json!({"name": tool_name(route), "description": description, "inputSchema": schema})
+}
+
+fn port_schema(source: bool) -> Value {
+    let index = json!({"type": "integer", "minimum": 0, "maximum": 65535});
+    let id = json!({"type": "string", "format": "uuid"});
+    let port = |kind: &str, extra: Value, required: &[&str]| {
+        let mut properties = extra.as_object().expect("properties object").clone();
+        properties.insert("kind".into(), json!({"const": kind}));
+        properties.insert("channel".into(), index.clone());
+        let mut fields = vec!["kind", "channel"];
+        fields.extend_from_slice(required);
+        json!({"type": "object", "properties": properties, "required": fields, "additionalProperties": false})
+    };
+    let track = port("track", json!({"trackId": id}), &["trackId"]);
+    if source {
+        return json!({"oneOf": [track, port("device", json!({"deviceId": {"type": "string", "minLength": 1, "maxLength": MAX_LABEL_CHARS}}), &["deviceId"])]});
+    }
+    let plugin = |kind| {
+        port(
+            kind,
+            json!({"trackId": id, "instanceId": id, "bus": index}),
+            &["trackId", "instanceId", "bus"],
+        )
+    };
+    json!({"oneOf": [track, plugin("plugin"), plugin("sidechain")]})
+}
