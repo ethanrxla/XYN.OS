@@ -84,3 +84,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - No dependency changes. Diagnostic aliases are local to a report, shared across both sides of a diff. Text and JSON publish only aliases, whitelisted categories and numeric audio fields. Event replay and plan preview are read-only.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 06 — done
+
+- Branch codex/c3-scan-quarantine. Implementation cbd66fb.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked: 189 passed, 0 failed, 1 ignored.
+- No dependency changes. Queue snapshots persist known-good manifests, quarantine and remaining backoff keyed by path and content hash. Corrupt or newer files are preserved beside the active file. The standalone supervisor continues to use in-memory state.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
