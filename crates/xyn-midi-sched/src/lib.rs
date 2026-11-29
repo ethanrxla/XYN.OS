@@ -554,14 +554,14 @@ impl Scheduler {
                         clears[usize::from(channel)].get_or_insert(position);
                     }
                 }
+                // Each active note on a cleared channel earns one credit,
+                // whether it first leaves by a scheduled off or by CC 123.
+                prior_releases += self
+                    .active
+                    .iter()
+                    .filter(|note| clears[usize::from(note.channel)].is_some())
+                    .count();
             }
-            // Each active note on a cleared channel earns one credit,
-            // whether it first leaves by a scheduled off or by CC 123.
-            prior_releases += self
-                .active
-                .iter()
-                .filter(|note| clears[usize::from(note.channel)].is_some())
-                .count();
             if first && !self.release_pending && release_prior {
                 required = required.saturating_add(
                     self.active
