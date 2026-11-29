@@ -1127,6 +1127,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xyn-recall"
+version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "rtrb",
+]
+
+[[package]]
 name = "xyn-script"
 version = "0.0.0"
 dependencies = [
