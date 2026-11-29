@@ -1573,6 +1573,8 @@ fn manifested_units_normalize_before_engine_apply_and_preserve_instance_isolatio
         (BASS, BASS_FX, "frequency", "20 Hz", 0.0),
         (BASS, BASS_FX, "frequency", "20kHz", 1.0),
         (BASS, BASS_FX, "q", "1.5", 0.5),
+        (DRUMS, SNARE, "ratio", "2.7:0.3", 1.0),
+        (DRUMS, SNARE, "ratio", "9:1", 1.0),
         (BASS, BASS_FX, "transpose", "6 st", 0.75),
         (BASS, ROUTE_A, "threshold", "-48db", 0.0),
     ] {
@@ -1709,7 +1711,7 @@ fn manifest_registration_and_display_value_errors_preserve_state() {
         (SNARE, "threshold", "NaN dB", ErrorCode::InvalidArgument),
         (SNARE, "threshold", "inf dB", ErrorCode::InvalidArgument),
         (SNARE, "ratio", "5:0", ErrorCode::InvalidArgument),
-        (SNARE, "ratio", "10:1", ErrorCode::InvalidArgument),
+        (SNARE, "ratio", "9.1:1", ErrorCode::InvalidArgument),
         (SNARE, "mix", "100.01 %", ErrorCode::InvalidArgument),
         (SNARE, "unknown", "5 dB", ErrorCode::NotFound),
         (BASS_FX, "transpose", "0.5 st", ErrorCode::InvalidArgument),
