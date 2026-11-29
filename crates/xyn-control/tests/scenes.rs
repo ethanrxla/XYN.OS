@@ -354,10 +354,8 @@ fn schema_eight_at_the_legacy_limit_accepts_empty_scene_metadata() {
     const LEGACY_LIMIT: usize = 2 * 1024 * 1024;
     let folder = std::env::temp_dir().join(format!("xyn-schema8-budget-{}", std::process::id()));
     std::fs::create_dir(&folder).unwrap();
-    let mut model: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/c2-schema7-budget.json"
-    ))
-    .unwrap();
+    let mut model: Value =
+        serde_json::from_str(include_str!("fixtures/c2-schema7-budget.json")).unwrap();
     let mut remaining = LEGACY_LIMIT - serde_json::to_vec(&model).unwrap().len();
     let assets = model["assets"].as_object_mut().unwrap();
     for index in 0..1024 {
