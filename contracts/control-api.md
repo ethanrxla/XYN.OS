@@ -151,7 +151,8 @@ and changes include the changed field names. The diff includes up to 128
 entries and describes the full result with `total` and `truncated`.
 
 Preview runs the real transaction's staging, normalization, validation and
-size checks against a copy. Staging takes O(model bytes + input bytes + sum
+size checks against a copy, including preparing the prospective journal
+record when a project file is attached. Staging takes O(model bytes + input bytes + sum
 of edit costs), and the diff takes O(model bytes + map lookups). Failed
 validation returns the transaction's error inside the preview result. Engine
 acknowledgment and journal I/O take place only during application. Preview

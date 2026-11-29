@@ -254,7 +254,8 @@ impl<E: EngineControl> Session<E> {
             self.check_context(&request, true)?;
             let next = self.next_revision()?;
             self.require_writer()?;
-            let (staged, _) = self.stage_transaction(&request, transaction)?;
+            let (staged, commands) = self.stage_transaction(&request, transaction)?;
+            self.prepare_commands(next, &commands)?;
             let diff =
                 crate::preview::diff(&project_payload(&self.project)?, &project_payload(&staged)?);
             Ok::<_, Error>(serde_json::json!({"wouldApply":true, "revision":next, "diff":diff}))

@@ -3540,6 +3540,20 @@ fn full_journal_can_be_saved_at_the_model_limit() {
         ErrorCode::ResourceLimit,
         4097,
     );
+    let before = fs::read(&journal).unwrap();
+    let mut batch = tool_request(
+        "batch-full".into(),
+        "project.preview".into(),
+        json!({"commands":[{"command":"track.remove","args":heavy}]}),
+        Some(4097),
+    );
+    batch.transaction_id = Some("full".into());
+    let forecast = session.dispatch(batch.clone()).result.unwrap();
+    assert_eq!(forecast["wouldApply"], false);
+    batch.command = "project.transaction".into();
+    assert_eq!(forecast["error"], json!(session.dispatch(batch).error));
+    assert_eq!(forecast["error"]["code"], "RESOURCE_LIMIT");
+    assert_eq!(fs::read(&journal).unwrap(), before);
     applied(
         invoke(&mut session, "save", "project.save", path.clone()),
         4097,
