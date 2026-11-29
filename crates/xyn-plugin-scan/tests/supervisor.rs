@@ -851,3 +851,28 @@ fn state_reserves_space_for_quarantine_ahead_of_large_good_manifests() {
         &snapshot.entries[1..]
     );
 }
+
+#[test]
+fn sandbox_accepts_normal_umask() {
+    const CHILD: &str = "XYN_SCAN_UMASK_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = Command::new("sh")
+            .args(["-c", "umask 022 && exec \"$@\"", "xyn-test"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "sandbox_accepts_normal_umask", "--nocapture"])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = Directory::new();
+    let path = dir.fixture("success");
+    let supervisor = supervisor(Duration::from_secs(2));
+    supervisor.scan(&path).unwrap();
+    assert!(
+        matches!(done(&supervisor, &path), Status::Succeeded(_)),
+        "{:?}",
+        supervisor.result(&path)
+    );
+}

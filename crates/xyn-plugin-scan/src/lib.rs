@@ -18,7 +18,10 @@ use std::{
     io::{self, Read},
     os::{
         fd::AsFd,
-        unix::process::{CommandExt, ExitStatusExt},
+        unix::{
+            fs::PermissionsExt,
+            process::{CommandExt, ExitStatusExt},
+        },
     },
     path::{Component, Path, PathBuf},
     process::{Child, ExitStatus, Stdio},
@@ -436,6 +439,7 @@ fn run(
         .map_err(|error| Failure::StartChild(error.kind()))?;
     let work = tempfile::Builder::new()
         .prefix("xyn-scan-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
         .map_err(|error| Failure::StartChild(error.kind()))?;
     let staged = attempt
