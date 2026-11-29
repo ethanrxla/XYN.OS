@@ -1119,6 +1119,16 @@ name = "xyn-model"
 version = "0.0.0"
 
 [[package]]
+name = "xyn-plugin-lab"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "xyn-plugin-scan",
+]
+
+[[package]]
 name = "xyn-plugin-scan"
 version = "0.0.0"
 dependencies = [

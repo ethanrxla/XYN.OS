@@ -1,6 +1,7 @@
 //! Bounded Linux bundle discovery using directory-relative, no-follow opens.
 
 use std::{
+    collections::HashMap,
     ffi::OsStr,
     fs::File,
     io::{self, Read},
@@ -8,7 +9,7 @@ use std::{
         fd::{AsFd, OwnedFd},
         unix::ffi::OsStrExt,
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use rustix::fs::{Dir, FileType, Mode, OFlags, open, openat};
@@ -43,12 +44,16 @@ pub enum Error {
     TooLarge(PathBuf),
     InvalidModuleInfo(PathBuf),
     Io { path: PathBuf, error: io::Error },
+    UnsafeEntry(PathBuf),
+    Changed(PathBuf),
+    IncompleteBundle(PathBuf),
 }
 
 struct Walker {
     limits: Limits,
     entries: usize,
     found: Vec<Candidate>,
+    bundles: HashMap<PathBuf, BundleContents>,
 }
 
 fn io_error(path: &Path, error: impl Into<io::Error>) -> Error {
@@ -74,6 +79,7 @@ pub fn discover(roots: &[PathBuf], limits: Limits) -> Result<Vec<Candidate>, Err
         limits,
         entries: 0,
         found: Vec::new(),
+        bundles: HashMap::new(),
     };
     for root in roots {
         let fd = open(root, DIR_FLAGS, Mode::empty()).map_err(|error| io_error(root, error))?;
@@ -104,7 +110,7 @@ impl Walker {
             bundle.map(|(p, d)| (p.to_owned(), d)),
             Dir::new(root).map_err(|error| io_error(path, error))?,
         )];
-        while let [parents @ .., (directory, depth, bundle, stream)] = stack.as_mut_slice() {
+        while let [.., (directory, depth, bundle, stream)] = stack.as_mut_slice() {
             let Some(entry) = stream.next() else {
                 stack.pop();
                 continue;
@@ -171,68 +177,191 @@ impl Walker {
             } else {
                 continue;
             };
-            let fd = stream.fd().map_err(|e| io_error(&path, e))?;
-            let mut module = read_regular(fd, name, &path)?;
-            let mut hasher = Sha256::new();
-            let mut bytes = [0; 8192];
-            let mut remaining = self.limits.max_file_bytes.saturating_add(1);
-            loop {
-                let allowed = bytes
-                    .len()
-                    .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-                if allowed == 0 {
-                    return Err(Error::TooLarge(path));
+            let (hash, moduleinfo) = if let Some((root, _)) = bundle {
+                if !self.bundles.contains_key(root) {
+                    let contents = inspect_vst3(root, self.limits)?;
+                    self.bundles.insert(root.clone(), contents);
                 }
-                let read = module
-                    .read(&mut bytes[..allowed])
-                    .map_err(|e| io_error(&path, e))?;
-                if read == 0 {
-                    break;
-                }
-                remaining -= read as u64;
-                hasher.update(&bytes[..read]);
-            }
-            let binary_hash = hasher.finalize();
-            let mut digest = Sha256::new();
-            digest.update(binary_hash);
-            let moduleinfo = if let Some((root, _)) = bundle {
-                let contents = parents
-                    .last()
-                    .expect("VST3 Contents directory")
-                    .3
-                    .fd()
-                    .map_err(|e| io_error(root, e))?;
-                let path = root.join("Contents/moduleinfo.json");
-                match read_regular(contents, "moduleinfo.json", &path) {
-                    Ok(file) => {
-                        let mut bytes = Vec::new();
-                        file.take(self.limits.max_moduleinfo_bytes.saturating_add(1))
-                            .read_to_end(&mut bytes)
-                            .map_err(|e| io_error(&path, e))?;
-                        let value = decode_moduleinfo(&bytes, self.limits.max_moduleinfo_bytes)
-                            .map_err(|error| match error {
-                                ModuleInfoError::TooLarge => Error::TooLarge(path.clone()),
-                                ModuleInfoError::Invalid => Error::InvalidModuleInfo(path.clone()),
-                            })?;
-                        digest.update(&bytes);
-                        Some(value)
-                    }
-                    Err(Error::Io { error, .. }) if error.kind() == io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(error),
-                }
+                let contents = &self.bundles[root];
+                (contents.hash, contents.moduleinfo.clone())
             } else {
-                None
+                let fd = stream.fd().map_err(|e| io_error(&path, e))?;
+                let module = read_regular(fd, name, &path)?;
+                let (hash, _) = hash_file(module, &path, self.limits.max_file_bytes)?;
+                let combined = Sha256::digest(hash).into();
+                (combined, None)
             };
             self.found.push(Candidate {
                 path,
                 bundle: bundle.as_ref().map(|(path, _)| path.clone()),
                 format,
-                hash: digest.finalize().into(),
+                hash,
                 moduleinfo,
             });
         }
         Ok(())
     }
+}
+
+/// Open an absolute directory component by component without following symlinks.
+/// The returned descriptor pins the directory. O(path components).
+pub fn open_directory(path: &Path) -> io::Result<OwnedFd> {
+    let mut components = path.components();
+    if components.next() != Some(Component::RootDir) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "absolute directory required",
+        ));
+    }
+    let mut fd = open("/", DIR_FLAGS, Mode::empty())?;
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "directory traversal",
+            ));
+        };
+        fd = openat(&fd, name, DIR_FLAGS, Mode::empty())?;
+    }
+    Ok(fd)
+}
+
+fn hash_file(mut file: File, path: &Path, limit: u64) -> Result<(ContentHash, u64), Error> {
+    let first = file.metadata().map_err(|e| io_error(path, e))?;
+    if first.len() > limit {
+        return Err(Error::TooLarge(path.to_owned()));
+    }
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 8192];
+    let mut size = 0u64;
+    loop {
+        let read = file.read(&mut buffer).map_err(|e| io_error(path, e))?;
+        if read == 0 {
+            break;
+        }
+        size = size
+            .checked_add(read as u64)
+            .filter(|&size| size <= limit)
+            .ok_or_else(|| Error::TooLarge(path.to_owned()))?;
+        digest.update(&buffer[..read]);
+    }
+    let last = file.metadata().map_err(|e| io_error(path, e))?;
+    if size != first.len() || size != last.len() || first.modified().ok() != last.modified().ok() {
+        return Err(Error::Changed(path.to_owned()));
+    }
+    Ok((digest.finalize().into(), size))
+}
+
+#[derive(Debug)]
+pub struct BundleContents {
+    pub hash: ContentHash,
+    pub total_bytes: u64,
+    pub moduleinfo: Option<Value>,
+}
+
+/// Inspect a complete Linux VST3 tree without loading it. O(bytes + entries log entries).
+/// The digest covers all regular files and directory names in deterministic relative-path
+/// order. Symlinks and special files are refused to prevent partial identities.
+pub fn inspect_vst3(path: &Path, limits: Limits) -> Result<BundleContents, Error> {
+    let root = open_directory(path).map_err(|e| io_error(path, e))?;
+    let mut stack = vec![(
+        PathBuf::new(),
+        0,
+        Dir::new(root).map_err(|e| io_error(path, e))?,
+    )];
+    let mut tree = Vec::new();
+    let mut entries = 0;
+    let mut total_bytes = 0u64;
+    let mut moduleinfo = None;
+    let mut linux_module = false;
+    while let Some((parent, depth, dir)) = stack.last_mut() {
+        let Some(entry) = dir.next() else {
+            stack.pop();
+            continue;
+        };
+        let entry = entry.map_err(|e| io_error(path, e))?;
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        entries += 1;
+        if entries > limits.max_entries {
+            return Err(Error::Entries);
+        }
+        let relative = parent.join(OsStr::from_bytes(name.to_bytes()));
+        let full = path.join(&relative);
+        let depth = *depth + 1;
+        if depth > limits.max_depth {
+            return Err(Error::Depth(full));
+        }
+        let fd = dir.fd().map_err(|e| io_error(&full, e))?;
+        let kind = rustix::fs::statat(fd, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+            .map(|stat| FileType::from_raw_mode(stat.st_mode))
+            .map_err(|e| io_error(&full, e))?;
+        match kind {
+            FileType::Directory => {
+                let child =
+                    openat(fd, name, DIR_FLAGS, Mode::empty()).map_err(|e| io_error(&full, e))?;
+                tree.push((relative.clone(), None));
+                stack.push((
+                    relative,
+                    depth,
+                    Dir::new(child).map_err(|e| io_error(&full, e))?,
+                ));
+            }
+            FileType::RegularFile => {
+                let mut file = read_regular(fd, name, &full)?;
+                let (digest, size) = if relative == Path::new("Contents/moduleinfo.json") {
+                    let limit = limits.max_moduleinfo_bytes.min(limits.max_file_bytes);
+                    let mut bytes = Vec::new();
+                    file.by_ref()
+                        .take(limit.saturating_add(1))
+                        .read_to_end(&mut bytes)
+                        .map_err(|e| io_error(&full, e))?;
+                    moduleinfo = Some(decode_moduleinfo(&bytes, limit).map_err(
+                        |error| match error {
+                            ModuleInfoError::Invalid => Error::InvalidModuleInfo(full.clone()),
+                            ModuleInfoError::TooLarge => Error::TooLarge(full.clone()),
+                        },
+                    )?);
+                    (Sha256::digest(&bytes).into(), bytes.len() as u64)
+                } else {
+                    hash_file(file, &full, limits.max_file_bytes)?
+                };
+                total_bytes = total_bytes
+                    .checked_add(size)
+                    .ok_or_else(|| Error::TooLarge(path.to_owned()))?;
+                // A candidate must contain a module directly inside Contents/x86_64-linux.
+                linux_module |= relative.parent() == Some(Path::new("Contents/x86_64-linux"))
+                    && relative.extension() == Some(OsStr::new("so"));
+                tree.push((relative, Some((digest, size))));
+            }
+            _ => return Err(Error::UnsafeEntry(full)),
+        }
+    }
+    if !linux_module {
+        return Err(Error::IncompleteBundle(path.to_owned()));
+    }
+    tree.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    let mut digest = Sha256::new();
+    digest.update(b"xyn-vst3-bundle-1");
+    for (relative, contents) in tree {
+        let path = relative.as_os_str().as_bytes();
+        digest.update((path.len() as u64).to_le_bytes());
+        digest.update(path);
+        if let Some((hash, size)) = contents {
+            digest.update([1]);
+            digest.update(size.to_le_bytes());
+            digest.update(hash);
+        } else {
+            digest.update([0]);
+        }
+    }
+    Ok(BundleContents {
+        hash: digest.finalize().into(),
+        total_bytes,
+        moduleinfo,
+    })
 }
 
 fn read_regular(dir: impl AsFd, name: impl rustix::path::Arg, path: &Path) -> Result<File, Error> {
