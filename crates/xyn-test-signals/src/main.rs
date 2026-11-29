@@ -22,12 +22,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err(USAGE.into());
     }
     let output = Path::new(&output);
-    let recipe = Path::new(&recipe).canonicalize()?;
-    check_destination(&recipe, output)?;
-    if !replay {
-        check_destination(&recipe, &manifest_path(output))?;
+    let recipe_path = Path::new(&recipe);
+    let recipe = File::open(recipe_path)?;
+    let canonical = recipe_path.canonicalize();
+    // Anonymous pipes have an open handle but no canonical filesystem path.
+    // A regular recipe still needs a verified path for the collision checks.
+    if canonical.is_ok() || recipe.metadata()?.is_file() {
+        let canonical = canonical?;
+        check_destination(&canonical, output)?;
+        if !replay {
+            check_destination(&canonical, &manifest_path(output))?;
+        }
     }
-    let input = BufReader::new(File::open(recipe)?);
+    let input = BufReader::new(recipe);
     if replay {
         regenerate(output, &serde_json::from_reader(input)?)?;
     } else {
