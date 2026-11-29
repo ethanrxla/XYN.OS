@@ -102,6 +102,14 @@ impl<const N: usize> SourceRegistry<N> {
         }
     }
 
+    pub(crate) fn observation(&self, id: u64) -> Option<(SourceConfig, Option<&CaptureWorker<N>>)> {
+        let source = self.sources.get(&id)?;
+        Some((
+            source.config,
+            source.enabled.as_ref().map(|source| &source.worker),
+        ))
+    }
+
     /// O(log sources). Registers one disabled source.
     pub fn register(
         &mut self,

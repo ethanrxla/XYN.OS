@@ -11,6 +11,7 @@
 pub mod export;
 pub mod policy;
 pub mod registry;
+pub mod timeline;
 
 use std::{
     alloc::Layout,

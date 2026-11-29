@@ -49,7 +49,7 @@ block samples and monotonic grant ticks.
 
 ## Export
 
-`ExportAccess::begin` accepts a `Selection::LastSeconds` or `Sequences`.
+`ExportAccess::begin` accepts `Selection::LastSeconds`, `Sequences` or exact `Frames`.
 It validates the range and returns an O(1) ExportPlan without keeping the
 worker borrowed. ExportPlan::allocate reserves and zeroes sample-copy
 storage off the worker. It rejects empty, reversed, overflow or future
@@ -80,3 +80,38 @@ Open decisions for the architect include the Control API and indicator
 subscription, adapter identity and tick authority, PipeWire tap consent
 presentation, and MIDI encoding. The tests use synthetic blocks. Live
 PipeWire taps, real devices and native real-time deadlines remain unverified.
+
+
+## Timeline and sampler
+
+`PolicyRegistry::timeline` reads the requested source IDs and viewport
+without copying audio. The result is a `timeline::Timeline` containing one
+`Stream` per selected source. Each stream reports policy authorization,
+whether it has been started, the retention window, the number of actual audio
+frames in the viewport, the gap ranges and the disconnect marker. Unauthorized
+sources expose permission gaps and zero buffered audio. The snapshot costs
+O(selected sources × log sources + displayed segments), including iteration
+over intersected blocks, and takes space proportional to streams and gaps.
+Capture remains off at registration.
+
+`Timeline::streams` yields source-ID order. `Timeline::select` takes a stable
+source ID and a nonempty half-open frame range inside the viewport. `Snap::Blocks`
+rounds the range outward at the source's block boundaries. `Snap::Exact` keeps
+partial blocks. `Timeline::selection` provides a `FrameSelection` for the UI to
+audition. `Timeline::trim` changes that selection to a subrange in O(1).
+`Timeline::export_offer` is an advisory view of an authorized, started source
+and a range with no known permission gaps. It checks O(log streams + gaps).
+
+`PolicyWorker::prepare_timeline_export` rechecks source identity, live consent,
+clear generation and withheld frames in O(log ring blocks + selected segments).
+It returns the usual split worker and `ExportPlan`. `timeline::Error` distinguishes
+unknown sources, invalid ranges, permission, unavailable geometry, stale
+selections and `ExportError`. Retention loss and queue drops stay visible in the
+report and become silence in the WAV.
+
+`SealedExport::write_for_sampler` publishes PCM24 through the same export path
+and hashes the encoded bytes on the I/O thread. `SamplerAsset` contains the
+lowercase SHA-256 and the `ExportReport` with rate, frame count and gaps.
+The sampler method enforces 8,000–384,000 Hz and a 1 GiB encoded WAV limit.
+The caller supplies a separate project-relative path when registering the asset.
+[asset.register contract](control-api.md#media-assets-and-beat-tick-clips)

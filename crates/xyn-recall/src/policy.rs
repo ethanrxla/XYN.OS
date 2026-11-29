@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    ops::Range,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
@@ -277,6 +278,37 @@ impl<const N: usize> PolicyRegistry<N> {
         })
     }
 
+    /// O(selected sources × log sources + returned segments). Off-thread snapshot
+    /// of authorized capture. Unknown source IDs and reversed viewports are errors.
+    pub fn timeline(
+        &self,
+        selected: &[SourceId],
+        viewport: Range<u64>,
+    ) -> Result<crate::timeline::Timeline, crate::timeline::Error> {
+        use crate::timeline::{self, Error};
+        if viewport.start > viewport.end {
+            return Err(Error::InvalidRange);
+        }
+        let mut views = BTreeMap::new();
+        for id in selected {
+            let (authority, _) = self.sources.get(id).ok_or(Error::UnknownSource)?;
+            let (config, worker) = self
+                .registry
+                .observation(id.0)
+                .ok_or(Error::UnknownSource)?;
+            views.entry(*id).or_insert_with(|| {
+                timeline::stream(
+                    authority.descriptor,
+                    config,
+                    authority.allowed(),
+                    worker,
+                    viewport.clone(),
+                )
+            });
+        }
+        Ok(timeline::Timeline::new(viewport, views))
+    }
+
     /// O(audit entries). Contains only source IDs, events and adapter ticks.
     pub fn audit(&self) -> Vec<AuditEntry> {
         self.audit.lock().unwrap().entries.iter().copied().collect()
@@ -395,4 +427,32 @@ impl<const N: usize> PolicyProducer<'_, N> {
 pub struct PolicyWorker<'a, const N: usize> {
     pub worker: &'a mut CaptureWorker<N>,
     pub access: crate::registry::ExportAccess<'a>,
+}
+
+impl<'a, const N: usize> PolicyWorker<'a, N> {
+    /// O(log ring blocks + selected segments). Consumes the worker split and
+    /// returns its worker and an ordinary export plan, with no allocation.
+    pub fn prepare_timeline_export(
+        self,
+        selection: &crate::timeline::FrameSelection,
+    ) -> Result<(&'a mut CaptureWorker<N>, crate::export::ExportPlan<'a>), crate::timeline::Error>
+    {
+        use crate::timeline::{self, Error};
+        let authority = self.access.authority.ok_or(Error::Unauthorized)?;
+        if selection.source() != authority.descriptor.id {
+            return Err(Error::UnknownSource);
+        }
+        if !authority.allowed() {
+            return Err(Error::Unauthorized);
+        }
+        timeline::check(self.worker, selection)?;
+        let plan = self
+            .access
+            .begin(
+                self.worker,
+                crate::export::Selection::Frames(selection.frames()),
+            )
+            .map_err(Error::Export)?;
+        Ok((self.worker, plan))
+    }
 }

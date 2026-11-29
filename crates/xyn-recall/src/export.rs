@@ -13,6 +13,8 @@ use std::{
     },
 };
 
+use sha2::{Digest, Sha256};
+
 use crate::{BudgetError, CaptureWorker, GapKind, Reservation, Segment, registry::ExportAccess};
 
 const COPY_FRAMES: u64 = 4096;
@@ -21,6 +23,7 @@ const COPY_FRAMES: u64 = 4096;
 pub enum Selection {
     LastSeconds(u32),
     Sequences(std::ops::Range<u64>),
+    Frames(std::ops::Range<u64>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -34,6 +37,7 @@ pub enum ExportError {
     PermissionDenied,
     InvalidRange,
     FutureAudio,
+    InvalidSamplerRate,
     TooLarge,
     WrongSource,
     Cleared,
@@ -64,6 +68,13 @@ pub struct ExportReport {
 }
 
 struct Audio(Vec<f32>);
+
+/// Metadata from the WAV bytes published by a sampler export.
+#[derive(Debug)]
+pub struct SamplerAsset {
+    pub sha256: String,
+    pub report: ExportReport,
+}
 
 pub struct Export<'a> {
     access: ExportAccess<'a>,
@@ -141,6 +152,12 @@ impl<'a> ExportAccess<'a> {
                     .max(config.first_frame),
                 worker.end_frame,
             ),
+            Selection::Frames(range) => {
+                if range.start < config.first_frame {
+                    return Err(ExportError::InvalidRange);
+                }
+                (range.start, range.end)
+            }
             Selection::Sequences(range) => {
                 let frame = |sequence| {
                     worker
@@ -306,7 +323,35 @@ impl SealedExport<'_> {
         name: &OsStr,
         format: WavFormat,
     ) -> Result<ExportReport, ExportError> {
-        self.write_inner(directory, name, format, publish_wav)
+        self.write_inner(directory, name, format, publish_wav, None)
+    }
+
+    /// O(samples + gaps). Publish a PCM24 WAV and hash its actual encoded
+    /// bytes. Returns metadata for a caller to register with the sampler.
+    pub fn write_for_sampler(
+        self,
+        directory: &Path,
+        name: &OsStr,
+    ) -> Result<SamplerAsset, ExportError> {
+        if !(8_000..=384_000).contains(&self.export.sample_rate) {
+            return Err(ExportError::InvalidSamplerRate);
+        }
+        // Canonical PCM24 RIFF header, samples and at most one pad byte.
+        if self.export.samples.0.len() as u64 * 3 + 45 > (1 << 30) {
+            return Err(ExportError::TooLarge);
+        }
+        let mut digest = Sha256::new();
+        let report = self.write_inner(
+            directory,
+            name,
+            WavFormat::Pcm24,
+            publish_wav,
+            Some(&mut digest),
+        )?;
+        Ok(SamplerAsset {
+            sha256: format!("{:x}", digest.finalize()),
+            report,
+        })
     }
 
     fn write_inner(
@@ -315,6 +360,7 @@ impl SealedExport<'_> {
         name: &OsStr,
         format: WavFormat,
         publish: impl FnOnce(&Path, &Path, bool) -> io::Result<()>,
+        digest: Option<&mut Sha256>,
     ) -> Result<ExportReport, ExportError> {
         let publication = self
             .export
@@ -354,7 +400,7 @@ impl SealedExport<'_> {
         }
 
         let (temp, file) = Temp::create(&pinned, path)?;
-        let mut writer = BufWriter::new(file);
+        let mut writer = BufWriter::new(WavFile { file, digest });
         write_wav(
             &mut writer,
             &export.samples.0,
@@ -363,7 +409,7 @@ impl SealedExport<'_> {
             format,
         )?;
         writer.flush()?;
-        writer.get_ref().sync_all()?;
+        writer.get_ref().file.sync_all()?;
         if publication.as_ref().is_some_and(|lease| !lease.allowed()) {
             return Err(ExportError::PermissionDenied);
         }
@@ -386,6 +432,25 @@ impl SealedExport<'_> {
             gaps: std::mem::take(&mut export.gaps),
             disconnect: self.disconnect,
         })
+    }
+}
+
+struct WavFile<'a> {
+    file: File,
+    digest: Option<&'a mut Sha256>,
+}
+
+impl Write for WavFile<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.file.write(bytes)?;
+        if let Some(digest) = &mut self.digest {
+            digest.update(&bytes[..written]);
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
     }
 }
 
@@ -613,6 +678,7 @@ mod tests {
                         release_rx.recv().unwrap();
                         publish_wav(from, to, managed)
                     },
+                    None,
                 )
             });
             entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -660,6 +726,7 @@ mod tests {
                         release_rx.recv().unwrap();
                         publish_wav(from, to, managed)
                     },
+                    None,
                 )
             });
             entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -883,6 +950,7 @@ mod tests {
                     "simulated failure immediately before rename",
                 ))
             },
+            None,
         );
         assert!(matches!(result, Err(ExportError::Io(_))));
         assert!(!destination.exists());

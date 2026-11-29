@@ -1220,6 +1220,7 @@ dependencies = [
  "allocation-counter",
  "proptest",
  "rtrb",
+ "sha2",
 ]
 
 [[package]]
