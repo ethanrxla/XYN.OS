@@ -190,7 +190,16 @@ fn tool(route: &str) -> Value {
     let label = json!({"type": "string", "minLength": 1, "maxLength": MAX_LABEL_CHARS});
     let slot = json!({"type": "integer", "minimum": 0, "maximum": 65535});
     let (description, properties, required) = match route {
-        "project.get" => ("Read the active project and revision", json!({}), json!([])),
+        "project.get" => (
+            "Read the active project or a continuation page",
+            json!({"cursor":{"type":"integer","minimum":0}}),
+            json!([]),
+        ),
+        "mixer.latency" => (
+            "Read current mixer latency and compensation",
+            json!({}),
+            json!([]),
+        ),
         "project.transaction" => (
             "Apply a group of reversible commands atomically",
             json!({"transactionId": label, "commands": {"type": "array", "minItems": 1, "maxItems": MAX_TRANSACTION_COMMANDS,
@@ -247,8 +256,9 @@ fn tool(route: &str) -> Value {
             json!(["bpm"]),
         ),
         "project.open" => (
-            "Open a file from the configured project root",
-            json!({"path": {"type": "string", "minLength": 1}}),
+            "Open and recover a project from the configured root",
+            json!({"path": {"type": "string", "minLength": 1}, "readOnly":{"type":"boolean"},
+                "takeOverStaleLock":{"type":"boolean"}}),
             json!(["path"]),
         ),
         "project.undo" => ("Undo the last reversible edit", json!({}), json!([])),

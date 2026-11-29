@@ -1,18 +1,25 @@
-mod strict_json;
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use xyn_protocol::{Error, ErrorCode, MAX_MESSAGE_BYTES};
+use xyn_protocol::{Error, ErrorCode};
 
-use crate::project::{Project, error};
+mod strict_json;
 
-const SCHEMA_VERSION: u32 = 3;
+use crate::{
+    journal::JournalCoverage,
+    project::{Project, error},
+    storage::{MAX_CHECKPOINT_BYTES, MAX_CHECKPOINT_FILE_BYTES},
+};
+
+pub(crate) const SCHEMA_VERSION: u32 = 4;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CheckpointRef<'a> {
     schema_version: u32,
     project: &'a Project,
+    revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    journal_coverage: Option<JournalCoverage>,
 }
 
 #[derive(Deserialize)]
@@ -20,36 +27,38 @@ struct CheckpointRef<'a> {
 struct Checkpoint {
     schema_version: u32,
     project: Value,
+    revision: Option<u64>,
+    journal_coverage: Option<JournalCoverage>,
 }
 
-/// O(model size) serialization. Store only project data, without session history.
-pub(crate) fn encode(project: &Project) -> Result<Vec<u8>, Error> {
+pub(crate) struct DecodedCheckpoint {
+    pub project: Project,
+    pub revision: u64,
+    pub journal_coverage: Option<JournalCoverage>,
+}
+
+/// O(model bytes) serialization, with space for the checkpoint envelope.
+pub(crate) fn encode(
+    project: &Project,
+    revision: u64,
+    journal_coverage: Option<JournalCoverage>,
+) -> Result<Vec<u8>, Error> {
     let bytes = serde_json::to_vec(&CheckpointRef {
         schema_version: SCHEMA_VERSION,
         project,
+        revision,
+        journal_coverage,
     })
     .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
-    check_size(&bytes)?;
+    check_file_size(&bytes)?;
     Ok(bytes)
 }
 
-/// O(file size) decoding plus model validation before an engine restore is attempted.
-pub(crate) fn decode(bytes: &[u8]) -> Result<Project, Error> {
-    check_size(bytes)?;
-    let doc = strict_json::read(bytes).map_err(load_error)?;
-    if !doc.is_object() {
-        return Err(error(
-            ErrorCode::LoadFailed,
-            "checkpoint must be a JSON object",
-        ));
-    }
-    let mut checkpoint: Checkpoint = serde_json::from_value(doc).map_err(load_error)?;
-    if !checkpoint.project.is_object() {
-        return Err(error(
-            ErrorCode::LoadFailed,
-            "project must be a JSON object",
-        ));
-    }
+/// O(file bytes + object-key lookups) for parsing, plus migration and validation.
+/// The open path separately checks whether the canonical model fits its budget.
+pub(crate) fn decode(bytes: &[u8]) -> Result<DecodedCheckpoint, Error> {
+    check_file_size(bytes)?;
+    let mut checkpoint = parse_checkpoint(bytes)?;
     if !matches!(checkpoint.schema_version, 1..=SCHEMA_VERSION) {
         return Err(error(
             ErrorCode::Unsupported,
@@ -59,13 +68,28 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Project, Error> {
             ),
         ));
     }
-    if checkpoint.schema_version < SCHEMA_VERSION {
+    if checkpoint.schema_version < 3 {
         migrate_mixer(&mut checkpoint.project, checkpoint.schema_version)?;
     }
+    let revision = match (checkpoint.schema_version, checkpoint.revision) {
+        (SCHEMA_VERSION, Some(revision)) => revision,
+        (1..=3, None) => 0,
+        _ => {
+            return Err(error(
+                ErrorCode::LoadFailed,
+                "invalid checkpoint revision for schema version",
+            ));
+        }
+    };
     let project: Project = serde_json::from_value(checkpoint.project).map_err(load_error)?;
-    project
+    let project = project
         .validate_checkpoint()
-        .map_err(|err| error(ErrorCode::LoadFailed, err.message))
+        .map_err(|err| error(ErrorCode::LoadFailed, err.message))?;
+    Ok(DecodedCheckpoint {
+        project,
+        revision,
+        journal_coverage: checkpoint.journal_coverage,
+    })
 }
 
 /// O(previous checkpoint size). Preserve all legacy track IDs and links.
@@ -112,8 +136,54 @@ fn migrate_mixer(project: &mut Value, version: u32) -> Result<(), Error> {
     Ok(())
 }
 
-fn check_size(bytes: &[u8]) -> Result<(), Error> {
-    if bytes.len() > MAX_MESSAGE_BYTES {
+/// O(model bytes) after migration. Every opened project must fit undo and replay.
+pub(crate) fn check_open_model_size(project: &Project) -> Result<(), Error> {
+    check_history_size(project).map_err(|err| {
+        if err.code == ErrorCode::ResourceLimit {
+            error(
+                ErrorCode::ResourceLimit,
+                "migrated project exceeds the history size limit",
+            )
+        } else {
+            err
+        }
+    })
+}
+
+/// O(model bytes). Open, staged edits, history and replay share the canonical model limit.
+pub(crate) fn check_history_size(project: &Project) -> Result<(), Error> {
+    let model =
+        serde_json::to_vec(project).map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
+    if model.len() > MAX_CHECKPOINT_BYTES {
+        return Err(error(
+            ErrorCode::ResourceLimit,
+            "project model exceeds size limit",
+        ));
+    }
+    Ok(())
+}
+
+/// O(file bytes + object-key lookups). Check object shape and reject duplicate keys before migration.
+fn parse_checkpoint(bytes: &[u8]) -> Result<Checkpoint, Error> {
+    let doc = strict_json::read(bytes).map_err(load_error)?;
+    if !doc.is_object() {
+        return Err(error(
+            ErrorCode::LoadFailed,
+            "checkpoint must be a JSON object",
+        ));
+    }
+    let checkpoint: Checkpoint = serde_json::from_value(doc).map_err(load_error)?;
+    if !checkpoint.project.is_object() {
+        return Err(error(
+            ErrorCode::LoadFailed,
+            "project must be a JSON object",
+        ));
+    }
+    Ok(checkpoint)
+}
+
+fn check_file_size(bytes: &[u8]) -> Result<(), Error> {
+    if bytes.len() > MAX_CHECKPOINT_FILE_BYTES {
         return Err(error(
             ErrorCode::ResourceLimit,
             "project file exceeds size limit",
@@ -124,4 +194,30 @@ fn check_size(bytes: &[u8]) -> Result<(), Error> {
 
 fn load_error(err: serde_json::Error) -> Error {
     error(ErrorCode::LoadFailed, err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_envelope_fits_its_allowance_at_maximum_field_widths() {
+        let coverage = serde_json::from_value(serde_json::json!({
+            "checkpoint": {"revision": u64::MAX, "checksum": u32::MAX},
+            "lastRevision": u64::MAX,
+            "bytes": usize::MAX,
+            "checksum": u32::MAX
+        }))
+        .unwrap();
+        let project = Project::default();
+        let bytes = serde_json::to_vec(&CheckpointRef {
+            schema_version: u32::MAX,
+            project: &project,
+            revision: u64::MAX,
+            journal_coverage: Some(coverage),
+        })
+        .unwrap();
+        let model_bytes = serde_json::to_vec(&project).unwrap().len();
+        assert!(bytes.len() - model_bytes <= MAX_CHECKPOINT_FILE_BYTES - MAX_CHECKPOINT_BYTES);
+    }
 }

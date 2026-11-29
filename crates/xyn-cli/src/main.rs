@@ -117,7 +117,50 @@ struct Client {
 
 impl Client {
     fn query(&self, route: &str) -> Result<Response> {
-        self.send(&tool_request(fresh_id()?, route.into(), json!({}), None))
+        let mut response = self.send(&tool_request(fresh_id()?, route.into(), json!({}), None))?;
+        if route != "project.get"
+            || response
+                .result
+                .as_ref()
+                .and_then(|value| value.get("projectChunks"))
+                .is_none()
+        {
+            return Ok(response);
+        }
+        let mut encoded = String::new();
+        let mut page = response.result.take().ok_or("missing project page")?;
+        loop {
+            let strings = page["projectChunks"]
+                .as_array()
+                .ok_or("invalid project page")?;
+            for chunk in strings {
+                encoded.push_str(chunk.as_str().ok_or("invalid project page chunk")?);
+            }
+            // The server's migrated model may exceed a single frame, but remains
+            // bounded by the checkpoint and model limits.
+            if encoded.len() > 4 * xyn_control::storage::MAX_CHECKPOINT_BYTES {
+                return Err("paged project exceeds client size limit".into());
+            }
+            if page["nextCursor"].is_null() {
+                response.result = Some(serde_json::from_str(&encoded)?);
+                return Ok(response);
+            }
+            let cursor = page["nextCursor"]
+                .as_u64()
+                .ok_or("invalid project page cursor")?;
+            if cursor != encoded.len() as u64 || strings.is_empty() {
+                return Err("invalid project page cursor".into());
+            }
+            page = self
+                .send(&tool_request(
+                    fresh_id()?,
+                    route.into(),
+                    json!({"cursor":cursor}),
+                    Some(response.revision),
+                ))?
+                .result
+                .ok_or("missing project page")?;
+        }
     }
 
     /// O(source + snapshot + planner edit costs). Send against a fresh revision once.

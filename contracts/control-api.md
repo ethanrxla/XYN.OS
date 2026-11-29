@@ -41,7 +41,7 @@ Rust typed command/event structures are the implementation default; wire schema 
 |---|---|
 | `project.get` | Empty arguments. Returns the in-memory tracks and routes keyed by ID, with the revision in the response envelope. Each track has an `effectChain` list of instance IDs in processing order. |
 | `project.save` | `path`, relative to the configured project root. Atomically replaces the project file at the current revision. |
-| `project.open` | `path`, relative to the configured project root. Restores a validated model, advances the revision once and clears undo and redo. |
+| `project.open` | Root-relative `path`, optional `readOnly` and `takeOverStaleLock` booleans. Validates the checkpoint and journal, restores the model and clears undo and redo. |
 | `track.create` | `trackId`, `name`. Creates a track with unity gain and recording disarmed. |
 | `track.set` | `trackId` and one or both of `arm`, `gainDb`. |
 | `fx.add` | `trackId`, `instanceId`, `pluginId`. Creates one plugin instance owned by the named track. Optional zero-based `slot` inserts at that position. The default appends. |
@@ -60,15 +60,15 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 ### Project files
 
-The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. It caps file reads and writes at 1 MiB.
+The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. Checkpoint reads and writes allow 2 MiB plus 256 bytes.
 
-Save serializes tracks, effects, normalized parameters, bypass, effect order and routes under `project` and the timeline in a JSON envelope with `schemaVersion: 3`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
+Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 4` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
-Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes version 3. Undo history, request receipts and opaque plugin state are outside this model format.
+Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 4. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
 
 ### Transport and integration
 
-The native service uses `LocalListener::bind` with a private runtime directory, normally `$XDG_RUNTIME_DIR/xyn`. It binds `control.sock` with mode 0600 inside the mode 0700 directory. Run the accept loop on the control side and call `serve_client` with the stream and a single `Session<Engine>`. A connection carries one request and one response. The native server replies with `RESOURCE_LIMIT` for oversized headers and `INVALID_ARGUMENT` for truncated or malformed frames when the peer can receive a response. Error messages are capped at 512 UTF-8 bytes. Each frame has a four-byte unsigned big-endian payload length followed by UTF-8 JSON, with a 1 MiB payload limit. The session measures the JSON value used in the snapshot response before committing an edit. Track names and other validated labels accept up to 128 Unicode scalar values, matching the MCP label schema.
+The native service uses `LocalListener::bind` with a private runtime directory, normally `$XDG_RUNTIME_DIR/xyn`. It binds `control.sock` with mode 0600 inside the mode 0700 directory. Run the accept loop on the control side and call `serve_client` with the stream and a single `Session<Engine>`. A connection carries one request and one response. The native server replies with `RESOURCE_LIMIT` for oversized headers and `INVALID_ARGUMENT` for truncated or malformed frames when the peer can receive a response. Error messages are capped at 512 UTF-8 bytes. Each frame has a four-byte unsigned big-endian payload length followed by UTF-8 JSON, with a 1 MiB payload limit. Track names and other validated labels accept up to 128 Unicode scalar values, matching the MCP label schema.
 
 The adapter implements `EngineControl`. Application must be atomic from the session's perspective. Only acknowledge a mutation after the adapter has applied it. An adapter error must guarantee the command cannot apply later. For callback-bound changes, prepare resources on the control side and pass fixed-size, `Copy` commands and acknowledgments through the preallocated `rt::channel`. The audio endpoint processes at most one command per call in O(1) queue work. A full command queue returns the unsent command to control. A full acknowledgment queue leaves the next command queued and skips the callback. An empty command queue returns immediately. The audio drain takes a borrowed callback so it cannot free captured resources when it returns. Prepare its state before the audio loop and transfer the endpoints and callback state back to control for teardown. The adapter owns any pool of prepared graph resources and reclaims them off the audio thread.
 
@@ -160,14 +160,79 @@ For socket selection and the host-supplied bindings format, see the
 | `send.set` | `sendId` plus one or more of `targetBusId`, `tap`, and `gainDb`. |
 | `send.remove` | `sendId`. |
 
-Every project has one master. Its ID is in `project.get.result.mixerLatency.masterTrackId`. The master is the final output and cannot be removed, cloned or used as a route or send source. Buses and master cannot be record-armed. A track or bus without an explicit normal output routes to master. Sends and sidechains leave that main output intact. Both send taps are after the source inserts. The adapter uses the tap to take the signal before or after the fader. Remove a track's incoming and outgoing sends before removing it. Clones retain the source track kind and copy explicit output routes under fresh IDs. Sends stay with the source.
+Every project has one master. Its ID is in `project.get.result.masterTrackId`. The master is the final output and cannot be removed, cloned or used as a route or send source. Buses and master cannot be record-armed. A track or bus without an explicit normal output routes to master. Sends and sidechains leave that main output intact. Both send taps are after the source inserts. The adapter uses the tap to take the signal before or after the fader. Remove a track's incoming and outgoing sends before removing it. Clones retain the source track kind and copy explicit output routes under fresh IDs. Sends stay with the source.
 
 All mixer edits are reversible and can be batched. Normal track routes, plugin input routes, sidechains and sends share one directed graph. A rejected cycle returns `INVALID_ARGUMENT` with `error.cyclePath`, a closed sequence of track UUIDs beginning with the proposed edge's source. Batch errors retain this field with an indexed message. Cycle checking is O((tracks + edges) log tracks), with linear temporary space.
 
-`EngineControl::plugin_latency_samples` supplies current instance latency off the audio thread. Adapters report current samples after an acknowledged edit and after a runtime latency change. The model treats bypassed instances as zero-delay. `project.get` recomputes the estimate on each read. `mixerLatency` contains `pluginLatencySamples` by instance ID, `routeDelaySamples` and `sendDelaySamples` by edge ID, and `tracks` by track ID. Each track reports `pathLatencySamples` (longest uncompensated path from its input to master output), `outputLatencySamples` (compensated arrival at its output), `inputDelaySamples` (delay for local input), and `masterDelaySamples` (delay on its implicit master edge, or null). Routes into a plugin align at that insert's input, including sidechains. Device sources enter the model at sample zero. The pass uses topological order in O((tracks + edges) log tracks + (effects + edges) log effects), with linear temporary space. This is control-plane alignment data for the adapter.
+`EngineControl::plugin_latency_samples` supplies current instance latency off the audio thread. Adapters report current samples after an acknowledged edit and after a runtime latency change. The model treats bypassed instances as zero-delay. The dedicated `mixer.latency` query recomputes the estimate on each read. Its result contains `pluginLatencySamples` by instance ID, `routeDelaySamples` and `sendDelaySamples` by edge ID, and `tracks` by track ID. Each track reports `pathLatencySamples` (longest uncompensated path from its input to master output), `outputLatencySamples` (compensated arrival at its output), `inputDelaySamples` (delay for local input), and `masterDelaySamples` (delay on its implicit master edge, or null). Routes into a plugin align at that insert's input, including sidechains. Device sources enter the model at sample zero. The pass uses topological order in O((tracks + edges) log tracks + (effects + edges) log effects), with linear temporary space. This is control-plane alignment data for the adapter.
 
 Schema 3 stores track kinds and sends. Opening schema 1 or 2 preserves existing IDs and assigns legacy tracks the audio kind, finds an unused ID for the master, and starts with no sends. Graph latency is derived from the engine and stays out of checkpoints.
 
-Open, single edits and transactions share the native snapshot size check. The
-check includes mixer latency at its maximum encoded width and reserves 1024
-bytes for the response envelope and session metadata within the 1 MiB frame.
+
+### Project journal and writer lock
+
+A successful writable open or save attaches the session to the selected checkpoint. The first save starts journaling an unnamed project. While attached, each acknowledged model edit or transaction gets one record. Transactions contain the normalized reversible routes. Undo and redo record their validated model replacement, including when the history entry predates the checkpoint. Transport and queries have no journal records. A project's journal stays at `.xyn-journals/<checkpoint filename>` beside the checkpoint. The directory and file are private, and sidecar access uses the same descriptor-relative path rules as the checkpoint.
+
+Each line contains an eight-digit hexadecimal CRC-32/ISO-HDLC, one space, and compact JSON followed by a newline. The checksum covers the exact JSON bytes. Each record names its base checkpoint revision and checksum, preceding durable revision, applied revision, and edit. The service prepares and bounds the record before asking the engine to apply an edit. After application it appends and fsyncs on the control thread before returning `applied`. If the process dies before the sync and reply, the in-flight edit can be missing or present on recovery. The journal is limited to 32 MiB and 4096 records between saves. Preparation and append take O(record bytes) plus a synchronous storage flush.
+
+Open checks the record and checkpoint checksums, revision chain, allowed routes and model invariants. Recovery stops at the first torn, corrupt or invalid record and applies the valid prefix to the saved data. The engine receives one restore, after validation. A writable open trims the tail after the engine restores successfully. A read-only open leaves the files untouched. The response reports `recoveredEdits`, `readOnly` and any `journalWarning` when there are records, a warning or read-only access. The revision becomes the greater of the recovered revision and the next local revision. Legacy schemas 1 through 3 use a saved revision of zero. Open clears history as before. Recovery takes O(checkpoint bytes + journal bytes + sum of model validation costs).
+
+Checkpoint save syncs the temporary file, atomically renames it, syncs the directory, then clears and syncs the journal. Save includes optional `journalCoverage` in the same atomic checkpoint. It records the replaced checkpoint's revision and CRC-32, the last included journal revision, and the byte length and CRC-32 of the included journal prefix. If a crash occurs after rename, open discards the old journal only if it matches that coverage and revision chain exactly. A higher checkpoint revision alone provides no coverage, and checkpoints written without this metadata cannot prove coverage. If a journal belongs to a different checkpoint and has unaccounted-for records, open reports and preserves it and blocks further edits. Save on the attached project explicitly replaces that recovery data. Save to another path refuses to overwrite a pending destination journal. If an append fails after the engine applied an edit, the response stays `applied` with `result.journalWarning`. The live revision advances and later edits are refused until a successful save. A failed journal clear after checkpoint publication also returns a durability warning and blocks further edits until save.
+
+A writer holds a nonblocking exclusive filesystem lock on `.xyn-locks/<checkpoint filename>`. A clean close clears the marker before releasing the lock. A live lock returns `PROJECT_LOCKED`, including when takeover was requested. An unlocked but nonempty marker from an interrupted process or previous boot returns `STALE_PROJECT_LOCK`. Set `takeOverStaleLock: true` on a writable open to acquire the file and recover it. Read-only open acquires no writer lock and refuses model edits, undo, redo, save and record. Locks apply to cooperating sessions on a local filesystem that supports advisory locks. A host implementing `ProjectStore` must supply journal-aware file handles through `attach` for session open and save.
+
+
+`project.get` normally returns the entire model plus `masterTrackId`, transport and history depths.
+When the snapshot is too large for one response, or with an explicit `cursor`, the result
+contains `projectChunks` and `nextCursor`. Concatenate the UTF-8 strings in page order,
+then parse the assembled snapshot JSON.
+Pass the first page's revision as `expectedRevision` on every continuation. A null cursor ends the
+snapshot. Clients can start with cursor zero and an explicit revision. Each page contains up to
+128 KiB of JSON before string escaping. Changes during paging produce a revision conflict.
+
+The bare XynScript selector `master` resolves the mixer master. Ordinary names, including quoted
+`"Master"`, resolve only user tracks. Duplicate user labels still produce an ambiguity error.
+Native graph commands address the master by `masterTrackId` like other UUID endpoints.
+
+### Checkpoint and history size
+
+The checkpoint file limit is 2 MiB plus 256 bytes. The extra bytes cover the
+schema version, revision and full journal coverage metadata, including their
+largest encoded values. Reads, encoding and atomic writes use this file
+limit. A file above the limit fails open with `LOAD_FAILED`. Reading and
+writing take O(file bytes).
+Checkpoint parsing requires object-shaped envelopes and project payloads at
+each schema version. It rejects duplicate keys at every depth before migration
+or engine restore. Parsing takes O(file bytes + object-key lookups) and linear
+space within the input bound.
+
+Open, single edits, transactions, undo, redo and journal replay use the same
+2 MiB limit for the canonical project model. The size check takes O(model
+bytes). Open checks the model after migration and validation, before restoring
+the engine or repairing the journal. Read-only open follows the same rule.
+An oversized migrated model returns `RESOURCE_LIMIT` and leaves its checkpoint
+and journal untouched. A staged edit that exceeds the limit returns
+`RESOURCE_LIMIT` before changing the engine, model or journal.
+
+A model at the 2 MiB limit can be saved at the attached path or a new path.
+When the journal reaches its cap, save publishes a checkpoint and clears the
+journal so edits can resume.
+
+A journal record can hold a full model plus 1024 bytes of record envelope.
+The native frame limit is 1 MiB. Larger snapshots use revision-checked
+`project.get` pages, and mixer latency is read through `mixer.latency`.
+
+XynScript reserves `master`, `mixer` and numbered `channel` selectors in
+alias declarations. A conflicting declaration fails at its source span before
+the request is sent.
+
+A checksummed record that exceeds the replay budget or uses an unsupported
+format leaves the journal tail intact and blocks subsequent appends. Recovery
+reports the reason and restores the valid prefix.
+
+Journal recovery verifies framing and CRC-32 before classifying an oversized
+record as incompatible. Checksum work is O(line bytes) up to twice the record
+limit, which covers two records joined by a damaged newline. A checksum
+mismatch or a line beyond that bound is corrupt. JSON parsing still uses the
+single-record limit. A checksummed oversized record within the checksum bound
+is preserved for recovery.

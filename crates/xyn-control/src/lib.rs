@@ -2,6 +2,7 @@
 
 mod checkpoint;
 mod history;
+mod journal;
 mod manifests;
 pub mod mcp;
 mod project;

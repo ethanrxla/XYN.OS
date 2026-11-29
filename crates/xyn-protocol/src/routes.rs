@@ -14,6 +14,14 @@ macro_rules! routes {
         pub const ROUTES: &[&str] = &[$($name),+];
 
         impl Command {
+            /// Serialize a typed command into the named route and its arguments.
+            pub fn to_route(&self) -> Result<TransactionCommand, serde_json::Error> {
+                let (command, args) = match self {
+                    $(Self::$variant(args) => ($name, serde_json::to_value(args)?)),+
+                };
+                Ok(TransactionCommand { command: command.into(), args })
+            }
+
             /// Decode strict route arguments after validating the wire envelope.
             pub fn decode(request: &Request) -> Result<Self, Error> {
                 let args = if request.args.is_null() {
@@ -40,9 +48,10 @@ macro_rules! routes {
 }
 
 routes! {
-    ProjectGet(Empty) => "project.get",
+    ProjectGet(ProjectGet) => "project.get",
+    MixerLatency(Empty) => "mixer.latency",
     ProjectSave(ProjectFile) => "project.save",
-    ProjectOpen(ProjectFile) => "project.open",
+    ProjectOpen(ProjectOpen) => "project.open",
     ProjectUndo(Empty) => "project.undo",
     ProjectRedo(Empty) => "project.redo",
     ProjectTransaction(Transaction) => "project.transaction",
@@ -75,6 +84,32 @@ routes! {
 }
 
 impl Command {
+    /// O(1) classification of durable edits after display parameters are normalized.
+    pub fn is_reversible(&self) -> bool {
+        matches!(
+            self,
+            Self::TrackCreate(_)
+                | Self::TrackClone(_)
+                | Self::TrackRemove(_)
+                | Self::TrackSet(_)
+                | Self::BusCreate(_)
+                | Self::SendAdd(_)
+                | Self::SendSet(_)
+                | Self::SendRemove(_)
+                | Self::FxAdd(_)
+                | Self::FxMove(_)
+                | Self::FxBypass(_)
+                | Self::FxRemove(_)
+                | Self::FxSetParam(_)
+                | Self::RouteConnect(_)
+                | Self::RouteDisconnect(_)
+                | Self::PatternCreate(_)
+                | Self::PatternSetSteps(_)
+                | Self::PatternSetNotes(_)
+                | Self::ClipPlace(_)
+        )
+    }
+
     /// O(1) conversion to an adapter action for the transport routes.
     pub fn transport(&self) -> Option<TransportCommand> {
         Some(match self {
@@ -319,11 +354,27 @@ pub struct TrackClone {
     pub except_instance_ids: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectGet {
+    pub cursor: Option<usize>,
+}
+
 /// A file path relative to the project root selected by the server host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectFile {
     pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectOpen {
+    pub path: String,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub take_over_stale_lock: bool,
 }
 
 /// Fixed pulses per quarter note for the timeline.

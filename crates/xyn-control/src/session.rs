@@ -4,22 +4,23 @@ use std::io;
 use serde_json::Value;
 use xyn_protocol::{
     API_VERSION, Command, Error, ErrorCode, MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS,
-    PluginInstance, PluginManifest, PluginParameter, Request, Response, Status, Transaction,
-    TransactionCommand, TransportCommand, TransportState, tool_request,
+    PluginInstance, PluginManifest, PluginParameter, ProjectOpen, Request, Response, Status,
+    Transaction, TransactionCommand, TransportCommand, TransportState, tool_request,
 };
 
 use crate::checkpoint;
 use crate::history::{Gesture, History};
+use crate::journal::{Edit, Journal};
 use crate::manifests::Manifests;
 use crate::project::{MAX_LABEL_CHARS, Project, error};
-use crate::storage::{ProjectStore, validate_path};
+use crate::storage::{ProjectFileAccess, ProjectStore, validate_path};
 
 const MAX_ERROR_MESSAGE_BYTES: usize = 512;
 const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
-// A v1 payload at the original limit gains 25 bytes for "patterns":{},"clips":{}.
-// The native response metadata fits in the remaining reserve.
 const SNAPSHOT_ENVELOPE_RESERVE: usize = 1024;
+const PAGE_BYTES: usize = 128 * 1024;
+const PAGE_STRING_BYTES: usize = 4096;
 
 /// Engine adapter called exclusively on the control thread.
 pub trait EngineControl {
@@ -78,12 +79,21 @@ pub trait EngineControl {
     }
 }
 
+#[derive(Debug)]
+struct ActiveFile {
+    path: String,
+    read_only: bool,
+    files: Box<dyn ProjectFileAccess>,
+    journal: Option<Journal>,
+}
+
 /// The single writer for one active project and its versioned Control API.
 #[derive(Debug)]
 pub struct Session<E> {
     engine: E,
     project: Project,
     store: Option<Box<dyn ProjectStore>>,
+    active_file: Option<ActiveFile>,
     manifests: Manifests,
     revision: u64,
     history: History,
@@ -97,6 +107,7 @@ impl<E: EngineControl> Session<E> {
             engine,
             project: Project::default(),
             store: None,
+            active_file: None,
             manifests: Manifests::default(),
             revision: 0,
             history: History::default(),
@@ -153,7 +164,10 @@ impl<E: EngineControl> Session<E> {
             Ok(command) => command,
             Err(err) => return self.failed(request.request_id, err),
         };
-        let is_query = matches!(command, Command::ProjectGet(_) | Command::FxParameters(_));
+        let is_query = matches!(
+            command,
+            Command::ProjectGet(_) | Command::MixerLatency(_) | Command::FxParameters(_)
+        );
         if !is_query
             && serde_json::to_vec(&request).map_or(true, |bytes| bytes.len() > MAX_RECEIPT_BYTES)
         {
@@ -200,16 +214,34 @@ impl<E: EngineControl> Session<E> {
                 "refresh the project snapshot",
             ));
         }
-        if matches!(command, Command::ProjectGet(_)) {
+        if let Command::ProjectGet(args) = command {
+            if args.cursor.is_some() && request.expected_revision.is_none() {
+                return Err(error(
+                    ErrorCode::InvalidArgument,
+                    "expectedRevision is required when fetching a page",
+                ));
+            }
             let mut snapshot = project_payload(&self.project)?;
             let (undo, redo) = self.history.depth();
             snapshot["undoDepth"] = undo.into();
             snapshot["redoDepth"] = redo.into();
-            snapshot["mixerLatency"] = self
+            snapshot["masterTrackId"] = self.project.master_track_id().into();
+            snapshot["transport"] = serde_json::json!(self.transport);
+            let encoded = serde_json::to_string(&snapshot)
+                .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
+            if args.cursor.is_none()
+                && encoded.len() <= MAX_MESSAGE_BYTES - SNAPSHOT_ENVELOPE_RESERVE
+            {
+                return Ok(Some(snapshot));
+            }
+            return snapshot_page(&encoded, args.cursor.unwrap_or_default()).map(Some);
+        }
+
+        if matches!(command, Command::MixerLatency(_)) {
+            let latency = self
                 .project
                 .mixer_latency(|instance| self.engine.plugin_latency_samples(instance));
-            snapshot["transport"] = serde_json::json!(self.transport);
-            return Ok(Some(snapshot));
+            return Ok(Some(latency));
         }
 
         if let Command::FxParameters(instance) = command {
@@ -229,57 +261,60 @@ impl<E: EngineControl> Session<E> {
         }
 
         if let Command::ProjectSave(file) = command {
-            validate_path(&file.path).map_err(|err| file_error(err, ErrorCode::IoError))?;
-            let bytes = checkpoint::encode(&self.project)?;
-            self.project_store()?
-                .write_atomic(&file.path, &bytes)
-                .map_err(|err| file_error(err, ErrorCode::IoError))?;
-            return Ok(None);
+            self.require_writer()?;
+            return self.with_project_file(
+                &file.path,
+                false,
+                false,
+                ErrorCode::IoError,
+                Self::save_project,
+            );
         }
 
         let next = self
             .revision
             .checked_add(1)
             .ok_or_else(|| error(ErrorCode::ResourceLimit, "project revision exhausted"))?;
+        if let Command::ProjectOpen(file) = command {
+            return self.open_project(file, next);
+        }
         if let Some(action) = command.transport() {
-            if action == TransportCommand::Record && !self.project.has_armed_track() {
-                return Err(error(
-                    ErrorCode::InvalidArgument,
-                    "arm a track before recording",
-                ));
+            if action == TransportCommand::Record {
+                self.require_writer()?;
+                if !self.project.has_armed_track() {
+                    return Err(error(
+                        ErrorCode::InvalidArgument,
+                        "arm a track before recording",
+                    ));
+                }
             }
             let acknowledged = self.engine.transport(action)?;
             self.transport = Some(acknowledged);
             self.revision = next;
             return Ok(Some(serde_json::json!(acknowledged)));
         }
-        if let Command::ProjectOpen(file) = command {
-            validate_path(&file.path).map_err(|err| file_error(err, ErrorCode::LoadFailed))?;
-            let bytes = self
-                .project_store()?
-                .read(&file.path)
-                .map_err(|err| file_error(err, ErrorCode::LoadFailed))?;
-            let staged = checkpoint::decode(&bytes)?;
-            check_snapshot(&staged)?;
-            self.engine.restore_project(&project_payload(&staged)?)?;
-            self.project = staged;
-            self.history = History::default();
-            self.revision = next;
-            return Ok(None);
-        }
+        self.require_writer()?;
         if matches!(command, Command::ProjectUndo(_) | Command::ProjectRedo(_)) {
             let undo = matches!(command, Command::ProjectUndo(_));
             let target = self
                 .history
                 .target(undo)
                 .ok_or_else(|| error(ErrorCode::NotFound, "history is empty"))?;
-            self.engine.restore_project(&project_payload(target)?)?;
+            checkpoint::check_history_size(target)?;
+            let payload = project_payload(target)?;
+            let edit = if undo {
+                Edit::Undo { project: target }
+            } else {
+                Edit::Redo { project: target }
+            };
+            let record = self.prepare_journal(next, edit)?;
+            self.engine.restore_project(&payload)?;
             self.history.apply(undo, &mut self.project);
-            self.revision = next;
-            return Ok(None);
+            return Ok(self.finish_journal(next, record));
         }
         if let Command::ProjectTransaction(transaction) = command {
             let (staged, commands) = self.stage_transaction(request, transaction)?;
+            let record = self.prepare_commands(next, &commands)?;
             self.engine
                 .apply_transaction(&commands)
                 .map_err(|(index, err)| match index {
@@ -287,8 +322,7 @@ impl<E: EngineControl> Session<E> {
                     None => err,
                 })?;
             self.commit_edit(staged, None);
-            self.revision = next;
-            return Ok(None);
+            return Ok(self.finish_journal(next, record));
         }
         let normalized = if let Command::FxSetParamValue(args) = command {
             Some(self.manifests.normalize(&self.project, args)?)
@@ -298,11 +332,194 @@ impl<E: EngineControl> Session<E> {
         let command = normalized.as_ref().unwrap_or(command);
         let mut staged = self.project.clone();
         staged.apply(command)?;
-        check_snapshot(&staged)?;
+        checkpoint::check_history_size(&staged)?;
+        let record = self.prepare_commands(next, std::slice::from_ref(command))?;
         self.engine.apply(command)?;
         self.commit_edit(staged, Gesture::from_command(command));
+        Ok(self.finish_journal(next, record))
+    }
+
+    /// O(checkpoint bytes + journal bytes), plus model validation and replay costs.
+    /// Check the migrated model budget before recovery and restore the engine once.
+    fn open_project(&mut self, options: &ProjectOpen, next: u64) -> Result<Option<Value>, Error> {
+        if options.read_only && options.take_over_stale_lock {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "readOnly cannot take over a writer lock",
+            ));
+        }
+        self.with_project_file(
+            &options.path,
+            options.read_only,
+            options.take_over_stale_lock,
+            ErrorCode::LoadFailed,
+            |session, active| {
+                let (checkpoint, bytes) = active.read_recovery_input()?;
+                let saved = checkpoint::decode(&checkpoint)?;
+                checkpoint::check_open_model_size(&saved.project)?;
+                let recovered = Journal::for_checkpoint(&checkpoint, saved.revision).recover(
+                    saved.project,
+                    &bytes,
+                    saved.journal_coverage,
+                );
+                session
+                    .engine
+                    .restore_project(&project_payload(&recovered.project)?)?;
+                let mut journal = recovered.journal;
+                let mut warning = recovered.warning;
+                if recovered.trim_tail
+                    && !active.read_only
+                    && let Err(err) = active.files.truncate_journal(journal.valid_bytes())
+                {
+                    journal.mark_write_failed();
+                    warning =
+                        warning.map(|warning| format!("{warning}; could not trim journal: {err}"));
+                }
+                let count = journal.record_count();
+                session.project = recovered.project;
+                session.history = History::default();
+                session.revision = next.max(journal.revision());
+                active.journal = Some(journal);
+
+                if count == 0 && warning.is_none() && !active.read_only {
+                    return Ok(None);
+                }
+                Ok(Some(serde_json::json!({
+                    "readOnly": active.read_only,
+                    "recoveredEdits": count,
+                    "journalWarning": warning,
+                })))
+            },
+        )
+    }
+
+    /// O(model bytes) serialization plus atomic replacement and journal I/O.
+    fn save_project(&mut self, active: &mut ActiveFile) -> Result<Option<Value>, Error> {
+        if active.journal.is_none()
+            && !active
+                .files
+                .read_journal()
+                .map_err(|err| file_error(err, ErrorCode::IoError))?
+                .is_empty()
+        {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "destination has a journal; recover it or save to another path",
+            ));
+        }
+        let coverage = active.journal.as_ref().and_then(Journal::coverage);
+        let bytes = checkpoint::encode(&self.project, self.revision, coverage)?;
+        if let Err(err) = active.files.replace_checkpoint(&bytes) {
+            // A directory sync failure may follow a successful rename. Do not
+            // append against a checkpoint whose committed identity is uncertain.
+            if let Some(journal) = &mut active.journal {
+                journal.mark_write_failed();
+            }
+            return Err(file_error(err, ErrorCode::IoError));
+        }
+
+        let mut journal = Journal::for_checkpoint(&bytes, self.revision);
+        let result = if let Err(err) = active.files.truncate_journal(0) {
+            journal.mark_write_failed();
+            Some(journal_warning(format!(
+                "checkpoint saved; could not clear journal: {err}"
+            )))
+        } else {
+            None
+        };
+        active.journal = Some(journal);
+        Ok(result)
+    }
+
+    /// O(path length) to acquire a new handle. Keep the old handle until success.
+    fn with_project_file(
+        &mut self,
+        path: &str,
+        read_only: bool,
+        takeover: bool,
+        fallback: ErrorCode,
+        operation: impl FnOnce(&mut Self, &mut ActiveFile) -> Result<Option<Value>, Error>,
+    ) -> Result<Option<Value>, Error> {
+        validate_path(path).map_err(|err| file_error(err, fallback))?;
+        let reuse = self
+            .active_file
+            .as_ref()
+            .is_some_and(|file| file.path == path && file.read_only == read_only);
+        let mut file = if reuse {
+            self.active_file.take().expect("matching project handle")
+        } else {
+            let files = self
+                .project_store()?
+                .attach(path, read_only, takeover)
+                .map_err(|err| match err.kind() {
+                    io::ErrorKind::WouldBlock => error(ErrorCode::ProjectLocked, err.to_string()),
+                    io::ErrorKind::AlreadyExists => {
+                        error(ErrorCode::StaleProjectLock, err.to_string())
+                    }
+                    _ => file_error(err, fallback),
+                })?;
+            ActiveFile {
+                path: path.into(),
+                read_only,
+                files,
+                journal: None,
+            }
+        };
+        let result = operation(self, &mut file);
+        if result.is_ok() || reuse {
+            self.active_file = Some(file);
+        }
+        result
+    }
+
+    fn require_writer(&self) -> Result<(), Error> {
+        if self
+            .active_file
+            .as_ref()
+            .is_some_and(|active| active.read_only)
+        {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                "project is open read-only",
+            ));
+        }
+        Ok(())
+    }
+
+    /// O(command bytes), after route validation and parameter normalization.
+    fn prepare_commands(&self, next: u64, commands: &[Command]) -> Result<Option<Vec<u8>>, Error> {
+        if self.active_file.is_none() {
+            return Ok(None);
+        }
+        let commands = commands
+            .iter()
+            .map(Command::to_route)
+            .collect::<Result<_, _>>()
+            .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
+        self.prepare_journal(next, Edit::Commands { commands })
+    }
+
+    fn prepare_journal(&self, next: u64, edit: Edit<&Project>) -> Result<Option<Vec<u8>>, Error> {
+        self.active_file
+            .as_ref()
+            .and_then(|active| active.journal.as_ref())
+            .map(|journal| journal.prepare(next, edit))
+            .transpose()
+    }
+
+    /// O(record bytes) plus fsync. If storage fails after application, the live
+    /// project still advances and the caller receives a durability warning.
+    fn finish_journal(&mut self, next: u64, record: Option<Vec<u8>>) -> Option<Value> {
         self.revision = next;
-        Ok(None)
+        if let Some((active, bytes)) = self.active_file.as_mut().zip(record)
+            && let Some(journal) = &mut active.journal
+            && let Err(err) = journal.append(active.files.as_ref(), next, &bytes)
+        {
+            return Some(journal_warning(format!(
+                "edit applied but journal sync failed; save to keep the edit: {err}"
+            )));
+        }
+        None
     }
 
     /// O(1) project ownership transfer once validation and engine application finish.
@@ -357,28 +574,7 @@ impl<E: EngineControl> Session<E> {
                     .map_err(|err| indexed_error(index, err))?,
                 command => command,
             };
-            if !matches!(
-                command,
-                Command::TrackCreate(_)
-                    | Command::BusCreate(_)
-                    | Command::SendAdd(_)
-                    | Command::SendSet(_)
-                    | Command::SendRemove(_)
-                    | Command::TrackClone(_)
-                    | Command::TrackRemove(_)
-                    | Command::TrackSet(_)
-                    | Command::FxAdd(_)
-                    | Command::FxMove(_)
-                    | Command::FxBypass(_)
-                    | Command::FxRemove(_)
-                    | Command::FxSetParam(_)
-                    | Command::RouteConnect(_)
-                    | Command::RouteDisconnect(_)
-                    | Command::PatternCreate(_)
-                    | Command::PatternSetSteps(_)
-                    | Command::PatternSetNotes(_)
-                    | Command::ClipPlace(_)
-            ) {
+            if !command.is_reversible() {
                 return Err(indexed_error(
                     index,
                     error(
@@ -392,7 +588,7 @@ impl<E: EngineControl> Session<E> {
                 .map_err(|err| indexed_error(index, err))?;
             commands.push(command);
         }
-        check_snapshot(&staged)?;
+        checkpoint::check_history_size(&staged)?;
         Ok((staged, commands))
     }
 
@@ -416,10 +612,34 @@ impl<E: EngineControl> Session<E> {
     }
 }
 
+impl ActiveFile {
+    /// Read a coherent checkpoint and journal pair. A read-only client may
+    /// race a cooperating writer's save, so verify the checkpoint again.
+    fn read_recovery_input(&self) -> Result<(Vec<u8>, Vec<u8>), Error> {
+        let map = |err| file_error(err, ErrorCode::LoadFailed);
+        for _ in 0..3 {
+            let checkpoint = self.files.read_checkpoint().map_err(map)?;
+            let journal = self.files.read_journal().map_err(map)?;
+            if !self.read_only || self.files.read_checkpoint().map_err(map)? == checkpoint {
+                return Ok((checkpoint, journal));
+            }
+        }
+        Err(error(
+            ErrorCode::LoadFailed,
+            "checkpoint changed during open; try again",
+        ))
+    }
+}
+
+fn journal_warning(message: String) -> Value {
+    serde_json::json!({"journalWarning": message})
+}
+
 fn file_error(err: io::Error, fallback: ErrorCode) -> Error {
     let code = match err.kind() {
         io::ErrorKind::PermissionDenied => ErrorCode::PermissionDenied,
         io::ErrorKind::NotFound => ErrorCode::NotFound,
+        io::ErrorKind::Unsupported => ErrorCode::Unsupported,
         _ => fallback,
     };
     error(code, err.to_string())
@@ -432,32 +652,26 @@ fn indexed_error(index: usize, err: Error) -> Error {
     }
 }
 
-/// Bounds the native snapshot for open and edits in O(model bytes + mixer latency costs).
-fn check_snapshot(staged: &Project) -> Result<(), Error> {
-    // Reserve the metadata and mixer latency space before committing the model.
-    let mut payload = project_payload(staged)?;
-    // Reserve the worst wire width for every derived sample count. The engine can
-    // change a latency after the edit, so current timings cannot set this bound.
-    let mut latency = staged.mixer_latency(|_| 0);
-    reserve_latency_width(&mut latency);
-    payload["mixerLatency"] = latency;
-    if serde_json::to_vec(&payload).map_or(true, |bytes| {
-        bytes.len() > MAX_MESSAGE_BYTES - SNAPSHOT_ENVELOPE_RESERVE
-    }) {
+/// O(page bytes), after serialization. Each string is cut at a UTF-8 boundary.
+fn snapshot_page(encoded: &str, cursor: usize) -> Result<Value, Error> {
+    if cursor >= encoded.len() || !encoded.is_char_boundary(cursor) {
         return Err(error(
-            ErrorCode::ResourceLimit,
-            "project snapshot exceeds response limit",
+            ErrorCode::InvalidArgument,
+            "invalid project page cursor",
         ));
     }
-    Ok(())
-}
-
-fn reserve_latency_width(value: &mut Value) {
-    match value {
-        Value::Object(fields) => fields.values_mut().for_each(reserve_latency_width),
-        Value::Number(_) => *value = u64::MAX.into(),
-        _ => {}
+    let end = encoded.floor_char_boundary((cursor + PAGE_BYTES).min(encoded.len()));
+    let mut chunks = Vec::new();
+    let mut start = cursor;
+    while start < end {
+        let next = encoded.floor_char_boundary((start + PAGE_STRING_BYTES).min(end));
+        chunks.push(&encoded[start..next]);
+        start = next;
     }
+    Ok(serde_json::json!({
+        "projectChunks": chunks,
+        "nextCursor": (end < encoded.len()).then_some(end)
+    }))
 }
 
 // The frame writer serializes the Value in Response. Measure that same
@@ -624,7 +838,7 @@ mod tests {
         assert_eq!(save.status, Status::Applied, "{save:?}");
         let saved: Value =
             serde_json::from_slice(&std::fs::read(dir.0.join("saved.json")).unwrap()).unwrap();
-        assert_eq!(saved["schemaVersion"], 3);
+        assert_eq!(saved["schemaVersion"], checkpoint::SCHEMA_VERSION);
         assert_eq!(saved["project"]["tracks"], migrated["tracks"]);
         for key in ["patterns", "clips", "routes"] {
             assert_eq!(saved["project"][key], project[key]);
@@ -659,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn accepted_near_limit_snapshots_fit_the_native_frame() {
+    fn native_snapshot_pages_when_the_wire_value_outgrows_a_frame() {
         let mut session = Session::new(MockEngine);
         // Seed through the real project validators. The final batch goes through
         // Session and checks every accepted revision over the native transport.
@@ -689,28 +903,26 @@ mod tests {
         }
 
         let instance = "00000000-0000-4000-8000-000000000015";
-        let mut largest = 0;
+        let mut largest_full_frame = 0;
         for index in 0..128 {
-            let command = parameter(instance, index);
-            let response = session.dispatch(command.clone());
-            if response.status == Status::Failed {
-                assert_eq!(response.error.unwrap().code, ErrorCode::ResourceLimit);
-                assert!(
-                    largest > MAX_MESSAGE_BYTES - 8192,
-                    "largest frame: {largest}"
-                );
-                let mut rejected = session.project.clone();
-                rejected.apply(&Command::decode(&command).unwrap()).unwrap();
-                // The old guard would accept this next edit using compact f32 encoding.
-                assert!(serde_json::to_vec(&rejected).unwrap().len() < MAX_MESSAGE_BYTES - 4096);
-                assert_eq!(native_snapshot(&mut session).0.revision, response.revision);
-                return;
-            }
+            let response = session.dispatch(parameter(instance, index));
+            assert_eq!(response.status, Status::Applied, "{response:?}");
             let (snapshot, size) = native_snapshot(&mut session);
             assert_eq!(snapshot.status, Status::Applied);
             assert_eq!(snapshot.revision, response.revision);
-            largest = size;
+            let result = snapshot.result.unwrap();
+            if result["projectChunks"].is_array() {
+                assert!(
+                    largest_full_frame > MAX_MESSAGE_BYTES - 8192,
+                    "largest full frame: {largest_full_frame}"
+                );
+                assert!(result["nextCursor"].is_number());
+                // Converting f32 values to the response's JSON Value takes more bytes.
+                assert!(serde_json::to_vec(&session.project).unwrap().len() < MAX_MESSAGE_BYTES);
+                return;
+            }
+            largest_full_frame = size;
         }
-        panic!("test data did not reach the snapshot size limit");
+        panic!("test data did not trigger native snapshot paging");
     }
 }

@@ -2,10 +2,14 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, open, openat, renameat, statat, unlinkat};
+use rustix::fs::{
+    AtFlags, FileType, FlockOperation, Mode, OFlags, flock, mkdirat, open, openat, renameat,
+    statat, unlinkat,
+};
 use rustix::io::Errno;
 use xyn_protocol::MAX_MESSAGE_BYTES;
 
@@ -14,12 +18,47 @@ const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 const TEMP_PREFIX: &str = ".xyn-save-";
+const LOCK_DIRECTORY: &str = ".xyn-locks";
+const JOURNAL_DIRECTORY: &str = ".xyn-journals";
+/// Canonical project model budget, independent of the 1 MiB native frame.
+pub const MAX_CHECKPOINT_BYTES: usize = 2 * 1024 * 1024;
+/// A stored checkpoint includes up to 256 bytes for schema, revision and journal coverage.
+pub const MAX_CHECKPOINT_FILE_BYTES: usize = MAX_CHECKPOINT_BYTES + 256;
+pub(crate) const MAX_JOURNAL_BYTES: usize = 32 * MAX_MESSAGE_BYTES;
 
 /// Host-supplied storage accessed only by the control thread. Implementations
 /// must enforce their project root and publish replacements atomically.
 pub trait ProjectStore: std::fmt::Debug + Send {
     fn read(&mut self, path: &str) -> io::Result<Vec<u8>>;
     fn write_atomic(&mut self, path: &str, bytes: &[u8]) -> io::Result<()>;
+
+    /// Attach one project. For write access, hold exclusive ownership until the returned
+    /// handle is dropped. WouldBlock denotes a live writer and AlreadyExists a stale marker
+    /// that requires explicit takeover. The handle must remain anchored to the selected path.
+    fn attach(
+        &mut self,
+        _path: &str,
+        _read_only: bool,
+        _take_over_stale_lock: bool,
+    ) -> io::Result<Box<dyn ProjectFileAccess>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "project storage does not support journal and lock access",
+        ))
+    }
+}
+
+/// A project checkpoint and its sidecars. Writes must be refused in read-only mode.
+pub trait ProjectFileAccess: std::fmt::Debug + Send {
+    /// Read at most `MAX_CHECKPOINT_FILE_BYTES` of checkpoint data.
+    fn read_checkpoint(&self) -> io::Result<Vec<u8>>;
+    /// Return at most 32 MiB plus one byte to detect an oversized tail.
+    fn read_journal(&self) -> io::Result<Vec<u8>>;
+    /// Atomically publish the checkpoint and sync its parent before reporting success.
+    fn replace_checkpoint(&self, bytes: &[u8]) -> io::Result<()>;
+    /// Verify the expected length, append the record, and sync it before reporting success.
+    fn append_journal(&self, expected_len: usize, bytes: &[u8]) -> io::Result<()>;
+    fn truncate_journal(&self, len: usize) -> io::Result<()>;
 }
 
 /// The allowed project root is held open for the lifetime of the store.
@@ -59,56 +98,268 @@ impl RootedProjectStore {
         bytes: &[u8],
         before_rename: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
-        if bytes.len() > MAX_MESSAGE_BYTES {
-            return Err(oversized());
-        }
         let (dir, name) = self.parent(path)?;
-        match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {}
-            Ok(_) => return Err(untrusted_path()),
-            Err(Errno::NOENT) => {}
-            Err(err) => return Err(path_error(err)),
-        }
-
-        let (mut temp, mut file) = TemporaryFile::create(&dir)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        before_rename()?;
-        renameat(&dir, temp.name.as_str(), &dir, name)?;
-        temp.published = true;
-        dir.sync_all()
+        publish_to(&dir, name, bytes, before_rename)
     }
 }
 
 impl ProjectStore for RootedProjectStore {
-    /// O(path length + file size) with a one MiB read limit.
+    /// O(path length + file size) with the checkpoint file limit.
     fn read(&mut self, path: &str) -> io::Result<Vec<u8>> {
         let (dir, name) = self.parent(path)?;
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let file = File::from(openat(&dir, name, flags, Mode::empty()).map_err(path_error)?);
-        if !file.metadata()?.is_file() {
-            return Err(untrusted_path());
-        }
-        let mut bytes = Vec::new();
-        file.take(MAX_MESSAGE_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > MAX_MESSAGE_BYTES {
-            return Err(oversized());
-        }
-        Ok(bytes)
+        read_checkpoint(&dir, name)
     }
 
     fn write_atomic(&mut self, path: &str, bytes: &[u8]) -> io::Result<()> {
         self.publish(path, bytes, || Ok(()))
     }
+
+    /// O(path length), using a nonblocking lock in a sibling directory.
+    fn attach(
+        &mut self,
+        path: &str,
+        read_only: bool,
+        take_over_stale_lock: bool,
+    ) -> io::Result<Box<dyn ProjectFileAccess>> {
+        let (dir, name) = self.parent(path)?;
+        check_destination(&dir, name)?;
+        let lock = if read_only {
+            None
+        } else {
+            Some(WriterLock::acquire(&dir, name, take_over_stale_lock)?)
+        };
+        Ok(Box::new(RootedProject {
+            dir,
+            name: name.into(),
+            lock,
+        }))
+    }
+}
+
+/// O(bytes written). The destination remains intact until the synchronized rename.
+fn publish_to(
+    dir: &File,
+    name: &str,
+    bytes: &[u8],
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    if bytes.len() > MAX_CHECKPOINT_FILE_BYTES {
+        return Err(oversized());
+    }
+    check_destination(dir, name)?;
+    let (mut temp, mut file) = TemporaryFile::create(dir)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    before_rename()?;
+    renameat(dir, temp.name.as_str(), dir, name)?;
+    temp.published = true;
+    dir.sync_all()
+}
+
+fn check_destination(dir: &File, name: &str) -> io::Result<()> {
+    match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => Ok(()),
+        Ok(_) => Err(untrusted_path()),
+        Err(Errno::NOENT) => Ok(()),
+        Err(err) => Err(path_error(err)),
+    }
+}
+
+/// O(file bytes) up to the checkpoint file limit plus one byte.
+fn read_checkpoint(dir: &File, name: &str) -> io::Result<Vec<u8>> {
+    let file = open_regular(dir, name, OFlags::RDONLY)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_CHECKPOINT_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_CHECKPOINT_FILE_BYTES {
+        return Err(oversized());
+    }
+    Ok(bytes)
+}
+
+#[derive(Debug)]
+struct RootedProject {
+    dir: File,
+    name: String,
+    lock: Option<WriterLock>,
+}
+
+impl RootedProject {
+    fn require_writer(&self) -> io::Result<()> {
+        if self.lock.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "project opened read-only",
+            ));
+        }
+        Ok(())
+    }
+
+    fn journal_folder(&self, create: bool) -> io::Result<File> {
+        sidecar_directory(&self.dir, JOURNAL_DIRECTORY, create)
+    }
+}
+
+impl ProjectFileAccess for RootedProject {
+    fn read_checkpoint(&self) -> io::Result<Vec<u8>> {
+        read_checkpoint(&self.dir, &self.name)
+    }
+
+    fn read_journal(&self) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        let opened = self
+            .journal_folder(false)
+            .and_then(|dir| open_sidecar(&dir, &self.name, OFlags::RDONLY));
+        match opened {
+            Ok(file) => {
+                file.take(MAX_JOURNAL_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(bytes)
+    }
+
+    fn replace_checkpoint(&self, bytes: &[u8]) -> io::Result<()> {
+        self.require_writer()?;
+        publish_to(&self.dir, &self.name, bytes, || Ok(()))
+    }
+
+    fn append_journal(&self, expected_len: usize, bytes: &[u8]) -> io::Result<()> {
+        self.require_writer()?;
+        let folder = self.journal_folder(true)?;
+        let mut file = open_sidecar(
+            &folder,
+            &self.name,
+            OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE,
+        )?;
+        if file.metadata()?.len() != expected_len as u64 {
+            return Err(io::Error::other("journal length changed"));
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        if expected_len == 0 {
+            folder.sync_all()?;
+        }
+        Ok(())
+    }
+
+    fn truncate_journal(&self, len: usize) -> io::Result<()> {
+        self.require_writer()?;
+        let opened = self
+            .journal_folder(false)
+            .and_then(|dir| open_sidecar(&dir, &self.name, OFlags::WRONLY));
+        match opened {
+            Ok(file) => {
+                if file.metadata()?.len() < len as u64 {
+                    return Err(io::Error::other("journal length changed"));
+                }
+                file.set_len(len as u64)?;
+                file.sync_all()
+            }
+            Err(error) if len == 0 && error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn sidecar_directory(parent: &File, name: &str, create: bool) -> io::Result<File> {
+    if create {
+        match mkdirat(parent, name, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
+            Ok(()) => parent.sync_all()?,
+            Err(Errno::EXIST) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let folder = File::from(openat(parent, name, DIRECTORY, Mode::empty()).map_err(path_error)?);
+    if folder.metadata()?.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "project sidecar directory must be private",
+        ));
+    }
+    Ok(folder)
+}
+
+fn open_regular(dir: &File, name: &str, flags: OFlags) -> io::Result<File> {
+    let flags = flags | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(openat(dir, name, flags, Mode::RUSR | Mode::WUSR).map_err(path_error)?);
+    if !file.metadata()?.is_file() {
+        return Err(untrusted_path());
+    }
+    Ok(file)
+}
+
+fn open_sidecar(dir: &File, name: &str, flags: OFlags) -> io::Result<File> {
+    let file = open_regular(dir, name, flags)?;
+    let metadata = file.metadata()?;
+    if metadata.nlink() != 1 || metadata.mode() & 0o077 != 0 {
+        return Err(untrusted_path());
+    }
+    Ok(file)
+}
+
+#[derive(Debug)]
+struct WriterLock(File);
+
+impl WriterLock {
+    fn acquire(parent: &File, name: &str, takeover: bool) -> io::Result<Self> {
+        let directory = sidecar_directory(parent, LOCK_DIRECTORY, true)?;
+        let mut file = open_sidecar(&directory, name, OFlags::RDWR | OFlags::CREATE)?;
+        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => {}
+            Err(Errno::WOULDBLOCK) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "project has an active writer; open with readOnly to inspect it",
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let initialized = (|| {
+            if file.metadata()?.len() != 0 && !takeover {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "project lock is stale; explicitly set takeOverStaleLock to recover it",
+                ));
+            }
+            // An empty file marks a clean close. Hold the lock on this inode throughout
+            // the session, including marker updates, and never unlink the lock file.
+            let marker = format!("pid {}\n", std::process::id());
+            file.write_all(marker.as_bytes())?;
+            file.set_len(marker.len() as u64)?;
+            file.sync_all()?;
+            directory.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = initialized {
+            // Even a probe that rejects a stale marker temporarily owns the flock.
+            let _ = flock(&file, FlockOperation::Unlock);
+            return Err(err);
+        }
+        Ok(Self(file))
+    }
+}
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        if self.0.set_len(0).is_ok() {
+            let _ = self.0.sync_all();
+        }
+        // Release the open-file-description lock even if a forked process still
+        // has an inherited descriptor pending exec.
+        let _ = flock(&self.0, FlockOperation::Unlock);
+    }
 }
 
 pub(crate) fn validate_path(path: &str) -> io::Result<()> {
     if path.contains('\0')
-        || path
-            .split('/')
-            .any(|part| matches!(part, "" | "." | "..") || part.starts_with(TEMP_PREFIX))
+        || path.split('/').any(|part| {
+            matches!(part, "" | "." | ".." | LOCK_DIRECTORY | JOURNAL_DIRECTORY)
+                || part.starts_with(TEMP_PREFIX)
+        })
     {
         return Err(untrusted_path());
     }
@@ -184,6 +435,22 @@ impl Drop for TemporaryFile<'_> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn dropping_writer_unlocks_even_with_inherited_descriptor_open() {
+        let path = std::env::temp_dir().join(format!("xyn-writer-drop-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let parent = File::open(&path).unwrap();
+        let writer = WriterLock::acquire(&parent, "project.json", false).unwrap();
+        // A duplicated descriptor and a descriptor inherited during fork own the
+        // same open file description and keep its flock alive until explicit unlock.
+        let inherited = writer.0.try_clone().unwrap();
+        drop(writer);
+        let reopened = WriterLock::acquire(&parent, "project.json", false);
+        drop(inherited);
+        fs::remove_dir_all(path).unwrap();
+        assert!(reopened.is_ok(), "{reopened:?}");
+    }
 
     #[test]
     fn interruption_after_temp_sync_preserves_the_previous_file() {

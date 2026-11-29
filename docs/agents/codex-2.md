@@ -10,3 +10,33 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - Checkpoint schema 3 migrates schema 1 and 2, preserves track IDs and adds a master and an empty sends map. An unconnected main output feeds master. The latency adapter reports applied instance samples on the control thread. No dependencies or licence changes.
 - Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` (52 passed, zero failed), and `cargo build --workspace --locked --offline`.
 - Pending: Claude runs `scripts/check` and opens the stacked draft PR for architect review. Native audio compensation remains unverified. Revert the implementation commit to roll back and use a schema 1 or 2 checkpoint backup with the older service.
+
+### Chain 16 done
+
+- Branch `codex/c2-journal`, stacked on mixer handoff `cced0c0`. Implementation `dea39e5`. T13 adds per-edit journal fsync, validated prefix recovery, atomic checkpoint replacement, read-only open, and explicit takeover of a stale writer lock. The kernel lock prevents takeover while a writer is active.
+- Schema 4 adds the checkpoint revision. Schema 3 migration is covered, and earlier projects retain their mixer and timeline migrations. The journal records normalized edits and undo/redo model replacements as data. No dependencies or licence changes.
+- Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` (62 passed, zero failed or ignored), and `cargo build --workspace --locked --offline`. Tests cover abrupt subprocess exit, torn tails, corrupt middle records, interruption after checkpoint rename, live and stale locks, read-only recovery, and journal write failure.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PR for architect review. Verification used a local Linux filesystem and a mock engine. To roll back, revert the implementation and restore a schema 3 checkpoint backup. Retain schema 4 checkpoints and their sidecars for recovery with the current service.
+- Block A complete. Paused before prompt 17.
+
+### Chain 16a done
+
+- Branch `codex/c2-journal`, implementation `96f43e6` after merge `79343a9`. Added a dedicated mixer latency query and revision-checked snapshot paging. The bare XynScript `master` selector is separate from user track labels.
+- Restoring the old snapshot sizing and name lookup made the corresponding regressions fail. With both fixes, Rust 1.99.1 fmt, Clippy and 63 locked tests passed. No dependencies or licence changes. Pending: Claude runs `scripts/check`. Revert the implementation commit to roll back.
+
+### Chain 16b done
+
+- Branch `codex/c2-journal`, implementation `603db1e`. Explicit flock release now covers both writer drop and failed initialization after lock acquisition. Checkpoints store coverage of the old journal by checkpoint identity, last revision, byte length and CRC-32. A foreign, higher-revision checkpoint cannot erase a journal on the strength of revision numbers.
+- Pre-fix runs reproduced the inherited descriptor race and both unsafe coverage cases. The fixed journal suite passed 100 consecutive runs with four test threads. Rust 1.99.1 fmt, Clippy and 66 locked tests passed. No dependencies or licence changes. Pending: Claude runs `scripts/check`. Revert the implementation to roll back and retain checkpoint and journal backups together.
+
+### Chain 16c done
+
+- Branch `codex/c2-journal`, implementation `b19322b`. Checkpoint storage now has a separate 2 MiB limit. Live and recovered undo/redo share the canonical model size check. Raw checkpoints reject duplicate keys at any depth and require an object project. XynScript rejects aliases that shadow built-in selectors.
+- Before the fixes, regressions failed for paged undo, save of a migrated model, malformed current checkpoint input, and the reserved CLI alias. Rust 1.99.1 fmt, Clippy with warnings denied, locked build and all 70 locked workspace tests passed with the fixes. No dependencies or licence changes. Pending: Claude runs `scripts/check`.
+- Revert the implementation to roll back and retain the checkpoint and journal together. Older builds cannot open checkpoints above their former 1 MiB limit.
+
+### Chain 16e
+
+- Merged Codex 1's 15b fixes on mixer at `f23693a`. Both implementations' checkpoint requirements are covered by the recursive duplicate-key decoder and the object check. The merge retains exact quoted track names, case-insensitive aliases, lexer/parser changes, whole-tick seek and decimal ratio validation. Mixer fmt, Clippy, build and 64 locked tests passed.
+- Journal implementation `19e3767` bounds checksum work before JSON parsing and treats joined records with a bad checksum as corruption. It rejects oversized canonical models after migration, before restoring the engine or modifying checkpoint and journal data. The damaged newline and oversized model regressions failed on the previous code and now pass. Journal fmt, Clippy, build and 86 locked tests passed.
+- Codex 1's locked dependencies are BigDecimal 0.4.11, num-bigint 0.4.8 and num-integer 0.1.47 with MIT options, and libm 0.2.16 under MIT. No Xyn-owned licence changes. Pending: Claude runs `scripts/check`. Roll back by reverting the relevant commit or merge and retaining checkpoint and journal backups together.
