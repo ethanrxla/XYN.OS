@@ -18,3 +18,9 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` (62 passed, zero failed or ignored), and `cargo build --workspace --locked --offline`. Tests cover abrupt subprocess exit, torn tails, corrupt middle records, interruption after checkpoint rename, live and stale locks, read-only recovery, and journal write failure.
 - Pending: Claude runs `scripts/check` and opens the stacked draft PR for architect review. Verification used a local Linux filesystem and a mock engine. To roll back, revert the implementation and restore a schema 3 checkpoint backup. Retain schema 4 checkpoints and their sidecars for recovery with the current service.
 - Block A complete. Paused before prompt 17.
+
+### Chain 17 done
+
+- Branch `codex/c2-audio-clips`, implementation `6217b59`. Verified asset SHA-256 from the configured root, non-destructive clip edits, overlap validation with patterns, and exact tempo conversion in the T09 model. Asset metadata is host-supplied. Placement is elapsed time expressed at the source sample rate.
+- Schema 5 migrates schema 4 and preserves old journal undo/redo replay. Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 65 locked tests passed. The new tests checked source bytes, file escapes, split/trim/fade, undo, migration, reopen, and round trips at 44.1, 48 and 96 kHz.
+- Added SHA-2 0.10.9 and checked all eight newly locked package manifests. Each offers MIT, with some also offering Apache-2.0. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Playback is unverified. Roll back by reverting the implementation and restoring a schema 4 checkpoint backup with its sidecars.
