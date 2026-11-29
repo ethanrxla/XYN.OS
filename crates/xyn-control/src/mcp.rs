@@ -700,6 +700,14 @@ fn tool(route: &str) -> Value {
         schema["if"] = json!({"required": ["gestureId"]});
         schema["then"] = json!({"required": ["gainDb"], "not": {"anyOf":[{"required": ["arm"]},{"required": ["muted"]}]}});
     }
+    if route == "pattern.notesInRange" {
+        schema["dependentRequired"] = json!({"cursor":["expectedRevision"]});
+    }
+    if route == "pattern.duplicate" {
+        schema["if"] = json!({"properties":{"mode":{"const":"independent"}}});
+        schema["then"] = json!({"required":["newPatternId"]});
+        schema["else"] = json!({"not":{"required":["newPatternId"]}});
+    }
     json!({"name": tool_name(route), "description": description, "inputSchema": schema})
 }
 
@@ -853,6 +861,25 @@ mod notification_tests {
         let mut line = String::new();
         input.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn note_tool_schemas_include_conditional_arguments() {
+        let range = &tool("pattern.notesInRange")["inputSchema"];
+        assert_eq!(
+            range["dependentRequired"]["cursor"],
+            json!(["expectedRevision"])
+        );
+        let duplicate = &tool("pattern.duplicate")["inputSchema"];
+        assert_eq!(
+            duplicate["if"]["properties"]["mode"]["const"],
+            "independent"
+        );
+        assert_eq!(duplicate["then"]["required"], json!(["newPatternId"]));
+        assert_eq!(
+            duplicate["else"]["not"]["required"],
+            json!(["newPatternId"])
+        );
     }
 
     #[test]
