@@ -160,7 +160,9 @@ absent or empty `commands` array returns a forecast with `wouldApply: false`,
 an empty diff and `INVALID_ARGUMENT`. Engine
 acknowledgment and journal I/O take place only during application. Preview
 leaves the active model, revision, history, journal and mutation receipts
-untouched. CLI examples include `xyn run --dry-run edit.xyn`,
+untouched. Asset registration previews hash at most 16 MiB in total per
+request. A larger verification returns `RESOURCE_LIMIT` in the forecast.
+CLI examples include `xyn run --dry-run edit.xyn`,
 `xyn --dry-run -c 'ch2 vol -6'` and `:preview ch2 vol -6` in the REPL.
 
 ### Transport and integration

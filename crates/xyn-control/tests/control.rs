@@ -3700,3 +3700,33 @@ fn preview_without_commands_returns_a_typed_forecast() {
     assert_eq!(forecast["error"]["code"], "INVALID_ARGUMENT");
     assert_eq!(forecast["diff"]["total"], 0);
 }
+
+#[test]
+fn preview_rejects_asset_verification_beyond_its_request_budget() {
+    use sha2::{Digest, Sha256};
+    use xyn_control::storage::RootedProjectStore;
+    let directory = TestDirectory::new();
+    fs::create_dir(&directory.0).unwrap();
+    let bytes = vec![0u8; 16 * 1024 * 1024 + 1];
+    fs::write(directory.0.join("large.wav"), &bytes).unwrap();
+    let sha = format!("{:x}", Sha256::digest(&bytes));
+    let mut session = Session::new(MockEngine::default())
+        .with_project_store(RootedProjectStore::new(&directory.0).unwrap());
+    let mut request = tool_request(
+        "asset-preview".into(),
+        "project.preview".into(),
+        json!({
+            "commands":[{"command":"asset.register","args":{"sha256":sha,
+                "path":"large.wav","frames":1000,"sampleRate":48000}}]
+        }),
+        None,
+    );
+    request.transaction_id = Some("asset".into());
+    let reply = session.dispatch(request.clone());
+    let forecast = reply.result.unwrap();
+    assert_eq!(forecast["wouldApply"], false, "{forecast}");
+    assert_eq!(forecast["error"]["code"], "RESOURCE_LIMIT");
+    assert_eq!(reply.revision, 0);
+    request.command = "project.transaction".into();
+    applied(session.dispatch(request), 1);
+}
