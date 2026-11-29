@@ -1,8 +1,13 @@
 # 03 — Components
 
-Each component lists anatomy, states and behaviour. Sizes and colours refer to [tokens](02-tokens.md). The picture for all of them is [`components.png`](../../design/preview/components.png).
+Each component lists anatomy, states and behaviour. Sizes and colours refer to [tokens](02-tokens.md). The picture for all of them is [`components.png`](../../design/preview/components.png); it shows every rendered part next to its vector fallback.
 
-Shared states for every interactive control: **rest**, **hover** (`bg.hover`), **pressed** (one step darker, no movement), **focus** (2 px violet ring, 1 px offset), **disabled** (muted text, subtle border), **pending** (dim amber until the engine confirms).
+Shared states for every interactive control: **rest**, **hover** (`bg.hover`), **pressed** (the face moves down 1 px and darkens, the lip disappears), **focus** (2 px violet ring, 1 px offset), **disabled** (muted text, no bevel), **pending** (dim amber until the engine confirms).
+
+Two build rules carry the look:
+
+- **Raised** (anything you press): face colour, a translucent light edge on top, a 2 px dark lip at the bottom, a 1 px dark outline.
+- **Sunk** (anything that shows a value): the well colour, a dark inner shadow at the top, a 1 px dark outline.
 
 ## Mute light
 
@@ -11,26 +16,25 @@ The one on/off control for a channel, a playlist track and a mixer strip.
 | State | Looks like | Also |
 |---|---|---|
 | On | Lit green with a soft glow | Name in primary text |
-| Muted | Unlit, hollow ring | Name dims; clips lose their colour; the strip's meter stops |
+| Muted | Dark lens | Name dims; the button, tag or strip loses its colour; clips go grey; the strip's meter stops |
 | Solo | Lit yellow with an outer ring | Every other light goes out |
 
-- Click toggles. Ctrl-click solos, and Ctrl-click again restores what was lit before. Right-click opens the menu with the same actions spelled out.
-- 7 px drawn, 20 px hit area. `M` toggles the selected item from the keyboard.
+- **Click toggles. Right-click solos**, and right-click again restores what was lit before. `M` toggles and `S` solos the selected item from the keyboard.
+- 8 px drawn, 20 px hit area. Rendered as a small domed lens in a dark bezel (`leds@3x.png`: off, on, solo, record); the glow is added by the interface.
 - The same object everywhere: muting a channel in the rack mutes its strip and dims its playlist clips, because they are one track.
 
 ## Knob
 
-Vector, by decision of the founder.
-
-- **Anatomy:** value arc track (`bg.well`), value arc (amber), body (`bg.control` with `border.strong`), pointer line (`text.primary`), optional label under it (micro, uppercase) and mono readout.
+- **Anatomy:** value arc track (`bg.well`), value arc (amber), body, pointer line (`text.primary`), optional label under it (micro, uppercase) and mono readout.
+- **Body:** from 24 px up it is the rendered `knob_body@3x.png`, a dark satin knob with a soft shadow. The body has no pointer of its own, so one picture serves every value and every size; the pointer and the arc are vectors drawn on top and stay sharp. At 16 px the whole knob is vector, because a rendered body that small is only a blur.
 - **Sizes:** 16 for rack rows, strip pan and insert mix; 24 for the top bar and sends; 32 for plugin parameters; 48 for a hero control.
 - **Sweep:** 270°, minimum at 7 o'clock. **Bipolar** knobs (pan, pitch) draw the arc from 12 o'clock in violet so pan is never mistaken for level.
 - **Behaviour:** drag vertically, 200 px for full range; Shift for fine; double-click or Alt-click resets; scroll wheel steps 1%; Enter to type a value. The readout appears in the hint line while dragging.
-- **Rendered skin (optional):** a 64-frame filmstrip from Blender can replace the body and pointer; the arc is still drawn in vector on top.
+- A fully rendered knob with its own pointer (a 64-frame filmstrip) is still available from `knob_filmstrip.py` for plugin faceplates.
 
 ## Editing tools
 
-One palette, identical in the playlist and the piano roll. The current tool is filled amber.
+One palette, identical in the playlist and the piano roll. The palette is a sunk tray; the current tool is a raised amber key.
 
 | Tool | Key | Does |
 |---|---|---|
@@ -48,53 +52,64 @@ The letters are the ones FL Studio users already have in their hands. The icons 
 
 ## Step button
 
-- 14 × 22, radius 3. Groups of four alternate between slate and bronze so beats are countable at a glance.
-- **Unlit:** `step.offA` or `offB`. **Lit:** silver (`onA`) or gold (`onB`). **Soft** (velocity under 50%): `softA` or `softB`.
-- **Playing position:** a 2 px amber underline beneath the current column, lit or not.
+The part the founder cares about most. It should feel like a button on a drum machine, not a cell in a table.
+
+- **Shape:** 14 × 24 rounded cap (radius 4) standing in a dark socket, with a small slot near the top. Buttons are 4 px apart and evenly spaced. Groups of four alternate between slate and bronze, so beats are counted by colour.
+- **Unlit:** `step.offA` or `offB`, dark slot. **Lit:** silver (`onA`) or gold (`onB`), and the slot turns white, so lit and unlit differ in shape as well as colour. **Soft** (velocity under 50%): `softA` or `softB`, dark slot.
+- **Rendered:** `steps@3x.png` holds the six states. Matte plastic, soft top highlight, soft shadow below.
+- **Pressed:** the cap sinks 1 px while the pointer is down, then lights.
 - **Behaviour:** click lights; right-click clears; drag paints or clears a run. Alt-drag sets velocity. The graph button in the rack title bar opens per-step velocity, pan and pitch lanes under the selected channel.
-- A Blender-rendered sprite sheet with soft shading is available as a skin: [asset pipeline](05-asset-pipeline.md).
+- There is no playing-position marker in this draft; see [still open](README.md#still-open).
 
-## Channel rack row
+## Channel rack
 
-`light · pan · level · mixer number · channel button · select bar · steps or note preview`
+![Channel rack close-up](../../design/preview/rack.png)
+
+A grey tool window. Each row is 30 high:
+
+`light · pan · level · mixer track · channel button · select slot · sixteen steps or a note preview`
 
 - **Light:** see Mute light.
 - **Pan and level:** 16 px knobs; pan is bipolar.
-- **Mixer number:** the strip this channel feeds, in a small well. Scroll or type to re-route.
-- **Channel button:** 112 × 20, colour chip on the left, name. Click opens the instrument; drag reorders; right-click offers piano roll, rename and colour.
-- **Select bar:** a thin bar that lights violet when the channel is selected. The selected channel's button also takes the violet outline.
-- **Steps or preview:** a channel with only steps shows the grid. A channel with piano-roll notes shows a miniature of those notes in a well; clicking it opens the piano roll.
-- Title bar: channel filter, swing knob, step view and graph view toggles. The last row is a `+` button; dropping a seed on the rack adds a channel.
-
-![Channel rack with vector and rendered steps](../../design/preview/rack_skin.png)
+- **Mixer track:** the strip this channel feeds, in a small sunk display. Scroll or type to re-route.
+- **Channel button:** 140 × 22, raised, filled with the channel's dim colour, name centred in the label face. A channel with no colour yet is `bg.control` grey. Click opens the instrument; drag reorders; right-click offers piano roll, rename, colour and routing.
+- **Select slot:** a thin sunk slot that fills violet when the channel is selected. The selected channel's button also takes a violet outline.
+- **Steps or preview:** a channel with only steps shows the buttons. A channel with piano-roll notes shows a miniature of those notes in a sunk display; clicking it opens the piano roll.
+- **Title bar:** window menu, channel filter ("All"), title, a Swing slider, and the step view and graph view toggles.
+- **Foot:** a `+` button under the channel buttons, and a scroll bar under the steps for patterns longer than sixteen. Dropping a seed on the rack adds a channel.
+- A muted row keeps its place and its steps; its light is dark and its button loses its colour.
 
 ## Mixer strip
 
-**Slim** (34 wide, default), top to bottom: colour bar · strip number · name written vertically · light · pan knob · fader beside a stereo meter · numeric level · record-arm button · routing arrow (amber when the strip feeds the master).
+![Mixer close-up](../../design/preview/mixer.png)
 
-- The selected strip takes the violet outline and fill, and the panel to the right of the strips shows **its** rack: input, eight insert slots each with a light and a mix knob, a small EQ, output and latency.
+A grey tool window. **Slim** (36 wide, default), top to bottom: colour cap · strip number · name written vertically in the label face · light · pan knob · a sunk slot holding the fader and a stereo meter · numeric level · record-arm button · routing arrow (amber when the strip feeds the master).
+
+- The selected strip is a lighter grey with a violet outline, and the panel to the right of the strips shows **its** rack: input, eight insert slots each with a light and a mix knob, a small EQ, output and latency.
 - The master is the first strip and looks like the others.
 - **Wide** (76 wide) is the console view for tracking and mixdown: three insert slots at the top of every strip and a name plate in the track colour at the foot. Same light, same fader.
+- **Record arm:** a small raised button with a dark red dot; armed, the whole button is red.
 
 ## Fader and meter
 
-- Fader: 4 px slot in a well, amber fill from the bottom to the cap, cap 16 × 24 with a centre line. 0 dB at 75% of travel, +6 at the top. Double-click resets; Shift for fine; the level field is editable.
-- Meter: two 4 px bars the height of the fader travel. Green below −12, yellow to −3, amber to 0. A 1 px peak line holds 1.5 s; a red clip block latches until clicked. The numeric peak is under the strip.
+- **Fader cap:** rendered (`fader_cap@3x.png`), 18 × 28: a satin cap with two finger ridges and a white centre line, casting a soft shadow into the slot.
+- **Slot:** 4 px wide, in a sunk dark panel, with an amber fill from the bottom to the cap. 0 dB at 75% of travel, +6 at the top. Double-click resets; Shift for fine; the level field is editable.
+- **Meter:** two 4 px bars the height of the fader travel. Green below −12, yellow to −3, amber to 0. A 1 px peak line holds 1.5 s; a red clip block latches until clicked. The numeric peak is under the strip.
 - The output meter in the top bar is the same thing laid on its side, next to a scope.
 
 ## Playlist
 
 - **Picker** (132 wide): everything you can paint, grouped as Patterns, Audio and Automation, each row with its colour and an icon for its kind. The selected row is what Draw and Paint place.
-- **Track tag** (104 wide): colour chip, name, light. Unused tracks are numbered and dim. Rows are 34 high by default.
+- **Track tag** (112 wide, the full height of the row): filled with the track's dim colour, name at the top left in the label face, light at the bottom right. Unused tracks are grey and numbered. Rows are 36 high by default.
 - **Ruler:** bar numbers, a violet bar for the loop range, and coloured section markers (Intro, Hook, Verse).
-- **Grid:** bar and beat lines, with alternate four-bar blocks shaded.
-- **Clip:** name bar in the full track colour with dark 9 px text; body in the dim colour; notes, hits, waveform or automation curve drawn in the full colour. Selected: 2 px light outline. Muted: grey name bar and body.
+- **Grid:** dark bar lines, fainter beat lines, alternate four-bar blocks slightly lighter.
+- **Clip:** name bar in the full track colour with dark text; body in the dim colour, slightly see-through so the grid shows; notes, hits, waveform or automation curve drawn in the full colour. Selected: 2 px light outline. Muted: grey name bar and body.
 - **Playhead:** a 1 px amber line through ruler and lanes.
 
 ## Browser
 
 - Tabs across the top: All, Seeds, Plugins, Project, Recall. The open tab has an amber underline.
-- A search field, then a tree with 22 px rows: folders with a disclosure triangle, seeds with a waveform icon. The selected row uses `select.fill`.
+- A search field, then a tree with 22 px rows. **Icons are coloured by kind** so the eye sorts the list before reading it: folders amber, sounds green, patterns blue, plugin presets violet, channel strips orange, Recall captures pink. The selected row uses `select.fill`.
 - An info panel at the bottom shows the selected seed: waveform, name, length, sample rate, bit depth, detected root note and location.
 - Click auditions through the preview bus; drag drops onto the rack (new channel), the playlist (audio clip), a channel button (replace sample) or an insert slot (plugin or preset).
 
@@ -102,17 +117,19 @@ The letters are the ones FL Studio users already have in their hands. The icons 
 
 Two rows.
 
-1. **Menu and hint row (24):** logo, menus, the hint line, then the audio preset and device, then the project file name.
-2. **Transport row (40):** seven knobs (Master, Monitor, Pitch, Swing, three macros) · Pattern/Song switch · Play, Stop, Record · tempo and Tap · position with a bars or minutes switch · pattern selector and `+` · snap · window toggles (browser, playlist, piano roll, rack, mixer; lit when open) · recording options (metronome, count-in, wait for input, overdub, loop record) · output scope and peak meter · CPU, memory and xruns.
+1. **Menu and hint row (24, dark):** logo, menus in the label face, the hint line in a sunk display, then the audio preset and device, then the project file name.
+2. **Transport row (40, grey):** seven knobs (Master, Monitor, Pitch, Swing, three macros) · a bay with the Pattern/Song switch and Play, Stop, Record · tempo display and Tap · position display with a bars or minutes switch · pattern selector and `+` · snap · window toggles (browser, playlist, piano roll, rack, mixer; lit when open) · recording options (metronome, count-in, wait for input, overdub, loop record) · output scope and peak meter · CPU, memory and xruns.
 
-Play fills green only while the engine reports playing. An xrun count above zero turns yellow and stays until clicked.
+- **Transport buttons** are rendered caps (`buttons@3x.png`: up, down, playing, recording) with a vector icon on top. Play is a green cap only while the engine reports playing; Record is a red cap only while it is recording.
+- **Displays** (tempo, position, pattern, meters) are sunk wells with mono digits. **Bays** are shallow sunk trays that group buttons.
+- An xrun count above zero turns yellow and stays until clicked.
 
 ## Buttons, fields, menus
 
-- Button: 24 high, 4 radius, 11 px semibold. One **primary** (amber, dark text) per dialog at most.
-- Field and dropdown: a well with a 1 px subtle border; mono for numbers; a small triangle marks a dropdown.
-- Menus and tooltips: `bg.overlay`, strong border, floating shadow, 22 px rows.
+- Button: 24 high, radius 4, raised, 12 px label face. One **primary** (amber, dark text) per dialog at most.
+- Field and dropdown: sunk; mono for numbers; a small triangle marks a dropdown.
+- Menus and tooltips: `bg.overlay`, dark outline, floating shadow, 22 px rows.
 
 ## Not designed yet
 
-Automation editing, Session grid, Patch graph, Lab and Recall views, the instrument and sampler window, and dialogs. They should be built from the parts above; each needs its own pass.
+Automation editing, Session grid, Patch graph, Lab and Recall views, the instrument and sampler window, the plugin picker, and dialogs. They should be built from the parts above; each needs its own pass.

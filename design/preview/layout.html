@@ -3,122 +3,127 @@
 <link rel="stylesheet" href="../tokens/xyn.tokens.css"><link rel="stylesheet" href="preview.css">
 <style>
 body { width: 1920px; height: 1080px; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--xyn-size-top-bar) 1fr var(--xyn-size-status-bar); }
-#top { background: var(--xyn-color-bg-raised); border-bottom: 1px solid var(--xyn-color-border-subtle); }
-#menu { height: var(--xyn-size-menu-row); display: flex; align-items: center; gap: 14px; padding: 0 10px; font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--xyn-color-text-secondary); border-bottom: 1px solid var(--xyn-color-border-subtle); }
-#menu .logo { font-weight: 700; font-size: 13px; letter-spacing: .14em; color: var(--xyn-color-accent-base); margin-right: 4px; }
-#hint { display: flex; align-items: center; gap: 6px; height: 18px; padding: 0 8px; margin-left: 10px; min-width: 430px; background: var(--xyn-color-bg-well); border-radius: 3px; font-weight: 500; letter-spacing: 0; color: var(--xyn-color-text-secondary); }
+/* Top bar: a dark menu row over the grey transport row. Controls sit in sunk bays, readouts in dark displays. */
+#top { background: var(--xyn-color-bg-chassis); border-bottom: 1px solid var(--xyn-color-border-strong); }
+#menu { height: var(--xyn-size-menu-row); display: flex; align-items: center; gap: 14px; padding: 0 10px; background: var(--xyn-color-bg-raised); border-bottom: 1px solid var(--xyn-color-border-strong); font: 600 12px var(--xyn-font-family-label); letter-spacing: .08em; color: var(--xyn-color-text-secondary); }
+#menu .logo { font-weight: 700; font-size: 14px; letter-spacing: .16em; color: var(--xyn-color-accent-base); margin-right: 4px; }
+#menu .plain { font: 500 11px var(--xyn-font-family-ui); letter-spacing: 0; }
+#hint { display: flex; align-items: center; gap: 6px; height: 18px; padding: 0 8px; margin-left: 10px; min-width: 430px; background: var(--xyn-color-bg-well); border: 1px solid var(--xyn-color-border-strong); border-radius: 3px; font: 500 11px var(--xyn-font-family-ui); letter-spacing: 0; color: var(--xyn-color-text-secondary); }
 #hint b { color: var(--xyn-color-text-primary); font-weight: 600; }
-#transport { height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 8px; }
-#transport .sep { width: 1px; height: 26px; background: var(--xyn-color-border-subtle); }
+#transport { height: 39px; display: flex; align-items: center; gap: 6px; padding: 0 6px; box-shadow: inset 0 1px 0 var(--xyn-color-bevel-light); }
+#transport .micro { color: var(--xyn-color-text-secondary); }
 #transport .grp { display: flex; align-items: center; gap: 4px; }
-.seg { display: inline-flex; background: var(--xyn-color-bg-well); border-radius: 4px; padding: 1px; font-size: 10px; font-weight: 700; letter-spacing: .06em; }
-.seg span { padding: 0 7px; height: 22px; display: flex; align-items: center; border-radius: 3px; color: var(--xyn-color-text-muted); }
-.seg span.on { background: var(--xyn-color-accent-base); color: var(--xyn-color-text-on-accent); }
-.tbtn { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; background: var(--xyn-color-bg-control); border: 1px solid var(--xyn-color-border-strong); border-radius: 4px; color: var(--xyn-color-text-primary); }
-.tbtn.playing { background: var(--xyn-color-state-play); border-color: var(--xyn-color-state-play); color: var(--xyn-color-text-on-accent); }
-.well { display: flex; align-items: baseline; gap: 6px; height: 30px; padding: 0 8px; background: var(--xyn-color-bg-well); border: 1px solid var(--xyn-color-border-subtle); border-radius: 4px; line-height: 28px; white-space: nowrap; }
-.well .big { font: 20px/28px var(--xyn-font-family-mono); font-variant-numeric: tabular-nums; }
+.bay { height: 34px; display: flex; align-items: center; gap: 4px; padding: 0 3px; background: #00000033; border: 1px solid var(--xyn-color-border-strong); border-radius: 6px; box-shadow: inset 0 1px 3px #00000066, 0 1px 0 var(--xyn-color-bevel-light); }
+.bay .tools { border: 0; box-shadow: none; background: none; }
+.seg { display: inline-flex; background: var(--xyn-color-bg-well); border-radius: 4px; padding: 1px; font: 700 11px var(--xyn-font-family-label); letter-spacing: .06em; }
+.seg span { padding: 0 7px; height: 24px; display: flex; align-items: center; border-radius: 3px; color: var(--xyn-color-text-muted); }
+.seg span.on { background: var(--xyn-color-accent-base); color: var(--xyn-color-text-on-accent); box-shadow: inset 0 1px 0 #ffffff66, inset 0 -2px 0 #00000033; }
+.well { display: flex; align-items: baseline; gap: 6px; height: 32px; padding: 0 8px; background: var(--xyn-color-bg-well); border: 1px solid var(--xyn-color-border-strong); border-radius: 5px; box-shadow: inset 0 1px 3px #000000b3, 0 1px 0 var(--xyn-color-bevel-light); line-height: 30px; white-space: nowrap; }
+.well .big { font: 500 21px/30px var(--xyn-font-family-mono); font-variant-numeric: tabular-nums; }
 #main { display: grid; grid-template-columns: var(--xyn-size-browser-list) minmax(0, 1fr); min-height: 0; }
-#browser { background: var(--xyn-color-bg-panel); border-right: 1px solid var(--xyn-color-border-subtle); display: flex; flex-direction: column; min-height: 0; }
-#tabs { height: var(--xyn-size-browser-tabs); display: flex; background: var(--xyn-color-bg-raised); border-bottom: 1px solid var(--xyn-color-border-subtle); }
-#tabs span { flex: auto; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; letter-spacing: .05em; color: var(--xyn-color-text-muted); }
+#browser { background: var(--xyn-color-bg-panel); border-right: 1px solid var(--xyn-color-border-strong); display: flex; flex-direction: column; min-height: 0; }
+#tabs { height: var(--xyn-size-browser-tabs); display: flex; background: var(--xyn-color-bg-raised); border-bottom: 1px solid var(--xyn-color-border-strong); }
+#tabs span { flex: auto; display: flex; align-items: center; justify-content: center; font: 600 12px var(--xyn-font-family-label); letter-spacing: .06em; color: var(--xyn-color-text-muted); }
 #tabs span.on { color: var(--xyn-color-text-primary); box-shadow: inset 0 -2px 0 var(--xyn-color-accent-base); }
 #tree { flex: 1; overflow: hidden; padding-top: 2px; }
 #tree .row { height: var(--xyn-size-browser-row); display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px; color: var(--xyn-color-text-secondary); }
 #tree .row.dir { color: var(--xyn-color-text-primary); font-weight: 500; }
 #tree .row.sel { background: var(--xyn-color-select-fill); color: var(--xyn-color-text-primary); }
 #tree .row .ico { width: 14px; height: 14px; }
-#info { height: var(--xyn-size-browser-info); border-top: 1px solid var(--xyn-color-border-subtle); background: var(--xyn-color-bg-raised); padding: 6px 8px; font-size: 11px; color: var(--xyn-color-text-secondary); }
+#info { height: var(--xyn-size-browser-info); border-top: 1px solid var(--xyn-color-border-strong); background: var(--xyn-color-bg-raised); padding: 6px 8px; font-size: 11px; color: var(--xyn-color-text-secondary); }
 #work { position: relative; padding: 4px; min-width: 0; display: flex; }
 #playlist { flex: 1; }
 #plbody { flex: 1; display: grid; grid-template-columns: var(--xyn-size-picker) var(--xyn-size-track-header) minmax(0, 1fr); grid-template-rows: 22px 1fr; min-height: 0; }
-#picker { grid-row: 1 / 3; border-right: 1px solid var(--xyn-color-border-subtle); background: var(--xyn-color-bg-panel); overflow: hidden; }
-#picker .p { height: 20px; display: flex; align-items: center; gap: 6px; padding-right: 6px; margin: 2px 3px; border-radius: 3px; background: var(--xyn-color-bg-raised); font-size: 11px; white-space: nowrap; overflow: hidden; }
+#picker { grid-row: 1 / 3; border-right: 1px solid var(--xyn-color-border-strong); background: var(--xyn-color-bg-panel); overflow: hidden; }
+#picker .p { height: 20px; display: flex; align-items: center; gap: 6px; padding-right: 6px; margin: 2px 3px; border-radius: 3px; background: var(--xyn-color-bg-raised); box-shadow: inset 0 1px 0 var(--xyn-color-bevel-light); white-space: nowrap; overflow: hidden; }
 #picker .p.sel { background: var(--xyn-color-select-fill); box-shadow: inset 0 0 0 1px var(--xyn-color-select-base); }
 #picker .h { padding: 6px 6px 2px; }
-#corner { background: var(--xyn-color-bg-raised); border-bottom: 1px solid var(--xyn-color-border-subtle); border-right: 1px solid var(--xyn-color-border-subtle); }
-#ruler { position: relative; background: var(--xyn-color-bg-raised); border-bottom: 1px solid var(--xyn-color-border-subtle); overflow: hidden; }
+#corner { background: var(--xyn-color-bg-raised); border-bottom: 1px solid var(--xyn-color-border-strong); border-right: 1px solid var(--xyn-color-border-strong); }
+#ruler { position: relative; background: var(--xyn-color-bg-raised); border-bottom: 1px solid var(--xyn-color-border-strong); overflow: hidden; }
 #ruler span { position: absolute; top: 0; height: 22px; padding: 4px 0 0 4px; font: 10px var(--xyn-font-family-mono); color: var(--xyn-color-text-secondary); border-left: 1px solid var(--xyn-color-grid-bar); }
-#ruler span.sec { color: var(--xyn-color-text-on-accent); font: 600 10px var(--xyn-font-family-ui); top: auto; bottom: 0; height: 9px; padding: 0 4px; line-height: 9px; border: 0; border-radius: 2px 2px 0 0; }
+#ruler span.sec { color: var(--xyn-color-text-on-accent); font: 600 10px/10px var(--xyn-font-family-label); top: auto; bottom: 0; height: 10px; padding: 0 4px; border: 0; border-radius: 2px 2px 0 0; }
 #loop { position: absolute; top: 0; height: 4px; background: var(--xyn-color-select-base); border-radius: 0 0 2px 2px; }
-#heads { border-right: 1px solid var(--xyn-color-border-subtle); overflow: hidden; }
-.th { height: var(--xyn-size-track-row-small); padding: 3px; border-bottom: 1px solid var(--xyn-color-border-subtle); }
-.th div { height: 100%; display: flex; align-items: center; gap: 6px; padding-right: 6px; border-radius: 3px; background: var(--xyn-color-bg-raised); font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; }
-.th.empty div { font-weight: 400; color: var(--xyn-color-text-muted); }
+#heads { border-right: 1px solid var(--xyn-color-border-strong); overflow: hidden; background: var(--xyn-color-bg-base); }
+/* Track tag: filled with the track colour, name top left, mute light bottom right. */
+.th { height: var(--xyn-size-track-row-small); position: relative; padding: 2px 6px; border-bottom: 1px solid var(--xyn-color-border-strong); background: linear-gradient(to bottom, #ffffff1f, #ffffff00 70%), var(--c, var(--xyn-color-bg-raised)); box-shadow: inset 0 1px 0 var(--xyn-color-bevel-light); }
+.th .lbl { display: block; white-space: nowrap; overflow: hidden; text-shadow: 0 1px 0 #00000080; }
+.th .led { position: absolute; right: 6px; bottom: 6px; }
+.th.empty .lbl { font-weight: 500; color: var(--xyn-color-text-muted); text-shadow: none; }
+.th.off { filter: saturate(.3) brightness(.85); } .th.off .lbl { color: var(--xyn-color-text-muted); }
 #lanes { position: relative; overflow: hidden; background-color: var(--xyn-color-grid-lane);
   background-image:
-    repeating-linear-gradient(to bottom, transparent 0 calc(var(--xyn-size-track-row-small) - 1px), var(--xyn-color-border-subtle) calc(var(--xyn-size-track-row-small) - 1px) var(--xyn-size-track-row-small)),
-    repeating-linear-gradient(to right, var(--xyn-color-grid-bar) 0 1px, transparent 1px 20px, var(--xyn-color-grid-beat) 20px 21px, transparent 21px 40px, var(--xyn-color-grid-beat) 40px 41px, transparent 41px 60px, var(--xyn-color-grid-beat) 60px 61px, transparent 61px 80px),
+    repeating-linear-gradient(to bottom, transparent 0 calc(var(--xyn-size-track-row-small) - 1px), var(--xyn-color-grid-beat) calc(var(--xyn-size-track-row-small) - 1px) var(--xyn-size-track-row-small)),
+    repeating-linear-gradient(to right, var(--xyn-color-grid-bar) 0 1px, transparent 1px 20px, var(--xyn-color-grid-sub) 20px 21px, transparent 21px 40px, var(--xyn-color-grid-sub) 40px 41px, transparent 41px 60px, var(--xyn-color-grid-sub) 60px 61px, transparent 61px 80px),
     repeating-linear-gradient(to right, transparent 0 320px, var(--xyn-color-grid-bar-alt) 320px 640px); }
-.clip { position: absolute; height: calc(var(--xyn-size-track-row-small) - 3px); border-radius: 3px; overflow: hidden; box-shadow: inset 0 0 0 1px #00000066; }
-.clip em { display: block; height: 11px; padding: 0 3px; font: 600 9px/11px var(--xyn-font-family-ui); font-style: normal; color: var(--xyn-color-text-on-accent); white-space: nowrap; overflow: hidden; }
-.clip .in { height: calc(100% - 11px); padding: 1px 0; }
+.clip { position: absolute; height: calc(var(--xyn-size-track-row-small) - 3px); border-radius: 3px; overflow: hidden; box-shadow: inset 0 0 0 1px #00000080; }
+.clip em { display: block; height: 12px; padding: 0 3px; font: 600 10px/12px var(--xyn-font-family-label); letter-spacing: .02em; font-style: normal; color: var(--xyn-color-text-on-accent); white-space: nowrap; overflow: hidden; }
+.clip .in { height: calc(100% - 12px); padding: 1px 0; }
 .clip.sel { box-shadow: inset 0 0 0 2px var(--xyn-color-text-primary); }
 #playhead { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--xyn-color-accent-base); z-index: 5; }
-#status { display: flex; align-items: center; gap: 16px; padding: 0 10px; background: var(--xyn-color-bg-raised); border-top: 1px solid var(--xyn-color-border-subtle); font-size: 11px; color: var(--xyn-color-text-secondary); }
+#status { display: flex; align-items: center; gap: 16px; padding: 0 10px; background: var(--xyn-color-bg-raised); border-top: 1px solid var(--xyn-color-border-strong); font-size: 11px; color: var(--xyn-color-text-secondary); }
 #status b { font-weight: 600; color: var(--xyn-color-state-ok); }
-#side { width: 196px; border-left: 1px solid var(--xyn-color-border-subtle); background: var(--xyn-color-bg-panel); display: flex; flex-direction: column; }
-</style></head><body>
+</style></head><body class="skin">
 <header id="top">
-  <div id="menu"><span class="logo">XYN</span><span>FILE</span><span>EDIT</span><span>ADD</span><span>PATTERN</span><span>VIEW</span><span>AUDIO</span><span>TOOLS</span><span>HELP</span>
-    <span id="hint"></span><span class="grow"></span><span style="letter-spacing:0;font-weight:500;color:var(--xyn-color-text-secondary)">Low latency · 48 kHz / 128 · Scarlett 2i2</span><span style="letter-spacing:0;font-weight:500;color:var(--xyn-color-text-muted)">late_night_140.xyn</span></div>
+  <div id="menu"><span class="logo">XYN</span><span>FILE</span><span>EDIT</span><span>ADD</span><span>PATTERNS</span><span>VIEW</span><span>AUDIO</span><span>TOOLS</span><span>HELP</span>
+    <span id="hint"></span><span class="grow"></span><span class="plain">Low latency · 48 kHz / 128 · Scarlett 2i2</span><span class="plain" style="color:var(--xyn-color-text-muted)">late_night_140.xyn</span></div>
   <div id="transport">
-    <div class="grp" id="knobs"></div><span class="sep"></span>
-    <span class="seg"><span class="on">PAT</span><span>SONG</span></span>
-    <div class="grp" id="tbtns"></div>
-    <div class="well"><span class="big">140.000</span><span class="micro">BPM</span></div><span class="btn" style="height:24px;font-size:10px;letter-spacing:.06em">TAP</span>
-    <div class="well"><span class="big">009:02:048</span><span class="seg" style="align-self:center;font-size:9px"><span class="on" style="height:16px;padding:0 5px">B:S:T</span><span style="height:16px;padding:0 5px">M:S</span></span></div>
-    <div class="well" style="align-items:center;gap:8px;width:172px"><span class="chip" style="background:var(--xyn-color-track-red);height:16px;align-self:center"></span><span style="font-size:12px;font-weight:600;line-height:1">Pattern 1 · Drums</span><span class="grow"></span><span style="color:var(--xyn-color-text-muted);font-size:10px">▾</span></div>
-    <span class="tbtn" id="addpat" style="width:24px;height:24px"></span><span class="sep"></span>
-    <div class="grp" id="snap"></div><span class="sep"></span>
-    <span class="tools" id="views"></span>
-    <span class="tools" id="opts"></span>
+    <div class="grp" id="knobs"></div>
+    <div class="bay"><span class="seg"><span class="on">PAT</span><span>SONG</span></span><span id="tbtns" style="display:flex;gap:3px"></span></div>
+    <div class="well"><span class="big">140.000</span><span class="micro">BPM</span></div><span class="btn">TAP</span>
+    <div class="well"><span class="big">009:02:048</span><span class="seg" style="align-self:center;font-size:10px"><span class="on" style="height:16px;padding:0 5px">B:S:T</span><span style="height:16px;padding:0 5px">M:S</span></span></div>
+    <div class="well" style="align-items:center;gap:8px;width:136px;flex:none"><span class="chip" style="background:var(--xyn-color-track-red);height:16px;align-self:center"></span><span class="lbl" style="font-size:13px;line-height:1">Pattern 1 · Drums</span><span class="grow"></span><span style="color:var(--xyn-color-text-muted);font-size:10px">▾</span></div>
+    <span class="btn sq" id="addpat"></span>
+    <div class="bay" id="snap" style="padding:0 6px;gap:6px"></div>
+    <div class="bay"><span class="tools" id="views"></span></div>
+    <div class="bay"><span class="tools" id="opts"></span></div>
     <span class="grow"></span>
-    <div class="well" style="align-items:center;gap:8px;padding:0 6px"><svg width="64" height="24" id="scope"></svg><div style="display:flex;flex-direction:column;gap:2px" id="peak"></div><span class="mono" style="font-size:10px;color:var(--xyn-color-text-secondary)">-3.2</span></div>
-    <div class="well" style="align-items:center;gap:8px"><span class="micro">CPU</span><svg width="46" height="18" id="cpu"></svg><span class="mono" style="font-size:12px">12%</span><span class="micro">Mem</span><span class="mono" style="font-size:12px">412 MB</span><span class="micro">Xruns</span><span class="mono" style="font-size:12px">0</span></div>
+    <div class="well" style="align-items:center;gap:8px;padding:0 6px"><svg width="52" height="24" id="scope"></svg><div style="display:flex;flex-direction:column;gap:2px" id="peak"></div><span class="mono" style="font-size:10px;color:var(--xyn-color-text-secondary)">-3.2</span></div>
+    <div class="well" style="align-items:center;gap:7px"><span class="micro">CPU</span><svg width="46" height="18" id="cpu"></svg><span class="mono" style="font-size:12px">12%</span><span class="micro">Mem</span><span class="mono" style="font-size:12px">412 MB</span><span class="micro">Xruns</span><span class="mono" style="font-size:12px">0</span></div>
   </div>
 </header>
 <main id="main">
   <aside id="browser"><div id="tabs"><span>ALL</span><span class="on">SEEDS</span><span>PLUGINS</span><span>PROJECT</span><span>RECALL</span></div>
     <div style="padding:5px 6px"><div class="field" style="width:100%;height:22px;color:var(--xyn-color-text-muted)" id="search"></div></div>
     <div id="tree"></div>
-    <div id="info"><div style="height:30px;color:var(--xyn-color-track-teal);margin-bottom:4px" id="pv"></div><div style="color:var(--xyn-color-text-primary);font-weight:600">808 Punch F.wav</div><div class="mono" style="font-size:10px">0:02.41 · 48 kHz · 24-bit · F1</div><div class="micro" style="text-transform:none;letter-spacing:0">Seeds / Drums / 808s</div></div></aside>
+    <div id="info"><div style="height:30px;color:var(--xyn-color-track-teal);margin-bottom:4px" id="pv"></div><div class="lbl" style="color:var(--xyn-color-text-primary)">808 Punch F.wav</div><div class="mono" style="font-size:10px">0:02.41 · 48 kHz · 24-bit · F1</div><div style="font-size:10px;color:var(--xyn-color-text-muted)">Seeds / Drums / 808s</div></div></aside>
   <section id="work">
-    <div class="win" id="playlist"><div class="bar"><span id="plicon"></span>Playlist<span class="dim">· Arrangement · Late night</span><span style="width:8px"></span><span id="pltools"></span><span id="plsnap"></span><span class="grow"></span><span class="dim" style="text-transform:none;letter-spacing:0">Paint: click or drag to place Pattern 1</span></div>
+    <div class="win" id="playlist"><div class="bar"><span id="plicon" style="display:flex"></span>Playlist<span class="dim">· Arrangement · Late night</span><span style="width:8px"></span><span id="pltools"></span><span id="plsnap"></span><span class="grow"></span><span class="hint">Paint: click or drag to place Pattern 1 · right-click deletes</span></div>
       <div id="plbody"><div id="picker"></div><div id="corner"></div><div id="ruler"></div><div id="heads"></div><div id="lanes"></div></div></div>
-    <div class="win float" id="rack" style="left:250px;top:372px"><div class="bar"><span id="rkicon"></span>Channel rack<span class="dd">All</span><span class="grow"></span><span class="micro">Swing</span><span id="swing"></span><span class="tools"><span class="tool lit" id="rk1"></span><span class="tool" id="rk2"></span></span></div><div id="chans" style="padding:5px 0 2px"></div><div style="display:flex;justify-content:center;padding:2px 0 7px"><span class="btn" style="height:18px;width:150px" id="addch"></span></div></div>
-    <div class="win float" id="mixer" style="left:770px;bottom:14px"><div class="bar"><span id="mxicon"></span>Mixer<span class="dim">· 808</span><span class="dd">Slim</span><span class="grow"></span><span class="dim" style="text-transform:none;letter-spacing:0">Light on = unmuted · Ctrl-click = solo</span></div><div style="display:flex"><div style="display:flex" id="strips"></div><div id="side"></div></div></div>
+    <div class="win hw float" id="rack" style="left:258px;top:396px"></div>
+    <div class="win hw float" id="mixer" style="left:842px;bottom:14px"></div>
   </section>
 </main>
 <footer id="status"><b>● Engine running</b><span>Saved 7:45 AM</span><span>48 000 Hz</span><span>5.3 ms round trip</span><span class="grow"></span><span>Recall buffering 5 min</span><span>No warnings</span></footer>
 <script src="preview.js"></script>
 <script>
-const $ = (id) => document.getElementById(id), BAR = 80, ROW = 34;
+const $ = (id) => document.getElementById(id), BAR = 80, ROW = tok("size-track-row-small");
 $("hint").innerHTML = `${icon("paint", 12)}<b>Paint</b> Pattern 1 · Drums at bar 9 — right-click deletes, Shift keeps the length`;
 $("knobs").innerHTML = [["Master", .75], ["Monitor", .6], ["Pitch", .5, 1], ["Swing", .2], ["Macro 1", .45], ["Macro 2", .8], ["Macro 3", .3]].map(([l, x, b]) => knob(24, x, l, b ? { bipolar: true, color: v("color-select-base") } : {})).join("");
 $("tbtns").innerHTML = `<span class="tbtn playing">${icon("play")}</span><span class="tbtn">${icon("stop")}</span><span class="tbtn" style="color:var(--xyn-color-state-record)">${icon("rec")}</span>`;
 $("addpat").innerHTML = icon("plus", 12);
-$("snap").innerHTML = `<span style="color:var(--xyn-color-accent-base);display:flex">${icon("magnet")}</span><span class="dd" style="height:24px">1/4 beat</span>`;
-$("views").innerHTML = ["browser", "playlist", "pianoroll", "rack", "mixer"].map((n, i) => `<span class="tool${i !== 2 ? " lit" : ""}">${icon(n)}</span>`).join("");
-$("opts").innerHTML = [["metro", 1], ["clock", 0], ["wait", 0], ["overdub", 1], ["loop", 1]].map(([n, on]) => `<span class="tool${on ? " lit" : ""}">${icon(n)}</span>`).join("");
-$("scope").innerHTML = `<path d="M0 12 ${Array.from({ length: 32 }, (_, i) => `L${i * 2 + 2} ${12 + Math.sin(i * 0.42) * 7 * Math.exp(-i / 40) + Math.sin(i * 1.9) * 2}`).join(" ")}" stroke="${v("color-state-play")}" fill="none" stroke-width="1.2"/>`;
+$("snap").innerHTML = `<span style="color:var(--xyn-color-accent-base);display:flex">${icon("magnet")}</span><span class="dd" style="height:22px;width:70px">1/4 beat</span>`;
+$("views").innerHTML = ["browser", "playlist", "pianoroll", "rack", "mixer"].map((n, i) => `<span class="tool${i !== 2 ? " lit" : ""}" style="height:26px">${icon(n)}</span>`).join("");
+$("opts").innerHTML = [["metro", 1], ["clock", 0], ["wait", 0], ["overdub", 1], ["loop", 1]].map(([n, on]) => `<span class="tool${on ? " lit" : ""}" style="height:26px">${icon(n)}</span>`).join("");
+$("scope").innerHTML = `<path d="M0 12 ${Array.from({ length: 26 }, (_, i) => `L${i * 2 + 2} ${12 + Math.sin(i * 0.42) * 7 * Math.exp(-i / 40) + Math.sin(i * 1.9) * 2}`).join(" ")}" stroke="${v("color-state-play")}" fill="none" stroke-width="1.2"/>`;
 $("peak").innerHTML = [.78, .72].map(l => `<div style="width:56px;height:4px;border-radius:1px;background:${v("color-bg-raised")};overflow:hidden"><div style="width:${l * 100}%;height:100%;background:linear-gradient(to right, ${v("color-meter-low")} 0 45px, ${v("color-meter-mid")} 45px 53px, ${v("color-meter-high")} 53px)"></div></div>`).join("");
 $("cpu").innerHTML = Array.from({ length: 16 }, (_, i) => { const h = 3 + ((i * 37) % 9); return `<rect x="${i * 3}" y="${18 - h}" width="2" height="${h}" fill="${v("color-meter-low")}"/>`; }).join("");
 $("search").innerHTML = `${icon("zoom", 12)} Search seeds…`;
 $("pv").innerHTML = wave(11, 110, "currentColor", 110);
+// Browser icons are coloured by kind, so a folder, a sound and a pattern can be told apart at a glance.
+const KIND = { folder: "amber", wave: "green", pattern: "sky", plug: "violet", mixer: "orange", clock: "pink" };
 const T = [[0, "folder", "Current project", 1], [0, "folder", "Recent", 1], [0, "folder", "Starred", 1], [0, "folder", "Seeds", 2], [1, "folder", "Drums", 2], [2, "folder", "808s", 2], [3, "wave", "808 Long C.wav"], [3, "wave", "808 Punch F.wav", 3], [3, "wave", "808 Dist G.wav"], [3, "wave", "808 Glide A.wav"], [2, "folder", "Kicks", 2], [3, "wave", "Kick Thump.wav"], [3, "wave", "Kick Short.wav"], [2, "folder", "Claps", 1], [2, "folder", "Snares", 1], [2, "folder", "Hats", 2], [3, "wave", "Hat Closed 01.wav"], [3, "wave", "Hat Closed 02.wav"], [3, "wave", "Open Hat Sizzle.wav"], [2, "folder", "Percs", 1], [2, "folder", "Rims and snaps", 1], [1, "folder", "Loops", 1], [1, "folder", "Melodies", 1], [1, "folder", "Vox", 1], [1, "folder", "FX and risers", 1], [0, "pattern", "Patterns", 1], [0, "plug", "Plugin presets", 1], [0, "mixer", "Channel strips", 1], [0, "clock", "Recall captures", 1], [0, "folder", "Rendered", 1], [0, "folder", "Sliced audio", 1], [0, "folder", "Templates", 1]];
-$("tree").innerHTML = T.map(([d, ic, n, f]) => `<div class="row${f && f < 3 ? " dir" : ""}${f === 3 ? " sel" : ""}" style="padding-left:${8 + d * 14}px"><span style="width:8px;font-size:8px;color:var(--xyn-color-text-muted)">${f === 2 ? "▾" : f === 1 ? "▸" : ""}</span>${icon(ic, 14)}${n}</div>`).join("");
-$("plicon").innerHTML = icon("playlist", 14); $("rkicon").innerHTML = icon("rack", 14); $("mxicon").innerHTML = icon("mixer", 14);
+$("tree").innerHTML = T.map(([d, ic, n, f]) => `<div class="row${f && f < 3 ? " dir" : ""}${f === 3 ? " sel" : ""}" style="padding-left:${8 + d * 14}px"><span style="width:8px;font-size:8px;color:var(--xyn-color-text-muted)">${f === 2 ? "▾" : f === 1 ? "▸" : ""}</span><span style="display:flex;color:${tc(KIND[ic])}">${icon(ic, 14)}</span>${n}</div>`).join("");
+$("plicon").innerHTML = icon("playlist", 14);
 $("pltools").innerHTML = tools("paint"); $("plsnap").innerHTML = `<span class="dd">Snap: line</span>`;
 const P = [["Pattern 1 · Drums", "red", 1], ["Pattern 2 · Drums fill", "red"], ["Hats A", "amber"], ["Hats roll", "amber"], ["808 main", "teal"], ["808 bounce", "teal"], ["Counter melody", "blue"], ["Perc", "lime"]], A = [["Melody loop 140.wav", "violet"], ["Vox chop.wav", "pink"], ["Riser 4 bar.wav", "sky"], ["Impact.wav", "sky"]], AU = [["Master filter", "magenta"]];
-const pk = ([n, c, s], ic) => `<div class="p${s ? " sel" : ""}"><span class="chip" style="background:${tc(c)}"></span><span style="color:${tc(c)};display:flex">${icon(ic, 12)}</span>${n}</div>`;
+const pk = ([n, c, s], ic) => `<div class="p lbl"><span class="chip" style="background:${tc(c)}"></span><span style="color:${tc(c)};display:flex">${icon(ic, 12)}</span>${n}</div>`.replace('class="p lbl"', `class="p lbl${s ? " sel" : ""}"`);
 $("picker").innerHTML = `<div class="micro h">Patterns</div>${P.map(p => pk(p, "pattern")).join("")}<div class="micro h">Audio</div>${A.map(p => pk(p, "wave")).join("")}<div class="micro h">Automation</div>${AU.map(p => pk(p, "graph")).join("")}`;
 let r = ""; for (let b = 0; b < 19; b++) r += `<span style="left:${b * BAR}px">${b + 1}</span>`;
 $("ruler").innerHTML = r + [["Intro", 0, 4, "sky"], ["Hook", 4, 8, "amber"], ["Verse", 12, 8, "teal"]].map(([n, s, l, c]) => `<span class="sec" style="left:${s * BAR + 22}px;background:${tc(c)}">${n}</span>`).join("") + `<div id="loop" style="left:${4 * BAR}px;width:${8 * BAR}px"></div>`;
 const hits = (n, c, k) => `<svg viewBox="0 0 ${n * 4} 10" preserveAspectRatio="none" style="display:block;width:100%;height:100%">${Array.from({ length: n * 4 }, (_, i) => (i * k + (i >> 2)) % 5 < 2 ? `<rect x="${i}" y="${1 + (i * 3) % 3 * 3}" width=".7" height="2" fill="${c}"/>` : "").join("")}</svg>`;
 const notes = (n, c, k) => `<svg viewBox="0 0 ${n * 8} 10" preserveAspectRatio="none" style="display:block;width:100%;height:100%">${Array.from({ length: n * 2 }, (_, i) => `<rect x="${i * 4 + 0.2}" y="${1 + (i * k) % 7}" width="${3 + (i % 2)}" height="1.4" fill="${c}"/>`).join("")}</svg>`;
 const env = (c) => `<svg viewBox="0 0 100 10" preserveAspectRatio="none" style="display:block;width:100%;height:100%"><path d="M0 9 C40 9 60 1 100 1 L100 10 L0 10z" fill="${c}" opacity=".5"/><path d="M0 9 C40 9 60 1 100 1" stroke="${c}" fill="none" vector-effect="non-scaling-stroke"/></svg>`;
-// [name, colour, clips[[startBar, lengthBars, label, kind, selected]]]
+// [name, colour, clips[[startBar, lengthBars, label, kind, selected]], muted]
 const TR = [
   ["Drums", "red", [[4, 4, "Pattern 1 · Drums", "h3"], [8, 3, "Pattern 1 · Drums", "h3", 1], [11, 1, "Drums fill", "h4"], [12, 4, "Pattern 1 · Drums", "h3"], [16, 3, "Pattern 1 · Drums", "h3"]]],
   ["Hats", "amber", [[4, 2, "Hats A", "h2"], [6, 2, "Hats roll", "h4"], [8, 2, "Hats A", "h2"], [10, 2, "Hats roll", "h4"], [12, 2, "Hats A", "h2"], [14, 2, "Hats roll", "h4"], [16, 2, "Hats A", "h2"]]],
@@ -131,33 +136,17 @@ const TR = [
   ["Filter", "magenta", [[0, 4, "Master filter", "e"]]],
 ];
 let heads = "", clips = "";
-for (let i = 0; i < 27; i++) {
+for (let i = 0; i < 26; i++) {
   const t = TR[i];
-  heads += `<div class="th${t ? "" : " empty"}"><div><span class="chip" style="background:${t ? tc(t[1]) : v("color-border-strong")}"></span><span class="grow"${t && t[3] ? ` style="color:${v("color-text-muted")}"` : ""}>${t ? t[0] : "Track " + (i + 1)}</span>${led(t && !t[3] ? "" : "m")}</div></div>`;
+  heads += `<div class="th${t ? "" : " empty"}${t && t[3] ? " off" : ""}"${t ? ` style="--c:${tc(t[1], 1)}"` : ""}><span class="lbl">${t ? t[0] : "Track " + (i + 1)}</span>${led(t && t[3] ? "m" : "")}</div>`;
   if (!t) continue;
   for (const [s, l, n, kind, sel] of t[2]) {
     const c = tc(t[1]), inner = kind === "w" ? wave(s * 13 + i, l * 40, c, 20) : kind === "e" ? env(c) : kind[0] === "h" ? hits(l * 16, c, +kind[1]) : notes(l * 8, c, +kind[1]);
-    clips += `<div class="clip${sel ? " sel" : ""}" style="left:${s * BAR + 1}px;top:${i * ROW + 1}px;width:${l * BAR - 2}px;background:${t[3] ? v("color-bg-raised") : tc(t[1], 1)}${t[3] ? ";opacity:.75" : ""}"><em style="background:${t[3] ? v("color-border-strong") : c};${t[3] ? "color:" + v("color-text-secondary") : ""}">${n}</em><div class="in">${inner}</div></div>`;
+    clips += `<div class="clip${sel ? " sel" : ""}" style="left:${s * BAR + 1}px;top:${i * ROW + 1}px;width:${l * BAR - 2}px;background:${t[3] ? v("color-bg-raised") : `color-mix(in srgb, ${tc(t[1], 1)} 88%, transparent)`}${t[3] ? ";opacity:.75" : ""}"><em style="background:${t[3] ? v("color-bg-hover") : c};${t[3] ? "color:" + v("color-text-secondary") : ""}">${n}</em><div class="in">${inner}</div></div>`;
   }
 }
 $("heads").innerHTML = heads;
 $("lanes").innerHTML = clips + `<div id="playhead" style="left:${8.3 * BAR}px"></div>`;
-$("swing").innerHTML = knob(16, .2, ""); $("rk1").innerHTML = icon("rack"); $("rk2").innerHTML = icon("graph"); $("addch").innerHTML = icon("plus", 12);
-$("chans").innerHTML = [
-  channel(1, "Kick", "red", "x.....x...x.....", "", 6),
-  channel(2, "Clap", "orange", "........x.......", "", 6),
-  channel(3, "Hat", "amber", "x.x.x.xox.x.xxxo", "x", 6),
-  channel(4, "Open hat", "amber", "..............x.", "", 6),
-  channel(5, "Snare", "orange", "........x......o", "", 6),
-  channel(6, "Perc", "lime", "...x......x..x..", "m", 6),
-  channel(7, "808", "teal", { notes: [[0, 5, 2], [6, 2, 2], [8, 3, 5], [11, 1, 4], [12, 4, 0]] }),
-  channel(8, "Counter", "blue", { notes: [[0, 2, 5], [2, 2, 6], [4, 4, 4], [8, 2, 5], [10, 2, 7], [12, 4, 3]] }),
-].join("");
-$("strips").innerHTML = strip("M", "Master", "amber", .75, .8) + [["Kick", "red", .72, .7], ["Clap", "orange", .66, .5], ["Hat", "amber", .58, .42], ["Open hat", "amber", .55, .2], ["Snare", "orange", .64, .48], ["Perc", "lime", .5, 0, "m"], ["808", "teal", .78, .82, "x"], ["Counter", "blue", .52, .4], ["Melody", "violet", .6, .55], ["Vox", "pink", .62, .35], ["FX", "sky", .5, .15], ["Drum bus", "red", .7, .72], ["Reverb", "violet", .5, .3], ["Delay", "blue", .45, .22]].map(([n, c, p, l, f], i) => strip(i + 1, n, c, p, l, f || "")).join("") + [16, 17].map(i => strip(i - 1, "Insert " + (i - 1), "violet", .75, 0, "").replace(/background:var\(--xyn-color-track-violet\)/, `background:${v("color-border-strong")}`).replace('class="strip"', 'class="strip off"')).join("");
-$("side").innerHTML = `<div class="slotrow" style="background:var(--xyn-color-bg-raised)"><span class="chip" style="background:${tc("teal")};height:12px;align-self:center"></span><b>808</b><span class="grow"></span><span class="micro">Insert 7</span></div>
-  <div class="slotrow"><span class="micro" style="width:22px">In</span><span class="dd grow" style="height:18px">(none)</span></div>` +
-  [["Saturator", .8], ["EQ", 1], ["Compressor", .65], ["Limiter", 1], [0], [0], [0], [0]].map(([n, m], i) => `<div class="slotrow${n ? "" : " empty"}"><span class="led${n ? " on" : ""}"></span><span class="grow">${n || "Slot " + (i + 1)}</span>${n ? knob(14, m, "") : ""}</div>`).join("") +
-  `<div style="flex:1;padding:6px"><svg viewBox="0 0 180 54" style="width:100%;height:54px;background:var(--xyn-color-bg-well);border-radius:3px"><path d="M0 27H180" stroke="${v("color-grid-beat")}"/><path d="M0 30 C20 30 28 14 44 14 S70 30 96 28 S140 22 180 34" stroke="${v("color-accent-base")}" fill="none" stroke-width="1.5"/><circle cx="44" cy="14" r="3" fill="${v("color-accent-base")}"/><circle cx="96" cy="28" r="3" fill="${v("color-select-base")}"/><circle cx="150" cy="25" r="3" fill="${v("color-state-info")}"/></svg></div>
-  <div class="slotrow" style="border-top:1px solid var(--xyn-color-border-subtle);border-bottom:0"><span class="micro" style="width:22px">Out</span><span class="dd grow" style="height:18px">Master</span></div>
-  <div class="slotrow" style="border:0"><span class="micro grow">Latency</span><span class="mono" style="font-size:10px">64 smp</span></div>`;
+$("rack").innerHTML = rack();
+$("mixer").innerHTML = mixer();
 </script></body></html>

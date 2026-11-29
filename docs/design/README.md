@@ -1,10 +1,14 @@
 # XynOS design system
 
-**Status:** Proposed, draft 2 (2026-11-29). Nothing here is implemented in a shell yet; the founder accepts or changes it. It refines the "dark neutral theme with color-coded tracks and readable meters" line in [03 DAW experience](../03-daw.md) and stays inside ADR 005 (Rust shell, Iced or egui undecided) and ADR 006 (KDE/Wayland base, one Music environment).
+**Status:** Proposed, draft 3 (2026-11-29). Nothing here is implemented in a shell yet; the founder accepts or changes it. It refines the "dark neutral theme with color-coded tracks and readable meters" line in [03 DAW experience](../03-daw.md) and stays inside ADR 005 (Rust shell, Iced or egui undecided) and ADR 006 (KDE/Wayland base, one Music environment).
 
-The look in one sentence: **FL Studio's workflow for a trap producer, kept honest by Pro Tools metering.** Gunmetal slate, a compact channel rack with silver and gold steps, a playlist you paint patterns onto, a clean piano roll, a lit LED for "on" everywhere, and a seeds browser that is always open.
+The look in one sentence: **the workflow and feel of FL Studio 12 for a trap producer, kept honest by Pro Tools metering.** Steel-blue slate, grey tool windows that read as hardware sitting on the arrangement, a channel rack of chunky buttons you want to press, a playlist you paint patterns onto, a clean piano roll, a light for "on" everywhere, and a seeds browser that is always open. Parts that look better as objects (step buttons, fader caps, knob bodies, lights, piano keys, transport buttons) are rendered in Blender; everything else is vector.
 
 ![Shell layout mockup](../../design/preview/layout.png)
+
+![Channel rack close-up](../../design/preview/rack.png)
+
+![Mixer close-up](../../design/preview/mixer.png)
 
 ![Piano roll mockup](../../design/preview/pianoroll.png)
 
@@ -14,9 +18,9 @@ The look in one sentence: **FL Studio's workflow for a trap producer, kept hones
 |---|---|
 | [01 Principles](01-principles.md) | What we take from FL Studio, Pro Tools, REAPER and Ableton, and the rules every screen follows |
 | [02 Tokens](02-tokens.md) | Colour, type, spacing, sizes, motion. The numbers |
-| [03 Components](03-components.md) | Knob, mute light, tools, steps, channel rack, mixer strip, playlist track, clip, browser, top bar |
+| [03 Components](03-components.md) | Mute light, knob, tools, step button, channel rack, mixer strip, fader, playlist track, clip, browser, top bar |
 | [04 Layout](04-layout.md) | The founder's sketch turned into a measured shell layout |
-| [05 Asset pipeline](05-asset-pipeline.md) | Blender on the RTX 5070, Figma, image models: what each is for and how to run it |
+| [05 Asset pipeline](05-asset-pipeline.md) | What is rendered in Blender and what stays vector, how to run it on the RTX 5070, and where Figma and image models fit |
 | [06 Piano roll](06-piano-roll.md) | Keys, grid, notes, ghost notes, slides, velocity lane |
 
 ## Files
@@ -27,9 +31,10 @@ The look in one sentence: **FL Studio's workflow for a trap producer, kept hones
 | `design/tokens/xyn.tokens.css` | Generated CSS variables (used by the previews) |
 | `design/kde/XynDark.colors` | Generated KDE Plasma colour scheme |
 | `design/tools/build_tokens.py` | Generator and contrast checker. `--check` fails on stale output or a broken contrast rule |
-| `design/preview/*.html`, `*.png` | Static mockups drawn only from the tokens. `node design/preview/shot.js` re-renders the PNGs |
-| `design/blender/*.py` | Blender scripts: step sprites, knob filmstrip, fader cap, wallpaper |
-| `design/assets/skin/` | Rendered sprites that are committed so the OS build never needs Blender |
+| `design/preview/*.html`, `*.png` | Static mockups drawn from the tokens and the sprites: `layout`, `rack`, `mixer`, `pianoroll`, `components`, `skin`. `node design/preview/shot.js` re-renders the PNGs |
+| `design/preview/fonts/` | Barlow Semi Condensed (SIL OFL 1.1) for the previews, with its licence |
+| `design/blender/*.py` | Blender scripts: step buttons, fader cap, knob body, lights, piano keys, transport buttons, knob filmstrip, wallpaper |
+| `design/assets/skin/` | The rendered sprites and a JSON description of each. Committed, so the OS build never needs Blender |
 
 Change a colour: edit the JSON, run `python3 design/tools/build_tokens.py`, run `node design/preview/shot.js`, look at the PNGs, commit all of it.
 
@@ -47,15 +52,16 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 
 ## Evidence for this draft
 
-- `python3 design/tools/build_tokens.py --check`: all 27 contrast rules and 24 track-colour label checks pass.
-- `layout.png`, `pianoroll.png`, `components.png` and `rack_skin.png` in `design/preview/` were rendered with headless Chromium from the committed HTML.
-- The four Blender scripts ran to completion on Blender 5.3 (the `bpy` Python module) using CPU rendering at small sizes. `design/assets/skin/steps@3x.png` is the output of `step_sprites.py`. **Not** run on the RTX 5070, in the Blender application, or inside the VM.
+- `python3 design/tools/build_tokens.py --check`: all 41 contrast rules and 24 track-colour label checks pass, and the generated files are current.
+- The six PNGs in `design/preview/` were rendered with headless Chromium from the committed HTML. The top bar of `layout.html` was measured in the browser and fits 1920 px with about 10 px to spare.
+- All eight Blender scripts ran to completion on Blender 5.3 (the `bpy` Python module) with **CPU** rendering. The six files in `design/assets/skin/` are their direct output at 3x and 192 samples. `knob_filmstrip.py` and `wallpaper.py` were re-run at small sizes only, to confirm they still work with the shared helpers.
+- **Not** done: nothing has run on the RTX 5070, in the Blender application, or inside the VM. The colour scheme has not been applied to Plasma. No sprite has been drawn by a real toolkit; the previews are HTML.
 
 ## Rules that come from AGENTS.md
 
-- **FL Studio's workflow, not its skin.** The rack, playlist, tools, mute lights and shortcuts work the way an FL user expects. The colours, icons, artwork and exact proportions are our own. No proprietary DAW source, assets, icons, fonts or pixel-for-pixel layouts, and no feeding DAW screenshots to image models to clone a look. Reference screenshots stay out of the repository.
+- **FL Studio's workflow and feel, not its pixels.** The rack, playlist, tools, mute lights and shortcuts work the way an FL Studio 12 user expects, and the controls have the same button-like build. The founder's FL Studio 12 screenshots were studied for structure, proportions and how light or dark each area is. The colours, icons, typeface and artwork are our own: no value in the tokens is copied from FL Studio, every sprite is modelled from scratch in `design/blender`, and the icons are original line drawings. No proprietary DAW source, assets, icons, fonts or pixel-for-pixel layouts, and no feeding DAW screenshots to image models to clone a look. Reference screenshots stay out of the repository.
 - Music only. No theme "modes"; one dark theme for v1. A light theme is not planned.
-- State is never colour alone. Lit versus unlit, a ring for solo, a glyph for record.
+- State is never colour alone. Lit versus unlit, a ring for solo, a glyph for record, a lit slot on a lit step.
 - The UI shows playing or recording only after the engine confirms it.
 
 ## Decisions made by the founder (2026-11-29)
@@ -63,17 +69,22 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 | Question | Decision |
 |---|---|
 | Overall direction | More FL Studio, with a trap producer's look. The first draft's step sequencer read as EDM |
+| Which FL Studio | **FL Studio 12.** Look closely at it, the channel rack above all, which "should have a video game like feel" |
+| Rendered assets | Render in Blender wherever it makes the OS more attractive ("example faders"), and take advantage of the RTX 5070 for whatever looks better rendered. This replaces the earlier "vector knobs" answer: knob bodies are now rendered, with a vector pointer and arc |
 | Seeds | Anything you drag out of the browser |
-| Knobs | Vector by default. Blender renders are an optional skin |
 | Top-bar knobs | Master, Monitor, Swing and three macros for now, with more controls in the bar in the manner of FL Studio |
 | The block on the right of the sketch | The mixer |
 | Mute | A light, as in FL Studio: lit is on, unlit is muted. The same light in the channel rack, the playlist and the mixer. No blue or orange mute button |
+| Solo | **Right-click the light** |
 | Piano roll | Must be clean |
 | Tools | Draw, paint, delete, mute, slip, slice, select, zoom and audition, as in FL Studio |
 
 ## Still open
 
-1. **What else belongs in the top bar.** Draft 2 adds Pitch, tap tempo, pattern/song switch, a time-format switch, count-in, wait-for-input, overdub, loop record, an output scope and peak meter, and memory next to CPU. Say what is missing or unwanted.
-2. **Solo.** With the mute button gone, solo is Ctrl-click on the light, and the light turns yellow with a ring. Confirm, or ask for a visible S button.
-3. **Record arm** stays as a small red button at the foot of each mixer strip. It is needed for recording vocals and guitar.
-4. **Steps are silver and gold** on slate and bronze groups. This is the "trap" palette; it is one token edit away from any other pair.
+1. **"Video game like feel."** Draft 3 reads this as: controls are chunky objects you press (rounded caps in sockets, bevelled buttons with a lip, a slot that lights on a lit step), matte like FL Studio 12, with no glow except the small lights. If it should go further (movement, sound, bolder colour), say how.
+2. **Playing-step indicator.** Draft 2 underlined the step that is playing. FL Studio 12's rack shows nothing of the kind in the reference shots, so draft 3 removes it. It is easy to bring back.
+3. **What else belongs in the top bar.** It has seven knobs, pattern/song, transport, tempo and tap, position, pattern selector, snap, window toggles, recording options, a scope and peak meter, CPU, memory and xruns. Say what is missing or unwanted.
+4. **Record arm** stays as a small button with a red dot at the foot of each mixer strip. It is needed for recording vocals and guitar.
+5. **Steps are silver and gold** on slate and bronze groups. This is the "trap" palette. FL Studio 12 uses grey and red-brown groups with a pale blue lit step; ours is one token edit and one re-render away from any other pair.
+6. **Label typeface.** Names on buttons, tags and strips use Barlow Semi Condensed, a narrow bold face in the spirit of FL Studio 12's labels. Its nixpkgs attribute still has to be checked before it is packaged.
+7. **Right-click on the light** used to open a menu in draft 2. With solo on right-click, the menu (rename, colour, route) moves to right-click on the name.

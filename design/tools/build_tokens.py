@@ -27,9 +27,13 @@ CONTRAST_RULES = [
     ("color.text.primary", "color.bg.panel", 7.0),
     ("color.text.primary", "color.bg.raised", 7.0),
     ("color.text.primary", "color.bg.overlay", 7.0),
+    ("color.text.primary", "color.bg.chassis", 7.0),
+    ("color.text.primary", "color.select.fill", 7.0),
     ("color.text.secondary", "color.bg.panel", 4.5),
     ("color.text.secondary", "color.bg.raised", 4.5),
+    ("color.text.secondary", "color.bg.chassis", 4.5),
     ("color.text.muted", "color.bg.panel", 4.5),
+    ("color.text.muted", "color.bg.chassis", 3.0),
     ("color.text.onAccent", "color.accent.base", 7.0),
     ("color.text.onAccent", "color.state.solo", 7.0),
     ("color.text.onAccent", "color.state.record", 4.5),
@@ -37,22 +41,35 @@ CONTRAST_RULES = [
     # Non-text indicators need 3:1 against what they sit on.
     ("color.accent.base", "color.bg.panel", 3.0),
     ("color.accent.base", "color.bg.control", 3.0),
+    ("color.accent.base", "color.bg.chassis", 3.0),
+    ("color.accent.base", "color.grid.lane", 3.0),
     ("color.select.base", "color.bg.panel", 3.0),
+    ("color.select.base", "color.bg.chassis", 3.0),
     ("color.border.focus", "color.bg.raised", 3.0),
-    ("color.border.strong", "color.bg.base", 2.0),
+    # Control outlines are dark. They must show on the grey tool windows and around a button.
+    ("color.border.strong", "color.bg.chassis", 2.0),
+    ("color.border.strong", "color.bg.control", 1.8),
     ("color.meter.low", "color.bg.well", 3.0),
-    # The mute LED: lit must stand out from the surface it sits on.
-    ("color.state.play", "color.bg.raised", 3.0),
-    ("color.state.solo", "color.bg.raised", 3.0),
     ("color.meter.clip", "color.bg.well", 3.0),
+    # The mute light: lit must stand out from the surface it sits on.
+    ("color.state.play", "color.bg.raised", 3.0),
+    ("color.state.play", "color.bg.chassis", 3.0),
+    ("color.state.solo", "color.bg.raised", 3.0),
+    ("color.state.solo", "color.bg.chassis", 3.0),
     # A lit step must be unmistakable next to an unlit one of the same group.
     ("color.step.onA", "color.step.offA", 4.5),
     ("color.step.onB", "color.step.offB", 4.5),
     ("color.step.softA", "color.step.offA", 2.0),
     ("color.step.softB", "color.step.offB", 2.0),
-    ("color.step.offA", "color.bg.panel", 1.4),
-    ("color.step.offB", "color.bg.panel", 1.4),
+    # Unlit steps sit a little below the tool window grey; their dark outline does the rest.
+    ("color.step.offA", "color.bg.chassis", 1.25),
+    ("color.step.offB", "color.bg.chassis", 1.25),
+    ("color.step.slot", "color.step.offA", 1.5),
+    ("color.step.slot", "color.step.offB", 1.5),
+    # Grid lines are darker than the lanes they divide.
+    ("color.grid.bar", "color.grid.lane", 1.5),
     ("color.key.label", "color.key.white", 7.0),
+    ("color.key.label", "color.key.lit", 7.0),
 ]
 
 

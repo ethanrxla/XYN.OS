@@ -1,27 +1,21 @@
-"""Render the step-sequencer buttons as one sprite sheet with soft 3D shading.
+"""Render the step buttons of the channel rack as one sprite sheet.
 
     blender --background --python design/blender/step_sprites.py -- --scale 3 --out design/assets/skin
 
 Six cells, left to right: offA, onA, softA, offB, onB, softB (A and B are the alternating
-groups of four). Size and colours come from the tokens. Each cell has PAD logical pixels of
-transparent margin for the shadow. Writes steps@<scale>x.png and steps@<scale>x.json into --out.
+groups of four). Each button is a rounded cap in a dark socket, with a slot near the top that lights with it.
+Size and colours come from the tokens. Each cell has PAD logical pixels of transparent margin
+for the shadow. Writes steps@<scale>x.png and steps@<scale>x.json into --out.
 """
 import argparse
-import json
 import sys
 from pathlib import Path
-
-import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import xyn_common as xyn  # noqa: E402
 
 PAD = 3
 STATES = ["offA", "onA", "softA", "offB", "onB", "softB"]
-
-
-def px(path):
-    return float(xyn.token(path).rstrip("px"))
 
 
 def main():
@@ -31,37 +25,29 @@ def main():
     if args.scale < 1:
         parser.error("--scale must be at least 1")
 
-    w, h = px("size.step.width"), px("size.step.height")
+    w, h, radius = xyn.px("size.step.width"), xyn.px("size.step.height"), xyn.px("radius.step")
     cell_w, cell_h = w + 2 * PAD, h + 2 * PAD
-    sheet_w = cell_w * len(STATES)
+    scene, centre = xyn.sprite_sheet(args, cell_w, cell_h, len(STATES), args.scale)
 
-    scene = xyn.reset_scene(int(sheet_w * args.scale), int(cell_h * args.scale), args.samples, transparent=True, force_cpu=args.cpu)
-    xyn.world_light(scene, 0.25)
-    # One Blender unit is one logical pixel. Lower the sensor fit to the sheet width.
-    cam = xyn.top_camera(scene, ortho_scale=sheet_w)
-    cam.location = (0, 0, 100)
-    xyn.shadow_catcher(size=1000)
-    # Centred over the sheet and wide, so every cell gets the same light; raised towards +Y for a top highlight.
-    xyn.area_light("Key", (0, cell_h * 1.5, 70), energy=75_000, size=sheet_w * 1.5)
-
+    socket_mat = xyn.material("socket", xyn.colour("color.border.strong"), roughness=0.7)
+    slot_off = xyn.material("slot", xyn.colour("color.step.slot"), roughness=0.6)
+    slot_lit = xyn.material("slotLit", xyn.colour("color.step.slotLit"), emission=1.0)
     for i, state in enumerate(STATES):
         lit = not state.startswith("off")
-        x = (i + 0.5) * cell_w - sheet_w / 2
-        bpy.ops.mesh.primitive_cube_add(size=1, location=(x, 0, 1.4))
-        step = xyn.smooth(bpy.context.object)
-        step.scale = (w, h, 2.8)
-        bpy.ops.object.transform_apply(scale=True)
-        bevel = step.modifiers.new("Bevel", "BEVEL")
-        bevel.width, bevel.segments = px("radius.step") * 0.9, 6
-        step.data.materials.append(
-            xyn.material(state, xyn.colour(f"color.step.{state}"), metallic=0.0 if lit else 0.35,
-                         roughness=0.5 if lit else 0.42, emission=0.3 if lit else 0.0)
+        # A dark socket under the cap gives it a crisp outline on the grey tool window.
+        socket = xyn.rounded_box(state + "Socket", w + 1.4, h + 1.4, 0.3, radius + 0.7, location=(centre(i), 0, 0))
+        socket.data.materials.append(socket_mat)
+        cap = xyn.rounded_box(state, w, h, 3.4, radius, rim=1.3, location=(centre(i), 0, 0))
+        cap.data.materials.append(
+            xyn.material(state, xyn.colour(f"color.step.{state}"), roughness=0.5, emission=0.06 if lit else 0.0,
+                         specular=0.5 if lit else 0.15)
         )
+        slot = xyn.rounded_box(state + "Slot", w - 8, 2.0, 0.15, 0.9, location=(centre(i), h / 2 - 5.0, 3.35))
+        slot.data.materials.append(slot_lit if state.startswith("on") else slot_off)
 
-    out = xyn.render_to(scene, args.out / f"steps@{args.scale}x.png")
-    meta = {"image": out.name, "scale": args.scale, "cellWidth": cell_w, "cellHeight": cell_h, "padding": PAD,
-            "stepWidth": w, "stepHeight": h, "states": STATES}
-    (args.out / f"steps@{args.scale}x.json").write_text(json.dumps(meta, indent=2) + "\n")
+    out = xyn.render_to(scene, args.out / f"steps@{args.scale}x.png", alpha_floor=0.05)
+    xyn.write_meta(args.out / f"steps@{args.scale}x.json", image=out.name, scale=args.scale, cellWidth=cell_w,
+                   cellHeight=cell_h, padding=PAD, stepWidth=w, stepHeight=h, states=STATES)
     print(f"[xyn] wrote {out}")
 
 

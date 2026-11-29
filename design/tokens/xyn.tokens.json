@@ -4,42 +4,46 @@
     "$type": "color",
     "bg": {
       "base": {
-        "$value": "#14191C",
-        "$description": "Window background, gaps between panels, empty timeline."
+        "$value": "#1B232A",
+        "$description": "Window background and the gaps between panels."
       },
       "panel": {
-        "$value": "#1B2226",
-        "$description": "Docked panel surface: browser, rack, mixer."
+        "$value": "#262F38",
+        "$description": "Docked panel surface: browser, pattern picker, lists."
       },
       "raised": {
-        "$value": "#252E33",
-        "$description": "Track headers, toolbars, mixer strips, channel buttons."
+        "$value": "#303B45",
+        "$description": "Title bars, headers, rulers, the status bar."
       },
       "well": {
-        "$value": "#0D1113",
-        "$description": "Sunken areas: meter troughs, fader slots, value fields, off steps on alt beats."
+        "$value": "#12181D",
+        "$description": "Sunken areas: displays, meter troughs, fader slots, value fields."
       },
       "control": {
-        "$value": "#313C42",
-        "$description": "Buttons, off steps, knob bodies."
+        "$value": "#3A4651",
+        "$description": "Buttons and knob bodies."
       },
       "hover": {
-        "$value": "#3D4A51",
+        "$value": "#4A5864",
         "$description": "Hover fill for controls and rows."
       },
       "overlay": {
-        "$value": "#2A343A",
+        "$value": "#2D3842",
         "$description": "Menus, tooltips, floating panels."
+      },
+      "chassis": {
+        "$value": "#454F59",
+        "$description": "Body of the tool windows: channel rack, mixer, top bar. The lighter grey that makes them read as hardware sitting on the dark arrangement."
       }
     },
     "border": {
       "subtle": {
-        "$value": "#293338",
-        "$description": "Panel and row separators."
+        "$value": "#192026",
+        "$description": "Hairline between rows and panels. Darker than the surface, like a groove."
       },
       "strong": {
-        "$value": "#46545C",
-        "$description": "Control outlines, floating panel edge."
+        "$value": "#0C1014",
+        "$description": "Outline of buttons, step buttons and floating windows. Dark, so controls look cut into the surface."
       },
       "focus": {
         "$value": "#B09BEE",
@@ -48,13 +52,13 @@
     },
     "text": {
       "primary": {
-        "$value": "#E4E9EB"
+        "$value": "#E9EEF1"
       },
       "secondary": {
-        "$value": "#A7B2B8"
+        "$value": "#BEC8CE"
       },
       "muted": {
-        "$value": "#84919A",
+        "$value": "#95A2AA",
         "$description": "Units, placeholders, disabled labels. Not for essential information."
       },
       "onAccent": {
@@ -84,7 +88,7 @@
         "$description": "Crystal violet. Selection outline, focus, selected clip border, loop region."
       },
       "fill": {
-        "$value": "#3A335C",
+        "$value": "#40376A",
         "$description": "Selected row, selected time range."
       }
     },
@@ -134,25 +138,28 @@
     },
     "grid": {
       "bar": {
-        "$value": "#394850"
+        "$value": "#0E1418",
+        "$description": "Bar line. Grid lines are darker than the lane, not lighter."
       },
       "beat": {
-        "$value": "#28333A"
+        "$value": "#1E2830",
+        "$description": "Beat line."
       },
       "sub": {
-        "$value": "#1F282D"
+        "$value": "#212C35",
+        "$description": "Snap subdivision line."
       },
       "laneAlt": {
-        "$value": "#182024",
+        "$value": "#25313B",
         "$description": "Alternate lane; black-key rows in the piano roll."
       },
       "lane": {
-        "$value": "#1B2429",
+        "$value": "#2A3742",
         "$description": "Playlist and piano-roll lane background (white-key rows)."
       },
       "barAlt": {
-        "$value": "#1F2A30",
-        "$description": "Shading for every second bar so four-bar phrases can be counted."
+        "$value": "#2F3D49",
+        "$description": "Lighter shading for every second group of four bars, so phrases can be counted."
       }
     },
     "track": {
@@ -231,42 +238,59 @@
       }
     },
     "step": {
-      "$description": "Step sequencer buttons. Groups of four alternate between slate (A) and bronze (B); lit steps are silver and gold. Lit steps are pale, not saturated, so the rack reads as a list of instruments rather than a light show.",
+      "$description": "Step buttons. Groups of four alternate between slate (A) and bronze (B); lit steps are silver and gold. Each button has a small slot near the top that lights with it.",
       "offA": {
-        "$value": "#39454B"
+        "$value": "#333D46"
       },
       "offB": {
-        "$value": "#4A3F31"
+        "$value": "#4B3B30"
       },
       "onA": {
-        "$value": "#D3DCE0"
+        "$value": "#DDE6EB"
       },
       "onB": {
-        "$value": "#F2C78C"
+        "$value": "#F4CC92"
       },
       "softA": {
-        "$value": "#879399",
+        "$value": "#8B979E",
         "$description": "Low-velocity lit step, slate group."
       },
       "softB": {
-        "$value": "#A78A62",
+        "$value": "#AC8F68",
         "$description": "Low-velocity lit step, bronze group."
       },
-      "cursor": {
-        "$value": "#FF9E3D",
-        "$description": "Underline beneath the step that is playing."
+      "slot": {
+        "$value": "#0B0F13",
+        "$description": "The slot near the top of an unlit step button."
+      },
+      "slotLit": {
+        "$value": "#FFFFFF",
+        "$description": "The same slot when the step is lit."
       }
     },
     "key": {
       "$description": "Piano-roll keyboard.",
       "white": {
-        "$value": "#B9C4C9"
+        "$value": "#C9D2D7"
       },
       "black": {
-        "$value": "#0D1113"
+        "$value": "#161C21"
       },
       "label": {
         "$value": "#1A1206"
+      },
+      "lit": {
+        "$value": "#FFC78F",
+        "$description": "A key whose note is sounding or under the pointer."
+      }
+    },
+    "bevel": {
+      "$description": "Translucent edges that make a control look like a physical button. Light on the top inside edge, dark on the bottom inside edge.",
+      "light": {
+        "$value": "#FFFFFF2B"
+      },
+      "dark": {
+        "$value": "#00000059"
       }
     }
   },
@@ -280,6 +304,14 @@
           "sans-serif"
         ],
         "$description": "nixpkgs: inter. SIL OFL 1.1."
+      },
+      "label": {
+        "$value": [
+          "Barlow Semi Condensed",
+          "Inter",
+          "sans-serif"
+        ],
+        "$description": "nixpkgs: barlow (attribute name to be verified). SIL OFL 1.1. Names on channel buttons, track tags, mixer strips and window titles: narrow and bold, so long names fit small buttons."
       },
       "mono": {
         "$value": [
@@ -299,6 +331,10 @@
       "small": {
         "$value": "11px",
         "$description": "Knob labels, strip labels, status bar."
+      },
+      "label": {
+        "$value": "12px",
+        "$description": "Names set in the label font."
       },
       "body": {
         "$value": "13px",
@@ -366,7 +402,7 @@
   "radius": {
     "$type": "dimension",
     "step": {
-      "$value": "3px"
+      "$value": "4px"
     },
     "control": {
       "$value": "4px"
@@ -446,24 +482,25 @@
         "$value": "14px"
       },
       "height": {
-        "$value": "22px"
+        "$value": "24px"
       },
       "gap": {
-        "$value": "2px"
+        "$value": "4px"
       },
       "groupGap": {
-        "$value": "5px"
+        "$value": "4px",
+        "$description": "Same as gap: groups of four are told apart by colour, not by spacing."
       }
     },
     "rackRow": {
-      "$value": "26px"
+      "$value": "30px"
     },
     "trackRow": {
       "mini": {
         "$value": "20px"
       },
       "small": {
-        "$value": "34px"
+        "$value": "36px"
       },
       "medium": {
         "$value": "56px"
@@ -473,11 +510,12 @@
       }
     },
     "trackHeader": {
-      "$value": "104px"
+      "$value": "112px",
+      "$description": "Track tag: name top left, mute light bottom right, filled with the track colour."
     },
     "mixerStrip": {
       "slim": {
-        "$value": "34px",
+        "$value": "36px",
         "$description": "Default: name, LED, pan, fader, meter."
       },
       "wide": {
@@ -490,10 +528,10 @@
         "$value": "120px"
       },
       "capWidth": {
-        "$value": "16px"
+        "$value": "18px"
       },
       "capHeight": {
-        "$value": "24px"
+        "$value": "28px"
       },
       "slot": {
         "$value": "4px"
@@ -512,10 +550,10 @@
     },
     "channelButton": {
       "width": {
-        "$value": "112px"
+        "$value": "140px"
       },
       "height": {
-        "$value": "20px"
+        "$value": "22px"
       }
     },
     "picker": {
@@ -538,8 +576,23 @@
       }
     },
     "led": {
-      "$value": "7px",
+      "$value": "8px",
       "$description": "Mute LED on channel rack rows, playlist tracks and mixer strips. Lit means on."
+    },
+    "bevel": {
+      "$description": "How buttons get their height.",
+      "lip": {
+        "$value": "2px",
+        "$description": "Darker bottom edge of a raised button."
+      },
+      "press": {
+        "$value": "1px",
+        "$description": "How far a button face moves down while pressed."
+      }
+    },
+    "transportButton": {
+      "$value": "28px",
+      "$description": "Play, stop and record."
     }
   },
   "shadow": {

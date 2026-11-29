@@ -5,42 +5,45 @@
 body { width: 1440px; height: 810px; overflow: hidden; padding: 8px; display: flex; }
 #pr { flex: 1; }
 #body { flex: 1; display: grid; grid-template-columns: var(--xyn-size-piano-roll-keys) minmax(0, 1fr); grid-template-rows: 22px minmax(0, 1fr) 18px var(--xyn-size-piano-roll-velocity-lane); min-height: 0; }
-#corner, #vlabel, #lanehead { background: var(--xyn-color-bg-raised); border-right: 1px solid var(--xyn-color-border-subtle); }
-#corner, #ruler { border-bottom: 1px solid var(--xyn-color-border-subtle); }
+#corner, #vlabel, #lanehead { background: var(--xyn-color-bg-raised); border-right: 1px solid var(--xyn-color-border-strong); }
+#corner, #ruler { border-bottom: 1px solid var(--xyn-color-border-strong); }
 #ruler { position: relative; background: var(--xyn-color-bg-raised); overflow: hidden; }
 #ruler span { position: absolute; top: 0; height: 22px; padding: 4px 0 0 5px; font: 10px var(--xyn-font-family-mono); color: var(--xyn-color-text-secondary); border-left: 1px solid var(--xyn-color-grid-bar); }
 #ruler span.beat { color: var(--xyn-color-text-muted); border-left-color: var(--xyn-color-grid-beat); top: 11px; height: 11px; padding-top: 0; font-size: 9px; }
 #loop { position: absolute; top: 0; height: 4px; background: var(--xyn-color-select-base); border-radius: 0 0 2px 2px; }
-#keys { position: relative; overflow: hidden; border-right: 1px solid var(--xyn-color-border-strong); background: var(--xyn-color-key-white); }
-.key { position: absolute; left: 0; right: 0; height: var(--xyn-size-piano-roll-row); border-bottom: 1px solid #00000022; font: 600 9px/15px var(--xyn-font-family-ui); color: var(--xyn-color-key-label); text-align: right; padding-right: 5px; }
-.key.blk { right: 28px; background: var(--xyn-color-key-black); border-radius: 0 2px 2px 0; border: 0; }
-.key.c { border-bottom: 1px solid #00000066; }
-.key.root::before { content: ""; position: absolute; left: 3px; top: 5px; width: 5px; height: 5px; border-radius: 50%; background: var(--xyn-color-accent-pressed); }
+/* The keyboard is one rendered octave (design/assets/skin/keys@3x.png) tiled up the column. Names and lit keys are drawn on top. */
+#keys { position: relative; overflow: hidden; border-right: 1px solid var(--xyn-color-border-strong); background: var(--xyn-color-key-white) url(../assets/skin/keys@3x.png) 0 var(--keys-offset) / var(--xyn-size-piano-roll-keys) calc(12 * var(--xyn-size-piano-roll-row)) repeat-y; }
+.key { position: absolute; right: 0; height: var(--xyn-size-piano-roll-row); font: 600 10px/16px var(--xyn-font-family-label); color: var(--xyn-color-key-label); text-align: right; padding-right: 5px; }
+.key.root::before { content: ""; position: absolute; right: 22px; top: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--xyn-color-accent-pressed); }
+.lit { position: absolute; background: var(--xyn-color-key-lit); mix-blend-mode: multiply; }
+.lit.blk { mix-blend-mode: normal; opacity: .55; border-radius: 0 2px 2px 0; }
 #grid { position: relative; overflow: hidden; background-color: var(--xyn-color-grid-lane);
   background-image: repeating-linear-gradient(to right, var(--xyn-color-grid-bar) 0 1px, transparent 1px 20px, var(--xyn-color-grid-sub) 20px 21px, transparent 21px 40px, var(--xyn-color-grid-sub) 40px 41px, transparent 41px 60px, var(--xyn-color-grid-sub) 60px 61px, transparent 61px 80px, var(--xyn-color-grid-beat) 80px 81px, transparent 81px 100px, var(--xyn-color-grid-sub) 100px 101px, transparent 101px 120px, var(--xyn-color-grid-sub) 120px 121px, transparent 121px 140px, var(--xyn-color-grid-sub) 140px 141px, transparent 141px 160px, var(--xyn-color-grid-beat) 160px 161px, transparent 161px 180px, var(--xyn-color-grid-sub) 180px 181px, transparent 181px 200px, var(--xyn-color-grid-sub) 200px 201px, transparent 201px 220px, var(--xyn-color-grid-sub) 220px 221px, transparent 221px 240px, var(--xyn-color-grid-beat) 240px 241px, transparent 241px 260px, var(--xyn-color-grid-sub) 260px 261px, transparent 261px 280px, var(--xyn-color-grid-sub) 280px 281px, transparent 281px 300px, var(--xyn-color-grid-sub) 300px 301px, transparent 301px 320px); }
 .rowbg { position: absolute; left: 0; right: 0; height: var(--xyn-size-piano-roll-row); }
 .rowbg.blk { background: var(--xyn-color-grid-lane-alt); }
-.rowbg.c { box-shadow: inset 0 -1px 0 var(--xyn-color-grid-beat); }
-.note { position: absolute; height: calc(var(--xyn-size-piano-roll-row) - 1px); border-radius: 2px; background: var(--c); box-shadow: inset 0 0 0 1px #00000059, inset 0 1px 0 #ffffff40; font: 600 9px/15px var(--xyn-font-family-ui); color: var(--xyn-color-text-on-accent); padding-left: 3px; overflow: hidden; white-space: nowrap; }
+.rowbg.c { box-shadow: inset 0 -1px 0 var(--xyn-color-grid-bar); }
+.note { position: absolute; height: calc(var(--xyn-size-piano-roll-row) - 1px); border-radius: 3px; background: var(--c); box-shadow: inset 0 0 0 1px #00000080, inset 0 2px 0 #ffffff59, inset 0 -2px 0 #00000026; font: 600 10px/15px var(--xyn-font-family-label); color: var(--xyn-color-text-on-accent); padding-left: 3px; overflow: hidden; white-space: nowrap; }
 .note::after { content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 3px; background: #00000040; }
 .note.sel { box-shadow: inset 0 0 0 2px var(--xyn-color-text-primary); }
-.note.ghost { background: none; box-shadow: inset 0 0 0 1px var(--xyn-color-border-strong); color: transparent; }
+.note.ghost { background: #ffffff0f; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--xyn-color-text-muted) 60%, transparent); color: transparent; }
 .note.ghost::after { display: none; }
 .slide { position: absolute; height: 2px; background: var(--c); transform-origin: left center; opacity: .9; }
 #playhead, #playhead2 { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--xyn-color-accent-base); z-index: 5; }
 #marquee { position: absolute; border: 1px dashed var(--xyn-color-select-base); background: #b09bee1f; border-radius: 2px; }
-#lanehead { grid-column: 1 / 3; display: flex; align-items: center; gap: 8px; padding: 0 6px; border-top: 1px solid var(--xyn-color-border-subtle); border-bottom: 1px solid var(--xyn-color-border-subtle); border-right: 0; }
-#vlabel { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; padding: 3px 5px; font: 9px var(--xyn-font-family-mono); color: var(--xyn-color-text-muted); }
-#vel { position: relative; overflow: hidden; background: var(--xyn-color-bg-well); background-image: repeating-linear-gradient(to right, var(--xyn-color-grid-bar) 0 1px, transparent 1px 80px, var(--xyn-color-grid-sub) 80px 81px, transparent 81px 160px, var(--xyn-color-grid-sub) 160px 161px, transparent 161px 240px, var(--xyn-color-grid-sub) 240px 241px, transparent 241px 320px), linear-gradient(to bottom, transparent 0 49%, var(--xyn-color-grid-sub) 49% 51%, transparent 51%); }
+#lanehead { grid-column: 1 / 3; display: flex; align-items: center; gap: 8px; padding: 0 6px; border-top: 1px solid var(--xyn-color-border-strong); border-bottom: 1px solid var(--xyn-color-border-strong); border-right: 0; }
+#vlabel { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; padding: 3px 5px; font: 9px var(--xyn-font-family-mono); color: var(--xyn-color-text-secondary); }
+#vel { position: relative; overflow: hidden; background: var(--xyn-color-grid-lane-alt); background-image: repeating-linear-gradient(to right, var(--xyn-color-grid-bar) 0 1px, transparent 1px 80px, var(--xyn-color-grid-sub) 80px 81px, transparent 81px 160px, var(--xyn-color-grid-sub) 160px 161px, transparent 161px 240px, var(--xyn-color-grid-sub) 240px 241px, transparent 241px 320px), linear-gradient(to bottom, transparent 0 49%, var(--xyn-color-grid-sub) 49% 51%, transparent 51%); }
+/* Velocity: a stem with a square handle and a short flag that points along the note. */
 .stem { position: absolute; bottom: 0; width: 2px; background: var(--c); }
-.stem::before { content: ""; position: absolute; left: -2px; top: -3px; width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
+.stem::before { content: ""; position: absolute; left: -2px; top: -3px; width: 6px; height: 6px; border-radius: 1px; background: var(--c); box-shadow: 0 0 0 1px #00000080; }
+.stem::after { content: ""; position: absolute; left: 4px; top: -1px; width: var(--flag); height: 2px; background: var(--c); opacity: .6; }
 .stem.sel::before { box-shadow: 0 0 0 1.5px var(--xyn-color-text-primary); }
 </style></head><body>
 <div class="win" id="pr">
-  <div class="bar"><span id="pricon"></span>Piano roll<span class="dim">·</span><span class="chip" style="background:var(--xyn-color-track-teal);height:12px;align-self:center"></span><span style="color:var(--xyn-color-text-primary)">808</span><span class="dim">· 808 main</span><span style="width:8px"></span><span id="prtools"></span>
-    <span id="mag" style="color:var(--xyn-color-accent-base);display:flex"></span><span class="dd">1/4 beat</span><span class="dd">Scale: F minor</span><span class="dd">Ghost: Counter</span><span class="grow"></span><span class="dim" style="text-transform:none;letter-spacing:0">Draw: click to add a note, drag its right edge to resize, right-click deletes</span></div>
+  <div class="bar"><span id="pricon" style="display:flex"></span>Piano roll<span class="dim">·</span><span class="chip" style="background:var(--xyn-color-track-teal);height:12px;align-self:center"></span>808<span class="dim">· 808 main</span><span style="width:8px"></span><span id="prtools"></span>
+    <span id="mag" style="color:var(--xyn-color-accent-base);display:flex"></span><span class="dd">1/4 beat</span><span class="dd">Scale: F minor</span><span class="dd">Ghost: Counter</span><span class="grow"></span><span class="hint">Draw: click to add a note, drag its right edge to resize, right-click deletes</span></div>
   <div id="body"><div id="corner"></div><div id="ruler"></div><div id="keys"></div><div id="grid"></div>
-    <div id="lanehead"><span class="micro">Lane</span><span class="dd">Velocity</span><span class="grow"></span><span class="micro">3 notes selected · 82%</span></div>
+    <div id="lanehead"><span class="lbl">Control</span><span class="dd">Velocity</span><span class="grow"></span><span class="label">3 notes selected · 82%</span></div>
     <div id="vlabel"><span>100</span><span>50</span><span>0</span></div><div id="vel"></div></div>
 </div>
 <script src="preview.js"></script>
@@ -53,11 +56,18 @@ $("ruler").innerHTML = ruler + `<div id="loop" style="left:0;width:${4 * BAR}px"
 let keys = "", rows = "";
 for (let i = 0; i < 42; i++) {
   const m = TOP - i, pc = m % 12, blk = BLACK.includes(pc), oct = Math.floor(m / 12) - 1;
-  if (!blk) keys += `<div class="key${pc === 0 ? " c" : ""}${pc === ROOT ? " root" : ""}" style="top:${i * ROW}px">${pc === 0 || pc === ROOT ? NAMES[pc] + oct : ""}</div>`;
+  if (pc === 0 || pc === ROOT) keys += `<div class="key${pc === ROOT ? " root" : ""}" style="top:${i * ROW}px">${NAMES[pc] + oct}</div>`;
   rows += `<div class="rowbg${blk ? " blk" : ""}${pc === 0 ? " c" : ""}" style="top:${i * ROW}px"></div>`;
 }
-for (let i = 0; i < 42; i++) { const m = TOP - i; if (BLACK.includes(m % 12)) keys += `<div class="key blk" style="top:${i * ROW}px"></div>`; }
-$("keys").innerHTML = keys;
+// The sprite starts at the top of a B row; shift it so that lines up with the first row shown.
+$("keys").style.setProperty("--keys-offset", ((TOP - 11) % 12) * ROW + "px");
+// A white key is wider than its row wherever no black key is in the way. Edges are measured up from the C at the bottom of the octave.
+const EDGE = [0, 80 / 3, 160 / 3, 80, 108, 136, 164, 192].map(e => e * ROW / 16), WHITE = [0, 2, 4, 5, 7, 9, 11];
+function lit(m) {
+  const pc = m % 12, w = WHITE.indexOf(pc), floor = (TOP - (m - pc) + 1) * ROW; // floor = y of the bottom of this octave's C row
+  const row = `<div class="lit${w < 0 ? " blk" : ""}" style="left:0;right:38%;top:${(TOP - m) * ROW + (w < 0 ? 1.5 : 0)}px;height:${ROW - (w < 0 ? 3 : 0)}px"></div>`;
+  return w < 0 ? row : row + `<div class="lit" style="left:62%;right:0;top:${floor - EDGE[w + 1] + 0.4}px;height:${EDGE[w + 1] - EDGE[w] - 0.8}px"></div>`;
+}
 const name = (m) => NAMES[m % 12] + (Math.floor(m / 12) - 1);
 // [start in 16ths, length in 16ths, MIDI note, velocity 0..1, selected, slides to next]
 const N = [[0, 6, 41, .95], [6, 2, 41, .7], [8, 4, 44, .9], [12, 2, 43, .75, 0, 1], [14, 2, 48, .8],
@@ -75,5 +85,7 @@ N.forEach(([s, l, m, vel, sel, slide], i) => {
 });
 g += `<div id="marquee" style="left:${32 * S - 6}px;top:${y(44) - 6}px;width:${12 * S + 12}px;height:${4 * ROW + 12}px"></div><div id="playhead" style="left:${37.4 * S}px"></div>`;
 $("grid").innerHTML = g;
-$("vel").innerHTML = N.map(([s, , , vel, sel]) => `<div class="stem${sel ? " sel" : ""}" style="--c:${tc("teal")};left:${s * S}px;height:${vel * 84}px"></div>`).join("") + `<div id="playhead2" style="left:${37.4 * S}px"></div>`;
+const HEAD = 37.4; // playhead in 16ths; the keys of the notes under it are lit
+$("keys").innerHTML = N.filter(([s, l]) => s <= HEAD && HEAD < s + l).map(([, , m]) => lit(m)).join("") + keys;
+$("vel").innerHTML = N.map(([s, l, , vel, sel]) => `<div class="stem${sel ? " sel" : ""}" style="--c:${tc("teal")};--flag:${Math.min(l * S - 8, 26)}px;left:${s * S}px;height:${vel * 84}px"></div>`).join("") + `<div id="playhead2" style="left:${37.4 * S}px"></div>`;
 </script></body></html>

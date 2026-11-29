@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>XynOS mixer close-up</title>
+<link rel="stylesheet" href="../tokens/xyn.tokens.css"><link rel="stylesheet" href="preview.css">
+<style>
+body { width: 880px; padding: 20px 24px; background-color: var(--xyn-color-grid-lane);
+  background-image: repeating-linear-gradient(to right, var(--xyn-color-grid-bar) 0 1px, transparent 1px 80px), repeating-linear-gradient(to bottom, transparent 0 35px, var(--xyn-color-grid-beat) 35px 36px); }
+h2 { font: 600 13px var(--xyn-font-family-label); letter-spacing: .02em; color: var(--xyn-color-text-secondary); margin: 0 0 8px; }
+.win { width: max-content; box-shadow: var(--xyn-shadow-floating); }
+</style></head><body class="skin">
+<h2>Mixer with Blender-rendered fader caps and lights. Perc is muted, 808 is selected</h2><div class="win hw" id="m"></div>
+<script src="preview.js"></script>
+<script>document.getElementById("m").innerHTML = mixer();</script></body></html>
