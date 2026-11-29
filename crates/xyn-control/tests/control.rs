@@ -414,7 +414,7 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         session
             .register_plugin_manifest(plugin_manifest(COMPRESSOR_MANIFEST), "1.0.0")
             .unwrap();
-        for _ in 0..8 {
+        for _ in 0..9 {
             unix::serve_client(listener.accept().unwrap(), &mut session).unwrap();
         }
     });
@@ -440,6 +440,7 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
             "trackId":DRUMS,"instanceId":SNARE,"parameterId":"ratio","value":"5:1","expectedRevision":3
         }}}),
         json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"xyn_project_get"}}),
+        json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"xyn_transport_seek","arguments":{"tick":240.0}}}),
     ];
     let data = messages
         .iter()
@@ -454,7 +455,12 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(replies.len(), 10);
+    assert_eq!(replies.len(), 11);
+    assert_eq!(
+        replies[10]["result"]["structuredContent"]["result"]["positionTicks"], 240,
+        "{:?}",
+        replies[10]
+    );
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(
         replies[1]["result"]["tools"].as_array().unwrap().len(),
