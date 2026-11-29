@@ -4,6 +4,15 @@ Effort: high (block E, prompts 20, 22 and 23)
 
 Fix each item on the branch that owns its code, commit each fix with its test, then merge that branch forward through the rest of the stack: `codex/c1-meter` → `codex/c1-media` → `codex/c1-media-export` → `codex/c1-midi-file`. Never rebase or force-push. Each test must fail before its fix and pass after. Claude checked every item below against the code and, for the two library items, against the Symphonia 0.6.1 and Midly 0.5.3 sources.
 
+## First: merge main into the stack
+
+Ethan merged #5 to #20 into `main` on 2026-11-29, so `main` now has the Control API chain and 15b. `codex/c1-meter` (PR #25) branched before that and now conflicts with `main` in `Cargo.lock` and `docs/agents/codex-1.md`. Before the fixes below, merge `origin/main` into `codex/c1-meter`, then merge forward into `c1-media`, `c1-media-export` and `c1-midi-file`. Push each branch after its checks pass.
+
+- `Cargo.lock`: take `main`'s file, then run `cargo build --workspace --locked` (drop `--locked` once if it refuses) so the lock gains only this stack's crates and their dependencies. Don't upgrade anything else.
+- `docs/agents/codex-1.md`: keep both sides' entries in date order.
+
+Never rebase or force-push.
+
 ## On `codex/c1-media` (PR #26)
 
 1. Untagged VBR MP3 loses its tail on import (red; `audio.rs` `decode`). With no Xing, Info or VBRI header, Symphonia's MP3 demuxer sets `track.num_frames` from a bitrate estimate of the first frames and builds every packet with `trimmed_dur` against it, so gapless trimming silently drops audio past the estimate. `decode` skips the empty packets, and the length check is off for this case, so import and the waveform cache both succeed short. Fix: when the frame count does not come from a real Xing, Info or VBRI header, don't let the estimate trim audio (disable gapless for that stream, or clear the estimate before decoding). Keep trimming when real delay and padding exist. Test: an untagged VBR fixture whose opening bitrate is above its average (generate it with the FFmpeg fixture path, nothing committed); assert the exact decoded frame count and the cached waveform's frame count.
