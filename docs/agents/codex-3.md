@@ -116,3 +116,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - Reused the scanner and locked rustix 1.1.6 (MIT OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception), serde 1.0.229 and serde_json 1.0.154 (MIT OR Apache-2.0). No new locked external packages. Complete-tree VST3 fingerprints replace the old module-plus-metadata hash. Prior scanner entries with legacy hashes are revalidated once. Polling assumes published drop entries came from an atomic staging rename. Fixtures are CC0-1.0.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 15 — done
+
+- Branch codex/c3-lab-ab. Implementation 6f972e0.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked: 205 passed, 0 failed, 1 ignored.
+- No dependency changes. The adapter rechecks the exact transport boundary before unloading, and the plan always loads the target in a fresh worker. Compatible state needs explicit confirmation, and report JSON is fixture-tested. No engine or real plugin was loaded.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
