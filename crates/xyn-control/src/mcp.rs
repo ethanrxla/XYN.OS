@@ -1,5 +1,6 @@
 //! MCP stdio mapping into the same versioned Unix Control API.
 
+mod input;
 mod output;
 
 use std::io::{self, BufRead, Read, Write};
@@ -7,7 +8,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::{self, ScopedJoinHandle};
@@ -49,21 +50,32 @@ impl Drop for NotificationPump<'_> {
     }
 }
 
-/// Run the stdio bridge with an absolute per-line deadline on stdout.
+/// Run the stdio bridge with bounded stdout writes and cancellable input.
 pub fn serve_stdio(socket: &Path) -> io::Result<()> {
-    serve(
+    let (wake_input, output_closed) = UnixStream::pair()?;
+    let input = io::BufReader::new(input::StdioInput::new(io::stdin().lock(), output_closed));
+    let output = output::TimedOutput::new(io::stdout())?;
+    serve_bridge(
         socket,
-        io::stdin().lock(),
-        output::TimedOutput::new(io::stdout())?,
+        input,
+        output::Responses::new(output, Some(wake_input)),
     )
 }
 
 /// Run a local MCP bridge. Each line takes O(bytes) input processing and at
 /// most MAX_MESSAGE_BYTES + 1 bytes of framing storage. Oversized lines are
 /// discarded through their delimiter to recover for the next message.
-/// An in-process output sink must return or fail in bounded time.
-pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
-    let output = Mutex::new(Some(output));
+/// An in-process output sink must return or fail in bounded time. A caller
+/// supplying a blocking input reader controls when its pending read returns.
+pub fn serve(socket: &Path, input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
+    serve_bridge(socket, input, output::Responses::new(output, None))
+}
+
+fn serve_bridge(
+    socket: &Path,
+    mut input: impl BufRead,
+    output: output::Responses<impl Write + Send>,
+) -> io::Result<()> {
     thread::scope(|scope| {
         let mut pump = None;
         let mut phase = Phase::default();
@@ -86,10 +98,11 @@ pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) 
                 line.pop();
             }
             if line.len() > MAX_MESSAGE_BYTES {
-                write_response(
-                    &output,
-                    &rpc_error(Value::Null, -32001, "MCP message exceeds size limit"),
-                )?;
+                output.write(&rpc_error(
+                    Value::Null,
+                    -32001,
+                    "MCP message exceeds size limit",
+                ))?;
                 if !newline {
                     input.skip_until(b'\n')?;
                 }
@@ -97,7 +110,7 @@ pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) 
             }
 
             if let Err(limit) = xyn_protocol::check_json_limits(&line) {
-                write_response(&output, &rpc_error(Value::Null, -32001, &limit.to_string()))?;
+                output.write(&rpc_error(Value::Null, -32001, &limit.to_string()))?;
                 continue;
             }
             let mut subscription = None;
@@ -107,6 +120,7 @@ pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) 
                         .checked_add(1)
                         .ok_or_else(|| io::Error::other("MCP request sequence exhausted"))?;
                     let request_id = format!("mcp-{}-{epoch}-{sequence}", std::process::id());
+                    output.require_open()?;
                     dispatch(
                         socket,
                         &mut phase,
@@ -119,7 +133,7 @@ pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) 
                 Err(_) => Some(rpc_error(Value::Null, -32700, "Parse error")),
             };
             if let Some(response) = response {
-                write_response(&output, &response)?;
+                output.write(&response)?;
             }
             if let Some(mut stream) = subscription {
                 let cancel = stream.cancellation()?;
@@ -134,7 +148,7 @@ pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) 
                             Ok(Some(event)) => json!({"level":"info", "logger":"xyn.events", "data":event}),
                             Ok(None) => break,
                             Err(err) if !cancelled.load(Ordering::Acquire) => {
-                                let _ = write_response(output, &json!({
+                                let _ = output.write(&json!({
                                     "jsonrpc":"2.0", "method":"notifications/message",
                                     "params":{"level":"error","logger":"xyn.events",
                                               "data":{"code":"EVENT_STREAM_ERROR","message":err.to_string()}}
@@ -143,7 +157,7 @@ pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) 
                             }
                             Err(_) => break,
                         };
-                        if write_response(output, &json!({
+                        if output.write(&json!({
                             "jsonrpc":"2.0", "method":"notifications/message", "params":params
                         })).is_err() {
                             break;
@@ -158,21 +172,6 @@ pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) 
             }
         }
     })
-}
-
-fn write_response(output: &Mutex<Option<impl Write>>, response: &Value) -> io::Result<()> {
-    let mut line = serde_json::to_vec(response).map_err(io::Error::other)?;
-    line.push(b'\n');
-    let mut output = output
-        .lock()
-        .map_err(|_| io::Error::other("MCP output lock poisoned"))?;
-    let writer = output.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
-    let result = writer.write_all(&line).and_then(|()| writer.flush());
-    if result.is_err() {
-        // An incomplete line cannot be resumed with a different message.
-        output.take();
-    }
-    result
 }
 
 fn dispatch(
