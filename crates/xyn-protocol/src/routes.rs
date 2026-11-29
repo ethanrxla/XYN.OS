@@ -39,6 +39,7 @@ macro_rules! routes {
 
 routes! {
     ProjectGet(Empty) => "project.get",
+    ProjectTransaction(Transaction) => "project.transaction",
     TrackCreate(TrackCreate) => "track.create",
     TrackSet(TrackSet) => "track.set",
     FxAdd(FxAdd) => "fx.add",
@@ -191,4 +192,21 @@ pub fn tool_request(
         args,
         transaction_id: None,
     }
+}
+
+/// Maximum edits in a single transaction.
+pub const MAX_TRANSACTION_COMMANDS: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transaction {
+    pub commands: Vec<TransactionCommand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransactionCommand {
+    pub command: String,
+    #[serde(default)]
+    pub args: Value,
 }

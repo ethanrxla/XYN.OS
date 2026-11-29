@@ -39,6 +39,14 @@ impl EngineControl for MockEngine {
         Ok(())
     }
 
+    fn apply_transaction(&mut self, commands: &[Command]) -> Result<(), (Option<usize>, Error)> {
+        if let Some(index) = commands.iter().position(|command| matches!(command, Command::FxSetParam(args) if args.parameter_id == "engine-busy")) {
+            return Err((Some(index), Error { code: ErrorCode::RtBusy, message: "queue full".into() }));
+        }
+        self.applied.borrow_mut().extend_from_slice(commands);
+        Ok(())
+    }
+
     fn plugin_parameters(&mut self, _: &PluginInstance) -> Result<Vec<PluginParameter>, Error> {
         Ok(vec![PluginParameter {
             parameter_id: "dust".into(),
@@ -511,4 +519,73 @@ fn edits_effect_chain_order_and_preserves_connected_instances() {
     assert_eq!(snapshot["tracks"][DRUMS]["effectChain"], json!([BASS_FX]));
     assert!(snapshot["tracks"][DRUMS]["effects"].get(SNARE).is_none());
     assert_eq!(observed.borrow().len(), 8);
+}
+
+#[test]
+fn transactions_apply_once_or_fail_with_the_command_index() {
+    let mock = MockEngine::default();
+    let observed = mock.applied.clone();
+    let mut session = Session::new(mock);
+    let transaction = |id: &str, commands| {
+        let mut request = tool_request(
+            id.into(),
+            "project.transaction".into(),
+            json!({"commands": commands}),
+            Some(0),
+        );
+        request.transaction_id = Some(id.into());
+        request
+    };
+    let create = json!({"command":"track.create","args":{"trackId":DRUMS,"name":"Drums"}});
+    let effect =
+        json!({"command":"fx.add","args":{"trackId":DRUMS,"instanceId":SNARE,"pluginId":"mock"}});
+    let param = |parameter_id, value| json!({"command":"fx.setParam","args":{"trackId":DRUMS,"instanceId":SNARE,"parameterId":parameter_id,"value":value}});
+    for (id, command, code) in [
+        ("invalid", param("dust", 1.5), ErrorCode::InvalidArgument),
+        (
+            "query",
+            json!({"command":"project.get"}),
+            ErrorCode::InvalidArgument,
+        ),
+        ("engine", param("engine-busy", 0.5), ErrorCode::RtBusy),
+    ] {
+        let response = session.dispatch(transaction(
+            id,
+            vec![create.clone(), effect.clone(), command],
+        ));
+        assert!(
+            response
+                .error
+                .as_ref()
+                .unwrap()
+                .message
+                .starts_with("command[2]")
+        );
+        failed(response, code, 0);
+        assert!(observed.borrow().is_empty());
+        assert_eq!(
+            invoke(&mut session, "get", "project.get", json!({}))
+                .result
+                .unwrap()["tracks"],
+            json!({})
+        );
+    }
+    failed(
+        session.dispatch(transaction(
+            "limit",
+            vec![json!({"command":"project.get"}); xyn_protocol::MAX_TRANSACTION_COMMANDS + 1],
+        )),
+        ErrorCode::ResourceLimit,
+        0,
+    );
+    let request = transaction("valid", vec![create, effect, param("dust", 0.5)]);
+    applied(session.dispatch(request.clone()), 1);
+    applied(session.dispatch(request), 1);
+    assert_eq!(observed.borrow().len(), 3);
+    assert_eq!(
+        invoke(&mut session, "get", "project.get", json!({}))
+            .result
+            .unwrap()["tracks"][DRUMS]["effects"][SNARE]["parameters"]["dust"],
+        0.5
+    );
 }

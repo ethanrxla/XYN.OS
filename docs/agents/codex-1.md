@@ -34,3 +34,7 @@ Effect chain edits retain stable instance IDs and use zero-based processing slot
 ### Chain 01 done
 
 `codex/c1-review-fixes` / PR #5. Implementation `36425c9`, handoff `8fc91e5`. Independently restoring each old behaviour made its regression test fail. Restoring both fixes passed fmt, Clippy and all 17 tests. Pending: Claude runs `scripts/check`. Starting chain 02 on the stacked transactions branch.
+
+### Chain 02 done
+
+`codex/c1-transactions`, implementation `bef7353`. Updated protocol routes, session, project validation, MCP schema, mock tests and contract. Fmt and Clippy exited 0. All 18 locked tests passed. Pending: Claude runs `scripts/check`. The adapter now needs an atomic batch operation. No new dependencies.
