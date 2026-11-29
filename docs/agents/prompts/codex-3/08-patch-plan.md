@@ -2,7 +2,7 @@ Effort: xhigh (block C, prompt 08)
 
 # 08: XynPatch route planner with feedback safety (docs/03-daw.md Patch, docs/05-audio.md XynTrace / XynPatch, T12)
 
-Branch: `codex/c3-patch-plan`, from 04's branch (`codex/c3-plugin-scan`). First merge `origin/codex/c3-recall-ring` into each of `c3-recall-export`, `c3-trace-graph` and `c3-plugin-scan` in that order, and push, so the Recall drop-order fix (1ee13aa) and the chain 2 prompts reach the whole stack. Code goes in `crates/xyn-trace`.
+Branch: `codex/c3-patch-plan`, from 04's branch (`codex/c3-plugin-scan`). First merge `origin/main` into each of `c3-recall-export`, `c3-trace-graph` and `c3-plugin-scan` in that order, and push. `main` now holds `codex/c3-recall-ring` (PR #9, merged 2026-11-29) with the Recall drop-order fix (1ee13aa) and these prompts, plus Codex 1 and 2's merged work. PR #31 now targets `main`. In `Cargo.lock` take `main`'s file and rebuild; keep both sides of `docs/agents/codex-3.md` in date order. Code goes in `crates/xyn-trace`.
 
 ## Review fixes first (Devin on #32, branch `codex/c3-trace-graph`)
 
