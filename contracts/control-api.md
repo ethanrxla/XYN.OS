@@ -60,7 +60,7 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 ### Project files
 
-The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. It caps file reads and writes at 1 MiB.
+The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. It caps checkpoint reads and writes at 2 MiB.
 
 Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 6` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
@@ -192,6 +192,26 @@ snapshot. Clients can start with cursor zero and an explicit revision. Each page
 The bare XynScript selector `master` resolves the mixer master. Ordinary names, including quoted
 `"Master"`, resolve only user tracks. Duplicate user labels still produce an ambiguity error.
 Native graph commands address the master by `masterTrackId` like other UUID endpoints.
+
+### Checkpoint and history size
+
+Checkpoint reads, encoding and atomic writes use a separate 2 MiB storage limit.
+The additional MiB leaves room for legacy track-kind and master migration and
+checkpoint metadata. The native frame remains 1 MiB. A file above the storage
+limit fails open with `LOAD_FAILED`. Reading and writing take O(file bytes).
+Checkpoint parsing requires object-shaped envelopes and project payloads at
+each schema version. It rejects duplicate keys at every depth before migration
+or engine restore. Parsing takes O(file bytes + object-key lookups) and linear
+space within the input bound.
+
+Live and replayed undo and redo share the 2 MiB canonical model size rule.
+A journal record can hold a full model plus 1024 bytes of record envelope.
+Ordinary edits retain the existing snapshot validation. Oversized restored
+snapshots continue to use revision-checked `project.get` pages.
+
+XynScript reserves `master`, `mixer` and numbered `channel` selectors in
+alias declarations. A conflicting declaration fails at its source span before
+the request is sent.
 
 ### Assets, audio clips and tempo map
 

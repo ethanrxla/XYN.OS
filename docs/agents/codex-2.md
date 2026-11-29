@@ -29,9 +29,16 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - Branch `codex/c2-journal`, implementation `603db1e`. Explicit flock release now covers both writer drop and failed initialization after lock acquisition. Checkpoints store coverage of the old journal by checkpoint identity, last revision, byte length and CRC-32. A foreign, higher-revision checkpoint cannot erase a journal on the strength of revision numbers.
 - Pre-fix runs reproduced the inherited descriptor race and both unsafe coverage cases. The fixed journal suite passed 100 consecutive runs with four test threads. Rust 1.99.1 fmt, Clippy and 66 locked tests passed. No dependencies or licence changes. Pending: Claude runs `scripts/check`. Revert the implementation to roll back and retain checkpoint and journal backups together.
 
+### Chain 16c done
+
+- Branch `codex/c2-journal`, implementation `b19322b`. Checkpoint storage now has a separate 2 MiB limit. Live and recovered undo/redo share the canonical model size check. Raw checkpoints reject duplicate keys at any depth and require an object project. XynScript rejects aliases that shadow built-in selectors.
+- Before the fixes, regressions failed for paged undo, save of a migrated model, malformed current checkpoint input, and the reserved CLI alias. Rust 1.99.1 fmt, Clippy with warnings denied, locked build and all 70 locked workspace tests passed with the fixes. No dependencies or licence changes. Pending: Claude runs `scripts/check`.
+- Revert the implementation to roll back and retain the checkpoint and journal together. Older builds cannot open checkpoints above their former 1 MiB limit.
+
 ### Chain 17 done
 
 - Reverified on the integrated stack after merging prompts 16a and 16b. Fmt, Clippy, build and all 69 locked tests passed.
+- After merging 16c, fmt, Clippy, build and all 73 locked tests passed.
 
 - Branch `codex/c2-audio-clips`, implementation `6217b59`. Verified asset SHA-256 from the configured root, non-destructive clip edits, overlap validation with patterns, and exact tempo conversion in the T09 model. Asset metadata is host-supplied. Placement is elapsed time expressed at the source sample rate.
 - Schema 5 migrates schema 4 and preserves old journal undo/redo replay. Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 65 locked tests passed. The new tests checked source bytes, file escapes, split/trim/fade, undo, migration, reopen, and round trips at 44.1, 48 and 96 kHz.
