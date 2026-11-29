@@ -76,7 +76,13 @@ pub trait ProjectStore: std::fmt::Debug + Send {
         Err(bundle_unsupported())
     }
 
-    fn audit_asset(&self, _path: &str, _hash: &str) -> io::Result<AssetStatus> {
+    /// Inspect an asset under the caller's shared hashing budget.
+    fn audit_asset(
+        &self,
+        _path: &str,
+        _hash: &str,
+        _remaining: &mut u64,
+    ) -> io::Result<AssetStatus> {
         Err(bundle_unsupported())
     }
 
@@ -200,31 +206,11 @@ impl ProjectStore for RootedProjectStore {
         remaining: &mut u64,
     ) -> io::Result<()> {
         let (parent, name) = self.parent(path)?;
-        let file = open_regular(&parent, name, OFlags::RDONLY)?;
-        let limit = (*remaining).min(MAX_ASSET_BYTES);
-        let too_large = || {
-            io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                "asset exceeds verification byte budget",
-            )
-        };
-        if file.metadata()?.len() > limit {
-            return Err(too_large());
-        }
-        let mut input = file.take(limit + 1);
-        let mut digest = Sha256::new();
-        let count = io::copy(&mut input, &mut digest)?;
-        if count > limit {
-            return Err(too_large());
-        }
-        *remaining -= count;
-        if format!("{:x}", digest.finalize()) != sha256 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "asset SHA-256 does not match",
-            ));
-        }
-        Ok(())
+        verify_file_bounded(
+            open_regular(&parent, name, OFlags::RDONLY)?,
+            sha256,
+            remaining,
+        )
     }
 
     fn create_bundle(
@@ -237,8 +223,8 @@ impl ProjectStore for RootedProjectStore {
         self.publish_bundle(path, checkpoint, environment, assets)
     }
 
-    fn audit_asset(&self, path: &str, hash: &str) -> io::Result<AssetStatus> {
-        self.inspect_asset(path, hash)
+    fn audit_asset(&self, path: &str, hash: &str, remaining: &mut u64) -> io::Result<AssetStatus> {
+        self.inspect_asset(path, hash, remaining)
     }
 
     /// O(path length), using a nonblocking lock in a sibling directory.
@@ -281,6 +267,34 @@ impl ProjectStore for RootedProjectStore {
             is_bundle,
         }))
     }
+}
+
+/// O(remaining bytes). Charge the bytes read even if the digest differs.
+fn verify_file_bounded(file: File, sha256: &str, remaining: &mut u64) -> io::Result<()> {
+    let limit = (*remaining).min(MAX_ASSET_BYTES);
+    let too_large = || {
+        io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "asset exceeds verification byte budget",
+        )
+    };
+    if file.metadata()?.len() > limit {
+        return Err(too_large());
+    }
+    let mut input = file.take(limit);
+    let mut digest = Sha256::new();
+    let count = io::copy(&mut input, &mut digest)?;
+    *remaining -= count;
+    if count == limit && input.into_inner().read(&mut [0])? != 0 {
+        return Err(too_large());
+    }
+    if format!("{:x}", digest.finalize()) != sha256 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "asset SHA-256 does not match",
+        ));
+    }
+    Ok(())
 }
 
 /// O(bytes written). The destination remains intact until the synchronized rename.

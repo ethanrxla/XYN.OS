@@ -17,6 +17,7 @@ pub enum AssetStatus {
     Present,
     Changed,
     Missing,
+    Unverified,
     Moved(String),
 }
 
@@ -109,11 +110,19 @@ impl RootedProjectStore {
     }
 
     /// O(bytes verified + at most 4096 sibling entries when looking for a moved file).
-    pub(super) fn inspect_asset(&self, path: &str, hash: &str) -> io::Result<AssetStatus> {
-        match self.verify_asset(path, hash) {
+    pub(super) fn inspect_asset(
+        &self,
+        path: &str,
+        hash: &str,
+        remaining: &mut u64,
+    ) -> io::Result<AssetStatus> {
+        match self.verify_asset_bounded(path, hash, remaining) {
             Ok(()) => return Ok(AssetStatus::Present),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
                 return Ok(AssetStatus::Changed);
+            }
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
+                return Ok(AssetStatus::Unverified);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -143,14 +152,20 @@ impl RootedProjectStore {
             }
         }
         candidates.sort_unstable();
+        let mut skipped = false;
         for name in candidates {
-            let candidate = if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
-            };
-            match self.verify_asset(&candidate, hash) {
-                Ok(()) => return Ok(AssetStatus::Moved(candidate)),
+            let result = open_regular(&folder, &name, OFlags::RDONLY)
+                .and_then(|file| verify_file_bounded(file, hash, remaining));
+            match result {
+                Ok(()) => {
+                    let path = if prefix.is_empty() {
+                        name
+                    } else {
+                        format!("{prefix}/{name}")
+                    };
+                    return Ok(AssetStatus::Moved(path));
+                }
+                Err(error) if error.kind() == io::ErrorKind::FileTooLarge => skipped = true,
                 Err(error)
                     if matches!(
                         error.kind(),
@@ -159,7 +174,11 @@ impl RootedProjectStore {
                 Err(error) => return Err(error),
             }
         }
-        Ok(AssetStatus::Missing)
+        Ok(if skipped {
+            AssetStatus::Unverified
+        } else {
+            AssetStatus::Missing
+        })
     }
 }
 

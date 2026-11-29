@@ -610,3 +610,29 @@ fn root_asset_registration_with_a_legacy_bundle_replays_and_reexports() {
         );
     }
 }
+
+#[test]
+fn asset_audit_bounds_total_sibling_hashing_and_reports_unverified() {
+    let folder = Folder::new();
+    let mut session = folder.session(Engine::default());
+    let original = asset(&folder, &mut session, "original.raw", b"small source");
+    fs::remove_file(folder.0.join("original.raw")).unwrap();
+    // Each file fits the budget on its own, and together they exceed it.
+    for name in ["first.raw", "second.raw"] {
+        fs::File::create(folder.0.join(name))
+            .unwrap()
+            .set_len(9 * 1024 * 1024)
+            .unwrap();
+    }
+    let before = call(&mut session, "state", "project.get", json!({}));
+    let audit = apply(&mut session, "audit", "project.audit", json!({}));
+    assert_eq!(
+        audit["assets"],
+        json!([{"sha256":original,"path":"original.raw","status":"unverified"}])
+    );
+    assert!(audit["nextCursor"].is_null());
+    assert_eq!(
+        call(&mut session, "state", "project.get", json!({})),
+        before
+    );
+}

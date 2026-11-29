@@ -130,6 +130,7 @@ impl<E: EngineControl> Session<E> {
             Plugin(Value),
         }
         const PAGE_SIZE: usize = 16;
+        let mut remaining = 16 * 1024 * 1024;
         let mut assets = Vec::new();
         let mut plugins = Vec::new();
         let mut entries = self
@@ -152,10 +153,15 @@ impl<E: EngineControl> Session<E> {
                 error(ErrorCode::Unsupported, "project storage is not configured")
             })?;
             let path = rooted_asset_path(self.bundle_origin.as_deref(), relative, root_relative);
-            let status = store.audit_asset(&path, sha).map_err(bundle_error)?;
+            let status = store
+                .audit_asset(&path, sha, &mut remaining)
+                .map_err(bundle_error)?;
             let entry = match status {
                 AssetStatus::Present => continue,
                 AssetStatus::Missing => json!({"sha256":sha,"path":relative,"status":"missing"}),
+                AssetStatus::Unverified => {
+                    json!({"sha256":sha,"path":relative,"status":"unverified"})
+                }
                 AssetStatus::Changed => json!({"sha256":sha,"path":relative,"status":"changed"}),
                 AssetStatus::Moved(found) => {
                     json!({"sha256":sha,"path":relative,"status":"moved","foundPath":found})

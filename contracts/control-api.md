@@ -606,6 +606,9 @@ missing plugin instances. Moved files are located by SHA-256 among regular
 siblings, inspecting at most 4,096 directory entries. Audit returns up to
 16 inspected entries per page. Continue with `nextCursor` and the same
 revision. Healthy inspected assets are omitted, so a page may be empty.
+Each page has a shared 16 MiB verification budget. If a file or a moved
+candidate cannot be checked within the budget, the asset can be reported
+as `unverified` and the scan can continue on the next page.
 Audit takes O(bytes hashed + entries scanned) and leaves project state
 untouched. Bundle and snapshot paths stay descriptor-relative with no
 symlink traversal. File replacements and directory publications use
