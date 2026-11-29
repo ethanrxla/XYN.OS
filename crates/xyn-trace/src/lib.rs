@@ -3,6 +3,7 @@
 pub mod device;
 pub mod events;
 pub mod patch;
+pub mod stats;
 mod topology;
 
 use std::{

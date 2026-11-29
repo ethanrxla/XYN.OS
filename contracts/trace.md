@@ -149,3 +149,29 @@ bounded-input suite with `PROPTEST_CASES=4096 cargo test --workspace --locked`.
 The architect still needs to decide Control API exposure, authoritative
 adapter IDs and events, user consent handoff, and verification of live
 hotplug, PipeWire application and delayed-feedback protection.
+
+## Recorded timing and xruns
+
+`stats::parse_top` reads repeated headers from `pw-top -b`; `stats::parse_profiler`
+reads the comma-terminated `pw-profiler --json` stream or an array of its objects.
+Both apply `MAX_DUMP_BYTES` before parsing and take linear time and space in the
+input size. The batch parser understands the fixed-width FORMAT column, synchronous
+and asynchronous followers, and wait/busy units. Its ERR column can follow the driver
+counter for a follower, depending on the source version and available measurements.
+The profiler parser groups driver and follower observations and treats the unsigned
+invalid-counter sentinel as missing. [pw-top source](https://github.com/PipeWire/pipewire/blob/master/src/tools/pw-top.c) · [pw-profiler source](https://github.com/PipeWire/pipewire/blob/master/src/tools/pw-profiler.c)
+
+`History::record` resolves a name only when the sample and graph each identify one
+node, then retains its full stable `NodeKey`. Unmatched and ambiguous names are
+omitted. It performs a linear number of map operations in graph keys and sample rows,
+with a limit of 256 tracked nodes and a 64-reading ring per node. `History::readings`
+iterates from oldest to newest. `Reading` holds quantum (frames), rate (Hz), wait and
+busy (ns), reported stream latency (seconds), source, driver and cycle when supplied.
+Missing fields remain unset. Driver quantum alone describes the processing period.
+
+A counter decrease marks a reset and leaves the delta unknown. Source or driver
+changes and missing previous counters also leave the delta unknown. `SameCycle`
+requires adjacent profiler cycles for the same resolved driver and an observed
+increase in its xrun counter. The node list records observed execution in that cycle.
+Batch refreshes provide no cycle attribution. The fixtures are synthetic and the
+results describe recorded observations rather than live PipeWire timing.
