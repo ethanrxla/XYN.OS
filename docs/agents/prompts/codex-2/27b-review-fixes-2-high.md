@@ -1,8 +1,8 @@
 Effort: high (block E3, prompt 27b)
 
-# 27b: Nix build break on #56, then two MCP fixes on #54
+# 27b: Nix build break on #56, two MCP fixes on #54, a capture offset fix on #57
 
-Run this after 27a. Item 0 first, on its own branch as it says. Then items 1 and 2: fix on `codex/c2-events` (#54), one commit per item with its test, then merge forward in order: `codex/c2-agent-scopes`, `codex/c2-note-edits`, `codex/c2-scenes`, `codex/c2-bundle`. Push each. Never rebase or force-push. Each test must fail before its fix and pass after.
+Run this after 27a. Item 0 first, on its own branch as it says. Then items 1 and 2: fix on `codex/c2-events` (#54), one commit per item with its test, then merge forward in order: `codex/c2-agent-scopes`, `codex/c2-note-edits`, `codex/c2-scenes`, `codex/c2-bundle`. Item 3 goes on `codex/c2-scenes` (#57), then merge forward into `codex/c2-bundle`. Push each. Never rebase or force-push. Each test must fail before its fix and pass after.
 
 ## Do first: #56 doesn't build in Nix
 
@@ -25,4 +25,8 @@ The second is in the filter replacement from 27a item 2 (commit d97f00e, around 
 
 Tests for 2: a rejected replacement still receives an event on the original filter; a replacement at the cap still succeeds (keep 27a's test).
 
-Done when: `scripts/check` passes on each branch you touched, item 0 and both items are done or skipped with a reason, (or say in the notes file that Nix isn't available and which cargo tests you ran), and all five branches are merged forward and pushed. Then stop.
+## #57 `codex/c2-scenes` (`scenes.rs`)
+
+3. Confirm first. In `capture_source` (about lines 317-323), when a capture interval starts before the launch and the launch falls between source-rate samples, the arrangement start is rounded up but the source offset subtracts a launch position rounded down by `TempoMap::tick_to_sample`. So capture drops the first source sample, and a one-sample clip captures nothing. Devin's example: 120 BPM, a 44.1 kHz source launched at tick 1, capture ticks 0 to 100, offset 150 and length 2000 come out as offset 151 and length 1999. Keep inward rounding for placement, and derive the source offset from the time elapsed since the launch, so equal launch and segment ticks give a relative offset of zero. Add a fractional-launch regression that asserts the source offset and length as well as the start.
+
+Done when: `scripts/check` passes on each branch you touched, (or say in the notes file that Nix isn't available and which cargo tests you ran), items 0 to 3 are done or skipped with a reason, and all five branches are merged forward and pushed. Then stop.
