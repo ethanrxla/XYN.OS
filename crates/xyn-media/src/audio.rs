@@ -107,9 +107,7 @@ pub(super) fn decode(
         "ogg" if params.codec == CODEC_ID_VORBIS => AudioFormat::OggVorbis,
         _ => return Err(Error::Unsupported("audio container or codec")),
     };
-    if format == AudioFormat::Mp3 {
-        crate::mp3::check_extent(&file)?;
-    }
+    let declared_mp3_count = format == AudioFormat::Mp3 && crate::mp3::check_extent(&file)?;
     let channels = params.channels.as_ref().map_or(0, |ch| ch.count());
     if !(1..=MAX_CHANNELS).contains(&channels) {
         return Err(Error::Unsupported("channel count outside 1–8"));
@@ -143,7 +141,15 @@ pub(super) fn decode(
         _ => track.num_frames,
     };
     let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(params, &AudioDecoderOptions::default().verify(true))
+        .make_audio_decoder(
+            params,
+            &AudioDecoderOptions::default().verify(true).gapless(
+                format != AudioFormat::Mp3
+                    || declared_mp3_count
+                    || track.delay.is_some()
+                    || track.padding.is_some(),
+            ),
+        )
         .map_err(decoder_error)?;
     let mut samples = Vec::<f32>::new();
     let mut frames = 0_u64;

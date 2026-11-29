@@ -6,7 +6,7 @@ use crate::Error;
 // Symphonia's MP3 reader treats EOF inside a final frame as clean EOF.
 // Check frame extents independently without buffering audio or changing the
 // decoder file position. Complete untagged frames have no declared total.
-pub(super) fn check_extent(file: &File) -> Result<(), Error> {
+pub(super) fn check_extent(file: &File) -> Result<bool, Error> {
     let mut end = file.metadata()?.len();
     let mut tag = [0; 3];
     if end >= 128 {
@@ -57,18 +57,29 @@ pub(super) fn check_extent(file: &File) -> Result<(), Error> {
         }
     }
 
+    let mut declared_count = false;
+    let first = position;
     while position < end {
         if end - position < 4 {
             return Err(Error::Truncated("incomplete MP3 frame header"));
         }
         let mut header = [0; 4];
         file.read_exact_at(&mut header, position)?;
+        let frame_start = position;
         position += frame_bytes(u32::from_be_bytes(header))?;
         if position > end {
             return Err(Error::Truncated("incomplete MP3 frame"));
         }
+        if frame_start == first {
+            // The signature and version agree with the demuxer's first-frame
+            // metadata recognizers. Bound reads to the validated frame.
+            let mut prefix = [0; 62];
+            let len = (position - frame_start).min(prefix.len() as u64) as usize;
+            file.read_exact_at(&mut prefix[..len], frame_start)?;
+            declared_count = has_frame_count(&prefix[..len], header);
+        }
     }
-    Ok(())
+    Ok(declared_count)
 }
 
 // MPEG audio Layer III frames use 144 × bitrate / sample_rate for MPEG-1
@@ -104,4 +115,26 @@ fn frame_bytes(header: u32) -> Result<u64, Error> {
         / divider;
     let padding = u64::from((header >> 9) & 1);
     Ok(factor * bitrate / rate + padding)
+}
+
+fn has_frame_count(frame: &[u8], header: [u8; 4]) -> bool {
+    let mono = header[3] >> 6 == 3;
+    let mpeg1 = (header[1] >> 3) & 3 == 3;
+    let side_info = match (mpeg1, mono) {
+        (true, false) => 32,
+        (true, true) | (false, false) => 17,
+        (false, true) => 9,
+    };
+    let side_start = if header[1] & 1 == 0 { 6 } else { 4 };
+    let xing = 4 + side_info;
+    let zero_side = |end| {
+        frame
+            .get(side_start..end)
+            .is_some_and(|side| side.iter().all(|&b| b == 0))
+    };
+    (frame
+        .get(xing..xing + 12)
+        .is_some_and(|tag| matches!(&tag[..4], b"Xing" | b"Info") && tag[7] & 1 != 0)
+        && zero_side(xing))
+        || (frame.len() >= 62 && &frame[36..42] == b"VBRI\x00\x01" && zero_side(36))
 }
