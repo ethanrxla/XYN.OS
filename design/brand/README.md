@@ -7,7 +7,7 @@ Everything in this folder except `src/` is written by `design/tools/build_brand.
 | `xyn-os-on-dark.svg` | **The logo on the interface**, the boot screen and any dark ground. Light ramp, amber dot |
 | `xyn-os.svg` | The logo on white or paper. The grey-to-black shading of the original artwork, amber dot |
 | `xyn-os-white.svg`, `xyn-os-black.svg` | One flat colour, dot included. Engraving, stencils, one-colour print, text-mode fallbacks |
-| `xyn-os-long-tail.svg`, `xyn-os-long-tail-on-dark.svg` | The same logo with the tail of the X at the length it was drawn for "Xynprize". Kept until the founder picks one |
+| `xyn-os-long-tail.svg`, `xyn-os-long-tail-on-dark.svg` | Alternate: the same logo with the tail of the X at the length it was drawn for "Xynprize". The founder chose the shortened tail on 2026-11-29, so these are not the logo |
 | `xyn-mark.svg`, `xyn-mark-on-dark.svg` | The X-y stroke alone, for places where the name is already written next to it |
 | `xyn-icon.svg` | Square icon: the crossing of the X on a dark tile with the amber dot. Launcher button, task switcher, file icon. Three paths, with no clip path and no `rect`, so every SVG reader draws the same thing |
 | `xyn-os-construction.svg` | The lettering with its guide lines. Documentation only |

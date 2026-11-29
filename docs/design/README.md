@@ -82,7 +82,7 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 | Mute | A light, as in FL Studio: lit is on, unlit is muted. The same light in the channel rack, the playlist and the mixer. No blue or orange mute button |
 | Solo | **Right-click the light** |
 | Depth of the renders | "The shades look more grey than black and the brown looks a bit washed"; he prefers the contours and shading of the vector drawing but the realism of the render. Draft 4: unlit steps, knob bodies and transport buttons are near black, the bronze is richer, and every rendered cap has a black outline, a light top edge and a dark lip |
-| Logo | Take the XynPrize logo, "cut the Prize and add a cool .OS to it". Done in [07](07-brand.md): his X-y stroke and n are traced, the .OS is drawn to match, and the dot is the accent amber |
+| Logo | Take the XynPrize logo, "cut the Prize and add a cool .OS to it". Done in [07](07-brand.md): his X-y stroke and n are traced, the .OS is drawn to match, and the dot is the accent amber. Of the two tail lengths shown to him he chose the one shortened to the new word |
 | Piano roll | Must be clean |
 | Tools | Draw, paint, delete, mute, slip, slice, select, zoom and audition, as in FL Studio |
 
@@ -95,4 +95,4 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 5. **Steps are silver and gold** on black slate and dark bronze groups. This is the "trap" palette. FL Studio 12 uses grey and red-brown groups with a pale blue lit step; ours is one token edit and one re-render away from any other pair. The **fader cap is satin metal**, the one light cap in the system, so a fader's position reads against its dark slot; a black cap was tried and was harder to read.
 6. **Label typeface.** Names on buttons, tags and strips use Barlow Semi Condensed, a narrow bold face in the spirit of FL Studio 12's labels. Its nixpkgs attribute still has to be checked before it is packaged.
 7. **Right-click on the light** used to open a menu in draft 2. With solo on right-click, the menu (rename, colour, route) moves to right-click on the name.
-8. **The logo** has four open points of its own: tail length, licence, the original typeface and how the name is spelled in text. They are listed in [07](07-brand.md#still-open).
+8. **The logo** has three open points of its own: its licence, the original typeface and how the name is spelled in text. They are listed in [07](07-brand.md#still-open).

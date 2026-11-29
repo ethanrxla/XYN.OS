@@ -37,12 +37,12 @@ Units are pixels of the source artboard.
 
 ## The tail of the X
 
-In the original the long tail of the X ends just past the last letter of "Xynprize". "Xyn.OS" is a shorter word. Two versions are built:
+In the original the long tail of the X ends just past the last letter of "Xynprize". "Xyn.OS" is a shorter word. Two versions are built, and **the founder chose the shortened one** (2026-11-29):
 
-- **Tail shortened** (the default files): the level part of the tail is pulled in so it again ends just past the last letter, 85 units beyond the S as it was beyond the e. Only the tail moves. The X, the y and the taper of the tail are untouched.
-- **Tail as drawn** (`xyn-os-long-tail*.svg`): the stroke exactly as it is in the source, reaching well past the S.
+- **Tail shortened** (the logo; every file without `long-tail` in its name): the level part of the tail is pulled in so it again ends just past the last letter, 85 units beyond the S as it was beyond the e. Only the tail moves. The X, the y and the taper of the tail are untouched.
+- **Tail as drawn** (`xyn-os-long-tail*.svg`, kept as an alternate): the stroke exactly as it is in the source, reaching well past the S.
 
-Both are on the brand sheet. This is the founder's call; see [still open](#still-open).
+Both are on the brand sheet.
 
 ## Files
 
@@ -53,7 +53,7 @@ All in [`design/brand/`](../../design/brand/README.md). Each is the plainest SVG
 | `xyn-os-on-dark.svg` | The logo on the interface and on the boot screen |
 | `xyn-os.svg` | The logo on white or paper, with the original grey-to-black shading |
 | `xyn-os-white.svg`, `xyn-os-black.svg` | One flat colour |
-| `xyn-os-long-tail.svg`, `xyn-os-long-tail-on-dark.svg` | Tail as drawn |
+| `xyn-os-long-tail.svg`, `xyn-os-long-tail-on-dark.svg` | Alternate with the tail as drawn. Not the logo |
 | `xyn-mark.svg`, `xyn-mark-on-dark.svg` | The stroke alone |
 | `xyn-icon.svg` | Square icon: the crossing of the X on a dark tile, with the dot |
 | `xyn-os-construction.svg` | The guide lines above |
@@ -98,7 +98,6 @@ node design/preview/shot.js brand            # redraws the brand sheet
 
 ## Still open
 
-1. **Tail length.** Shortened to the new word, or as drawn. The default files use the shortened tail.
-2. **Licence of the logo.** ADR 018 covers code, Nix modules, scripts and docs. Whether the logo files are under the same licence or reserved as the project's mark is the founder's decision and has not been made.
-3. **The original lettering.** If "nprize" was set in a typeface the founder can name, its own O and S could replace the drawn ones, and its licence should be checked for use in a logo. The source file holds the letters as pictures, so the typeface could not be read from it.
-4. **Spelling in text.** The logo reads Xyn.OS. The repository's docs write XynOS. One of them should win.
+1. **Licence of the logo.** ADR 018 covers code, Nix modules, scripts and docs. Whether the logo files are under the same licence or reserved as the project's mark is the founder's decision and has not been made.
+2. **The original lettering.** If "nprize" was set in a typeface the founder can name, its own O and S could replace the drawn ones, and its licence should be checked for use in a logo. The source file holds the letters as pictures, so the typeface could not be read from it.
+3. **Spelling in text.** The logo reads Xyn.OS. The repository's docs write XynOS. One of them should win.
