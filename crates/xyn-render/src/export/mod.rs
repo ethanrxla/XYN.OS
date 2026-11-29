@@ -8,9 +8,7 @@ use std::{
 
 use serde::Serialize;
 use tempfile::NamedTempFile;
-use xyn_media::{
-    Error as MediaError, WavEncoding, WavOptions, WavStream, export_wav, resample_pcm,
-};
+use xyn_media::{Error as MediaError, WavOptions, WavStream, export_wav, resample_pcm};
 use xyn_meter::{Config, Meter, MeterReader, Reading};
 
 use crate::{Options, Result};
