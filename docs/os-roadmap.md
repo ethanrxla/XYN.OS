@@ -12,7 +12,7 @@ audio stack on KDE Plasma 6. You have that appliance booting to the desktop on y
 exist yet is the part you'd make music in: no audio engine is selected, no Music shell replaces the
 plain Plasma desktop, nothing has run on your real hardware, and there is no XynOS installer. A large
 amount of the DAW's brain (project model, control API, XynScript, journal, automation) is written and
-waiting in open pull requests.
+now merged on `main`, with more arriving as stacked pull requests.
 
 ## 1. Built and on `main`
 
@@ -23,29 +23,33 @@ waiting in open pull requests.
 | Realtime tuning | musnix: `threadirqs`, performance governor, swappiness 10, rtprio 99 / unlimited memlock for `audio`, rtkit, `rtcqs` checker | Evaluated from the current config, 29 Nov |
 | Desktop | Plasma 6 on Wayland, SDDM, auto-login on test guests, qpwgraph / Helvum / pavucontrol | Your VirtualBox screenshot, 29 Nov |
 | Security | Key-only SSH, no root login, firewall on, sudo with password | Config review |
-| Rust workspace | `xyn-model`, `xyn-protocol`, `xyn-control` (Control API v1 over a Unix socket and MCP) | CI `scripts/check` on GitHub |
+| Rust workspace | `xyn-model`, `xyn-protocol`, `xyn-control` (Control API over a Unix socket and MCP), `xyn-script`, `xyn-cli`, `xyn-media`, `xyn-meter`, `xyn-midi-file`, `xyn-recall`, plus the `spikes/maolan` engine spike | `scripts/check` on the merged tree, 29 Nov: 143 tests pass |
 | CI | GitHub Actions runs eval, Nix lint, cargo fmt/clippy/test, fixtures on every PR | Recent runs on GitHub are green |
 | Docs | Spec rev 0.3, phase plans, ADRs 016–018, Windows/WSL/VirtualBox runbook, this guide and [config-guide.md](config-guide.md) | |
 
-## 2. In flight (open pull requests)
+## 2. Merged on 29 Nov 2026
 
-As of today there are 24 open PRs (#4 to #28). Roughly:
+On 29 Nov the open PR backlog was reviewed and merged in dependency order. Every chain was test-merged
+together first and `scripts/check` passed on the combined tree (143 Rust tests). The only conflicts were
+in `Cargo.lock` and the agent handoff notes, and both were resolved without changing any crate version.
 
-- **Engine spike (#4).** Maolan 0.4.29: no-go as shipped, but kept as the lead candidate on a pinned
-  fork with three patches (offline bounce, JACK track creation, Linux VST3 loading and editors).
-  Still to prove: MIDI playback/render, capture alignment on real hardware, editor acknowledgement.
-- **Control API chain (#5 to #16).** Transactions, undo/redo, track clone, save/open, patterns and
-  clips, transport, malformed-input tests, audio-thread no-allocation tests, plugin manifests.
+- **Control API chain (#5 to #8, #11 to #16).** Transactions, undo/redo, track clone, save/open,
+  patterns and clips, transport, malformed-input and property tests, audio-thread no-allocation
+  tests, plugin manifests with unit-aware parameters.
 - **XynScript (#17 to #19) and the `xyn` CLI/REPL (#20).**
-- **Project safety and editing (#21 to #24).** Journal, crash recovery and writer lock; audio clips,
-  assets, tempo map; automation; input hardening.
-- **Media and metering (#25 to #28).** Meters, audio import with waveform caches, sample-rate
-  conversion and WAV export, MIDI file import/export.
-- **Mixer buses and sends (#10), XynRecall capture ring (#9).**
+- **Mixer buses and sends (#10). Journal, crash recovery and writer lock (#21). Audio clips, assets
+  and tempo map (#22). Automation (#23). Input hardening (#24).**
+- **Media and metering (#25 to #28).** Level and loudness meters, audio import with waveform caches,
+  sample-rate conversion and WAV export, MIDI file import/export.
+- **XynRecall capture ring (#9).**
+- **Maolan engine spike (#4)**, plus a one-line fix (#35) that keeps it building against the newer
+  protocol. Verdict: no-go for Maolan 0.4.29 as shipped, but it stays the lead candidate on a pinned
+  fork carrying three patches (offline bounce, JACK track creation, Linux VST3 loading and editors).
+  The founder leans towards this route and wants to send the patches upstream. Still to prove: MIDI
+  playback/render, capture alignment on real hardware, editor acknowledgement.
 
-The biggest practical risk right now is this queue, not missing code. Many of these PRs stack on each
-other, so `main` falls further behind every day they stay open. Reviewing and merging them in chain
-order (lowest number in each chain first) is the most valuable non-coding work this week.
+The agents keep opening new stacked PRs (Recall export, Trace graph, plugin scanner, TUI, CLI parity).
+Merge each chain from the bottom up as it goes green, so `main` doesn't fall behind again.
 
 ## 3. What's left for the OS
 
@@ -54,7 +58,7 @@ come from the phase files; the rest are gaps this review found.
 
 ### A. Audio engine and plugins (December)
 
-- [ ] Engine decision: ADR 004 accepted with real evidence, due 15 Dec (D07).
+- [ ] Engine decision: ADR 004 accepted with real evidence, due 15 Dec (D07). Leaning Maolan with patches.
 - [ ] Engine runs as a per-user systemd service that starts with the session and survives the GUI
       crashing (D08).
 - [ ] Plugin scanner in its own process, plugin registry, pluginval (D09).
@@ -102,9 +106,9 @@ come from the phase files; the rest are gaps this review found.
 
 ## 4. Suggested next steps
 
-1. Review and merge the open PR chains, starting with #5 and the Control API chain.
-2. Prepare the 15 Dec engine decision from the #4 evidence plus the D05 SoundCraft/Transit and
-   Tracktion spikes (not started).
+1. Keep merging new PR chains from the bottom up as they go green.
+2. Write ADR 004 for Maolan with patches before 15 Dec, and open the three patches as upstream PRs.
+   SoundCraft is being reviewed for DAW design ideas and requirements, not as an engine.
 3. Small, safe config PRs from the proposals in [config-guide.md](config-guide.md) Part 7: your time
    zone, then the branding module once the design system has colours and a logo.
 4. When you're ready for hardware: a backup, a spare SSD, and the hardware test checklist.
