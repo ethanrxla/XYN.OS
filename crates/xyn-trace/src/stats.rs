@@ -1,6 +1,9 @@
 //! Recorded PipeWire timing observations and counter deltas.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fmt,
+};
 
 use serde_json::Value;
 
@@ -20,8 +23,28 @@ pub enum Error {
     TooLarge,
     Utf8,
     Shape,
-    Json { line: usize, column: usize },
+    Json {
+        line: usize,
+        column: usize,
+        help: &'static str,
+    },
 }
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge => write!(f, "recorded stats exceed {MAX_DUMP_BYTES} bytes"),
+            Self::Utf8 => f.write_str("recorded stats are not UTF-8"),
+            Self::Shape => f.write_str("no supported batch or profiler samples found"),
+            Self::Json { line, column, help } => write!(
+                f,
+                "invalid profiler JSON at line {line}, column {column}. {help}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 #[derive(Debug, Clone, Default)]
 struct Raw {
@@ -320,7 +343,9 @@ fn profiler_row(
 }
 
 /// O(input bytes) time and space. Accepts a recorded --json stream or an array
-/// containing the same object sequence. A driver starts a sample.
+/// containing the same object sequence. A driver starts a sample. Some
+/// pw-profiler versions (including 1.6.11) print unescaped names. Such recordings
+/// can contain invalid JSON, which is rejected with capture guidance.
 pub fn parse_profiler(bytes: &[u8]) -> Result<Vec<Sample>, Error> {
     let body = input(bytes)?.trim();
     let wrapped;
@@ -333,6 +358,7 @@ pub fn parse_profiler(bytes: &[u8]) -> Result<Vec<Sample>, Error> {
     let objects: Vec<Value> = serde_json::from_str(body).map_err(|error| Error::Json {
         line: error.line(),
         column: error.column(),
+        help: "Re-record with a pw-profiler version or producer that can JSON-escape node names.",
     })?;
     let mut frames = Vec::<Sample>::new();
     let mut clock = None;

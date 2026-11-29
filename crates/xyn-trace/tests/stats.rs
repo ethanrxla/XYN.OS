@@ -122,3 +122,23 @@ fn size_limit_matches_graph_parser() {
     );
     assert_eq!(stats::parse_top(&oversized).unwrap_err(), Error::TooLarge);
 }
+
+#[test]
+fn profiler_accepts_escaped_names_and_explains_invalid_json() {
+    let name = r#"Driver "A" \ monitor"#;
+    let graph = Graph::parse(
+        &serde_json::to_vec(&json!([
+            {"id":20,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":name}}}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let escaped =
+        stats::parse_profiler(include_bytes!("fixtures/profiler-escaped.json-stream")).unwrap();
+    let mut history = History::default();
+    history.record(&graph, &escaped[0]);
+    assert_eq!(history.readings(&NodeKey::named(name)).count(), 1);
+    let error = stats::parse_profiler(include_bytes!("fixtures/profiler-unescaped.json-stream"))
+        .unwrap_err();
+    assert!(error.to_string().contains("JSON-escape node names"));
+}
