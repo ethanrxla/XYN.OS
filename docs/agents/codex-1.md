@@ -37,3 +37,8 @@ Effect chain edits retain stable instance IDs and use zero-based processing slot
 - Rust 1.99.1 passed workspace fmt, Clippy with warnings denied, locked build and locked tests (29 passed, zero failed, one FFmpeg fixture test skipped by default). The separate locked FFmpeg fixture run passed for FLAC, MP3 with and without gapless metadata, and Ogg Vorbis, including truncation cases. The isolated 32 MiB WAV import measured 98,586 bytes of peak heap against a 4 MiB test limit. The generated WAV and AIFF fixtures and all waveform reference comparisons passed.
 - Locked dependencies include Symphonia 0.6.1 (MPL-2.0, compatible secondary licences available under section 3.3), sha2 0.10.9 and tempfile 3.27.0 (MIT options). All remaining new locked packages offer a compatible MIT option. FFmpeg generates test fixtures locally.
 - Pending: Claude runs scripts/check and opens the stacked draft PR for architect review. Roll back by reverting the implementation commit. Block A ends here.
+
+### Chain 18 done
+
+- Branch `codex/c1-media-export`, stacked on 17. Implementation `492d40e` in xyn-media and Cargo.lock. Streaming Rubato conversion supplies project-rate samples. Atomic WAV export supports 16-bit, 24-bit and float32, with optional digital-silence tail, default TPDF for integer output and a full-scale overage report.
+- Rust 1.99.1 passed formatting, Clippy with warnings denied and 33 locked workspace tests. The separate compressed FFmpeg fixture passed. Rubato 0.16.2 and num-integer offer MIT-compatible terms. Pending: Claude runs scripts/check and opens the stacked draft PR.
