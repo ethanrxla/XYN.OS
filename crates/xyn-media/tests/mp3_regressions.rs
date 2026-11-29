@@ -163,3 +163,19 @@ fn legacy_short_waveform_is_rebuilt() {
     );
     assert_eq!(&fs::read(cache).unwrap()[4..8], &2_u32.to_le_bytes());
 }
+
+#[test]
+#[ignore = "requires FFmpeg"]
+fn appended_id3_frame_like_bytes_are_invisible_to_decoder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("art.mp3");
+    let mut audio = cbr_fixture(&path);
+    let frames = decode_file(&path, |_, _| Ok(())).unwrap().frames;
+    let mut body = vec![0; 384];
+    body[..4].copy_from_slice(&[0xff, 0xfe, 0x84, 0xc0]); // MPEG-1 Layer I
+    audio.extend(b"ID3\x04\x00\x10\x00\x00\x03\x00");
+    audio.extend(body);
+    audio.extend(b"3DI\x04\x00\x10\x00\x00\x03\x00");
+    fs::write(&path, audio).unwrap();
+    assert_eq!(decode_file(&path, |_, _| Ok(())).unwrap().frames, frames);
+}
