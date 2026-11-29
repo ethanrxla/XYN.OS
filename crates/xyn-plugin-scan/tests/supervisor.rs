@@ -875,4 +875,20 @@ fn sandbox_accepts_normal_umask() {
         "{:?}",
         supervisor.result(&path)
     );
+    let staged = dir.0.join("verified.clap");
+    fs::write(&staged, "success").unwrap();
+    let candidate = xyn_plugin_scan::discovery::discover(
+        std::slice::from_ref(&dir.0),
+        xyn_plugin_scan::discovery::Limits {
+            max_depth: 1,
+            max_entries: 8,
+            max_file_bytes: 1024,
+            max_moduleinfo_bytes: 1024,
+        },
+    )
+    .unwrap()
+    .pop()
+    .unwrap();
+    supervisor.retry_verified(&staged, candidate.hash).unwrap();
+    assert!(matches!(done(&supervisor, &staged), Status::Succeeded(_)));
 }
