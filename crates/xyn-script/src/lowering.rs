@@ -172,7 +172,7 @@ struct Planner<'a, F> {
     bindings: &'a Bindings,
     ids: F,
     used: BTreeSet<String>,
-    aliases: BTreeMap<&'a str, String>,
+    aliases: BTreeMap<String, String>,
     edits: Vec<TransactionCommand>,
     deadline: Instant,
 }
@@ -211,7 +211,11 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
         match &statement.kind {
             StatementKind::Let { name, value } => {
                 let track = self.track(value)?;
-                if self.aliases.insert(name, track).is_some() {
+                if self
+                    .aliases
+                    .insert(name.to_ascii_lowercase(), track)
+                    .is_some()
+                {
                     return Err(at(statement.span, "track alias is already bound"));
                 }
                 Ok(())
@@ -281,13 +285,15 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
         Ok(id.clone())
     }
 
+    /// Normalize identifier aliases in O(identifier bytes), then look them up in
+    /// O(log aliases) comparisons before scanning track labels.
     fn track(&mut self, expr: &Expr<'_>) -> Result<String, LowerError> {
         match &expr.kind {
             ExprKind::Identifier(name) => {
                 if let Some(slot) = channel_slot(name, "channel") {
                     return self.slot(slot, expr.span);
                 }
-                if let Some(track) = self.aliases.get(name) {
+                if let Some(track) = self.aliases.get(&name.to_ascii_lowercase()) {
                     return Ok(track.clone());
                 }
                 self.named_track(name, expr.span)

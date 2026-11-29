@@ -266,3 +266,39 @@ fn aliases_and_calls_match_and_limits_reject_unavailable_operations() {
         ErrorCode::RevisionConflict
     );
 }
+
+#[test]
+fn aliases_resolve_ascii_case_insensitively_before_track_names() {
+    let (mut session, bindings) = setup();
+    let before = snapshot(&mut session);
+    let request = script(
+        "let KICK = channel8\nkick.compress(threshold=-24db)",
+        &before,
+        &bindings,
+        "alias",
+    );
+    assert_eq!(session.dispatch(request).status, Status::Applied);
+    let after = snapshot(&mut session).result.unwrap();
+    assert_eq!(after["tracks"][uuid(1)]["effects"], json!({}));
+    assert_eq!(
+        after["tracks"][uuid(2)]["effects"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn aliases_reject_names_that_differ_only_by_ascii_case() {
+    let (mut session, bindings) = setup();
+    let duplicate = lower(
+        "let KICK = channel8\nlet kick = channel2\nkick.compress(threshold=-24db)",
+        &snapshot(&mut session),
+        &bindings,
+        "duplicate".into(),
+        || uuid(100),
+    )
+    .unwrap_err();
+    assert!(duplicate.message.contains("track alias is already bound"));
+}
