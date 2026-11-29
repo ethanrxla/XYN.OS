@@ -89,17 +89,36 @@ impl Drop for LocalListener {
     }
 }
 
-/// Read and dispatch a bounded native request and return its response.
+/// O(frame size) control-thread framing, plus dispatch. Malformed frames get
+/// one structured response and the caller can keep accepting clients.
 pub fn serve_client<E: EngineControl>(
     mut stream: UnixStream,
     session: &mut Session<E>,
 ) -> io::Result<()> {
-    let frame = read_frame(&mut stream)?;
+    let frame = match read_frame(&mut stream) {
+        Ok(frame) => frame,
+        Err(err) => {
+            let code = match err.kind() {
+                io::ErrorKind::InvalidData => ErrorCode::ResourceLimit,
+                io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::TimedOut
+                | io::ErrorKind::WouldBlock => ErrorCode::InvalidArgument,
+                _ => return Err(err),
+            };
+            let response = session.failed(
+                String::new(),
+                error(code, "invalid or incomplete request frame"),
+            );
+            return write_frame(&mut stream, &response);
+        }
+    };
     let response = match decode_request(&frame) {
         Ok(request) => session.dispatch(request),
         Err(err) => {
             let code = match err {
-                DecodeError::TooLarge(_) => ErrorCode::ResourceLimit,
+                DecodeError::TooLarge(_) | DecodeError::StructuralLimit(_) => {
+                    ErrorCode::ResourceLimit
+                }
                 DecodeError::Malformed(_) => ErrorCode::InvalidArgument,
                 DecodeError::UnsupportedVersion(_) => ErrorCode::Unsupported,
             };
@@ -113,7 +132,9 @@ pub fn serve_client<E: EngineControl>(
 pub fn call(path: &Path, request: &Request) -> io::Result<Response> {
     let mut stream = UnixStream::connect(path)?;
     write_frame(&mut stream, request)?;
-    serde_json::from_slice(&read_frame(&mut stream)?).map_err(io::Error::other)
+    let response = read_frame(&mut stream)?;
+    xyn_protocol::check_response_json_limits(&response).map_err(io::Error::other)?;
+    serde_json::from_slice(&response).map_err(io::Error::other)
 }
 
 fn read_frame(stream: &mut UnixStream) -> io::Result<Vec<u8>> {
