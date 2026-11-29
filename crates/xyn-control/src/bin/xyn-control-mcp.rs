@@ -11,5 +11,5 @@ fn main() -> io::Result<()> {
             "usage: xyn-control-mcp [absolute-socket-path]",
         ));
     };
-    xyn_control::mcp::serve(&socket, io::stdin().lock(), io::stdout())
+    xyn_control::mcp::serve_stdio(&socket)
 }

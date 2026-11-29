@@ -633,3 +633,93 @@ fn native_client_rejects_a_response_one_item_over_its_limit() {
     );
     handle.join().unwrap();
 }
+
+#[test]
+fn mcp_exits_with_a_stalled_stdout_reader() {
+    use std::os::fd::OwnedFd;
+    use std::process::{Command as Process, Stdio};
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!("xyn-mcp-stalled-{}", std::process::id()));
+    let listener = unix::LocalListener::bind(&dir).unwrap();
+    let path = listener.path().to_owned();
+    let (output, stdout) = UnixStream::pair().unwrap();
+    output
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let probe = stdout.try_clone().unwrap();
+    let mut child = Process::new(env!("CARGO_BIN_EXE_xyn-control-mcp"))
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::from(OwnedFd::from(stdout)))
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(output);
+    for message in [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"xyn_events_subscribe"}}),
+    ] {
+        writeln!(input, "{message}").unwrap();
+    }
+    let mut session = Session::new(MockEngine::default());
+    unix::serve_client(listener.accept().unwrap(), &mut session).unwrap();
+    for id in [1, 2] {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut output, &mut line).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["id"], id);
+    }
+    for index in 1..=16 {
+        assert_eq!(
+            session
+                .dispatch(request(
+                    format!("seed-{index}"),
+                    "track.create",
+                    json!({"trackId":id(index),"name":"Seed"})
+                ))
+                .status,
+            Status::Applied
+        );
+    }
+    for change in 0..256 {
+        let commands: Vec<_> = (1..=16).map(|index| json!({
+            "command":"track.set","args":{"trackId":id(index),"gainDb":-f64::from(change % 30)}
+        })).collect();
+        let mut batch = request(
+            format!("batch-{change}"),
+            "project.transaction",
+            json!({"commands":commands}),
+        );
+        batch.transaction_id = Some(format!("t-{change}"));
+        assert_eq!(session.dispatch(batch).status, Status::Applied);
+    }
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    assert_eq!(
+        poll(
+            &mut [PollFd::new(&probe, PollFlags::OUT)],
+            Some(&Timespec {
+                tv_sec: 0,
+                tv_nsec: 0
+            })
+        )
+        .unwrap(),
+        0
+    );
+    drop(input);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let exited = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status.success();
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    drop(listener);
+    std::fs::remove_dir(dir).unwrap();
+    assert!(exited, "bridge hung waiting for the notification writer");
+}

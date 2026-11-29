@@ -1,5 +1,7 @@
 //! MCP stdio mapping into the same versioned Unix Control API.
 
+mod output;
+
 use std::io::{self, BufRead, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -47,11 +49,21 @@ impl Drop for NotificationPump<'_> {
     }
 }
 
+/// Run the stdio bridge with an absolute per-line deadline on stdout.
+pub fn serve_stdio(socket: &Path) -> io::Result<()> {
+    serve(
+        socket,
+        io::stdin().lock(),
+        output::TimedOutput::new(io::stdout())?,
+    )
+}
+
 /// Run a local MCP bridge. Each line takes O(bytes) input processing and at
 /// most MAX_MESSAGE_BYTES + 1 bytes of framing storage. Oversized lines are
 /// discarded through their delimiter to recover for the next message.
+/// An in-process output sink must return or fail in bounded time.
 pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
-    let output = Mutex::new(output);
+    let output = Mutex::new(Some(output));
     thread::scope(|scope| {
         let mut pump = None;
         let mut phase = Phase::default();
@@ -148,13 +160,19 @@ pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) 
     })
 }
 
-fn write_response(output: &Mutex<impl Write>, response: &Value) -> io::Result<()> {
+fn write_response(output: &Mutex<Option<impl Write>>, response: &Value) -> io::Result<()> {
+    let mut line = serde_json::to_vec(response).map_err(io::Error::other)?;
+    line.push(b'\n');
     let mut output = output
         .lock()
         .map_err(|_| io::Error::other("MCP output lock poisoned"))?;
-    serde_json::to_writer(&mut *output, response).map_err(io::Error::other)?;
-    output.write_all(b"\n")?;
-    output.flush()
+    let writer = output.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+    let result = writer.write_all(&line).and_then(|()| writer.flush());
+    if result.is_err() {
+        // An incomplete line cannot be resumed with a different message.
+        output.take();
+    }
+    result
 }
 
 fn dispatch(

@@ -107,7 +107,9 @@ one event at a time, so a blocked output uses the native queue and resync rule.
 A native event read error ends the subscription and sends a terminal
 notification with level `error` and data code `EVENT_STREAM_ERROR`. A new
 subscription call replaces the previous filter and releases its native slot
-before retrying a subscriber-limit response.
+before retrying a subscriber-limit response. Stdio writes have a one-second
+deadline per JSON line. A failed write disables further output and stops
+the subscription so EOF can shut down the bridge.
 
 ### Transport and integration
 
