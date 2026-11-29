@@ -9,11 +9,11 @@ use xyn_protocol::{
 use crate::{
     checkpoint,
     project::{Project, error},
-    storage::{MAX_CHECKPOINT_BYTES, MAX_JOURNAL_BYTES, ProjectFileAccess},
+    storage::{MAX_CHECKPOINT_FILE_BYTES, MAX_JOURNAL_BYTES, ProjectFileAccess},
 };
 
 const MAX_RECORDS: usize = 4096;
-const MAX_RECORD_BYTES: usize = MAX_CHECKPOINT_BYTES + 1024;
+const MAX_RECORD_BYTES: usize = MAX_CHECKPOINT_FILE_BYTES + 1024;
 // Check a joined pair of maximum-size records without hashing arbitrary tails.
 const MAX_CHECKSUM_FRAME_BYTES: usize = 2 * MAX_RECORD_BYTES;
 
@@ -73,6 +73,7 @@ pub(crate) struct Journal {
     records: usize,
     prefix_checksum: u32,
     write_failed: bool,
+    recovery_incomplete: bool,
 }
 
 pub(crate) struct Recovery {
@@ -136,6 +137,7 @@ impl Journal {
             records: 0,
             prefix_checksum: 0,
             write_failed: false,
+            recovery_incomplete: false,
         }
     }
 
@@ -160,12 +162,23 @@ impl Journal {
         })
     }
 
+    pub fn check_recovery_complete(&self) -> Result<(), Error> {
+        if self.recovery_incomplete {
+            return Err(error(
+                ErrorCode::IoError,
+                "journal recovery is incomplete; save a copy at a new path",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn mark_write_failed(&mut self) {
         self.write_failed = true;
     }
 
     /// O(edit bytes) plus one bounded checksum and serialization. Run before engine apply.
     pub fn prepare(&self, revision: u64, edit: Edit<&Project>) -> Result<Vec<u8>, Error> {
+        self.check_recovery_complete()?;
         if self.write_failed {
             return Err(error(
                 ErrorCode::IoError,
@@ -253,7 +266,7 @@ impl Journal {
                     ));
                     trim_tail = !failure.preserve;
                     if failure.preserve {
-                        self.mark_write_failed();
+                        self.recovery_incomplete = true;
                     }
                     break;
                 }

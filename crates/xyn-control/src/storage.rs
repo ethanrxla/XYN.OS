@@ -22,10 +22,11 @@ const TEMP_PREFIX: &str = ".xyn-save-";
 const LOCK_DIRECTORY: &str = ".xyn-locks";
 const JOURNAL_DIRECTORY: &str = ".xyn-journals";
 const MAX_ASSET_BYTES: u64 = 1 << 30;
-/// Canonical project model budget, independent of the 1 MiB native frame.
+/// Canonical project content budget excluding fixed-width note IDs.
 pub const MAX_CHECKPOINT_BYTES: usize = 2 * 1024 * 1024;
-/// A stored checkpoint includes up to 256 bytes for schema, revision and journal coverage.
-pub const MAX_CHECKPOINT_FILE_BYTES: usize = MAX_CHECKPOINT_BYTES + 256;
+/// Each legacy note needs more bytes than its stable ID adds. Doubling the
+/// content ceiling covers all note IDs, with 256 bytes for the envelope.
+pub const MAX_CHECKPOINT_FILE_BYTES: usize = 2 * MAX_CHECKPOINT_BYTES + 256;
 pub(crate) const MAX_JOURNAL_BYTES: usize = 32 * MAX_MESSAGE_BYTES;
 
 /// Host-supplied storage accessed only by the control thread. Implementations

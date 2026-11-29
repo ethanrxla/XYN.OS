@@ -225,7 +225,7 @@ pub(crate) fn check_open_model_size(project: &Project) -> Result<(), Error> {
 pub(crate) fn check_history_size(project: &Project) -> Result<(), Error> {
     let model =
         serde_json::to_vec(project).map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
-    if model.len() > MAX_CHECKPOINT_BYTES {
+    if model.len() - project.note_id_storage_bytes() > MAX_CHECKPOINT_BYTES {
         return Err(error(
             ErrorCode::ResourceLimit,
             "project model exceeds size limit",

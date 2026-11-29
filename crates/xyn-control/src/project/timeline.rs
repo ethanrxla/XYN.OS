@@ -34,6 +34,16 @@ pub(super) struct Clip {
 }
 
 impl Project {
+    /// O(patterns). Stable note UUIDs add exactly 48 bytes per validated note.
+    pub(crate) fn note_id_storage_bytes(&self) -> usize {
+        const NOTE_ID_BYTES: usize = b",\"noteId\":\"00000000-0000-0000-0000-000000000000\"".len();
+        self.patterns
+            .values()
+            .map(|pattern| pattern.notes.len())
+            .sum::<usize>()
+            * NOTE_ID_BYTES
+    }
+
     /// O(steps + log patterns) time including initialization.
     pub(super) fn create_pattern(&mut self, args: &PatternCreate) -> Result<(), Error> {
         validate_id(&args.pattern_id)?;

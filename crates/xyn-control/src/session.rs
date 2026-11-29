@@ -568,6 +568,9 @@ impl<E: EngineControl> Session<E> {
     /// O(model bytes) serialization plus atomic replacement and journal I/O.
     /// An existing destination also requires bounded checkpoint parsing and model validation.
     fn save_project(&mut self, active: &mut ActiveFile) -> Result<Option<Value>, Error> {
+        if let Some(journal) = &active.journal {
+            journal.check_recovery_complete()?;
+        }
         match active.files.read_checkpoint() {
             Ok(bytes) if checkpoint::decode(&bytes).is_ok() => {}
             Ok(_) => {
