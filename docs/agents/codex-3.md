@@ -173,3 +173,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - No dependency changes. Managed WAVs use atomic no-clobber publication so withdrawal cannot overwrite a prior export. Consent is rechecked after publication and directory sync. The fake fixtures do not exercise a production filesystem or live capture.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PRs for review.
 - Roll back by reverting the notes and consent commits newest first. Revert the scanner fix and its staging follow-ups on the affected branches if needed.
+
+## Prompt 21 — done
+
+- Branch codex/c3-recall-timeline. Implementation 2714a14.
+- Rust 1.99.1. cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings and cargo test --workspace --locked passed under umask 022. The workspace ran 241 passing tests with 0 failures and 1 ignored.
+- Reused sha2 0.10.9 (MIT OR Apache-2.0) for exact PCM24 WAV hashing. No new locked external package. Synthetic blocks exercise wrapped viewport gaps, block snapping and exact trim, grant and generation rechecks, and sampler metadata. The caller supplies the project-relative asset path.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
