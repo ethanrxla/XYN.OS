@@ -44,3 +44,106 @@ namespace. Source classification uses stream roles, device properties,
 stable names and the adapter's `xyn.source.kind`. Sensitive classifications
 take precedence. A direct Recall connection from a microphone, communication
 stream or unclassified source requires consent bound to the full source key.
+
+## Graph API
+
+- `Graph::parse` reads up to `MAX_DUMP_BYTES` (1 MiB), with 512 bytes per
+  stable identity property. Unknown object types and properties are
+  ignored. `DumpError` reports TooLarge, JSON line/column or object index
+  and field. `ObjectError` distinguishes Invalid, Duplicate and
+  MissingReference. Parse costs O(input bytes + objects log objects).
+- `NodeKey::named` and `NodeKey::at_path` construct single-property keys.
+  `PortKey` adds `Direction` (Input or Output) and the stable port name.
+  `LinkKey` holds one output and one input. `Graph::nodes`, `ports`,
+  `links`, `ambiguous_nodes` and `ambiguous_links` borrow ordered maps.
+  `Node` holds description, media class, rate, owner, source classification
+  and Recall status. `Port` holds `Media` (Audio, Midi, Control, Unknown),
+  channel, positions and rate. Rates use the active `Format`, then a
+  nonzero `audio.rate`, then the parent rate for ports. `Link` holds state,
+  optional planned delay and channel map. `AmbiguousNode` holds a node and
+  its observed ports. Duplicate observations preserve multiplicity.
+- `Graph::diff` produces `GraphDiff` with `Changes<K>` for nodes, ports,
+  links, ambiguous nodes and ambiguous links. Each has added, removed
+  and changed key lists. Cost is O((old + new) log(old + new)) comparisons.
+- `Graph::validate_link` is the single-link structural check. `LinkError`
+  distinguishes UnknownPort, AmbiguousNode, WrongDirection, UnknownMedia,
+  MediaMismatch, AlreadyLinked and FeedbackCycle. Its reachability check
+  takes expected O(nodes + links).
+
+## Patch API
+
+`Graph::plan_patch` consumes a batch of `Edit::Remove` and `Edit::Add`.
+`LinkOptions` carries downmix permission, frame delay and consent. A
+`Plan` exposes `operations`, a list of `Operation` removals and additions.
+`apply_to` updates a matching in-memory snapshot and returns `StaleSnapshot`
+if the base changed. It costs O(snapshot size + operations log links).
+
+`ChannelMap` describes direct indices, mono duplication or stereo averaging.
+`ChannelError` identifies an unknown source or target layout, mismatched
+count or position, or a downmix that requires permission. `SourceKind`
+is Known, Microphone, Communication or Unknown. `PlanError` identifies a
+route or channel rejection, required consent, conflicting additions or a
+closed instantaneous cycle with its port path. Cycle work is O(nodes +
+links) to build the initial order. A forward edge needs O(1) cycle work.
+A backward edge searches and updates only the affected interval, at worst
+O(nodes + links + batch size). Input order does not change the plan.
+
+## Registry events
+
+`events::Event` supports Add, Remove, Info and Param for registry objects.
+An Info event replaces the full info object, and a Param event replaces
+one parameter. Nodes, ports and links use strong references. Client and
+device observations are optional references. `Registry::new` takes the
+pending object limit. `apply` returns an `Update` with activated, changed
+and removed IDs plus `Warning::PendingFull` or ParentRemoved when applicable.
+Removing a parent cascades through its strong references. `pending` and
+`dropped` expose bounded pending occupancy and loss totals.
+`object`, `node_key` and `objects` read active entries.
+
+Raw application uses amortized O(1) work per indexed object, plus work for
+activated or removed descendants. Exact stable notifications from
+`apply_with_diff` project and diff only connected affected components.
+This costs O(component objects log component objects + metadata bytes).
+It can approach full-snapshot cost in a fully connected graph.
+`snapshot` projects all active entries. `replay` starts a fresh registry
+from bounded JSON-lines input. `apply_log` overlays it on an existing
+registry. `EventError` exposes oversized, positioned JSON or shape errors,
+duplicate or missing IDs and underlying `DumpError`s. Replay convergence
+assumes valid dependency ordering for updates and removals, and enough
+pending capacity for the add order. Overflow can discard different events
+when the order changes.
+
+## Device policy
+
+`device::DeviceKey` uses a `HardwareId` with serial or bus path, plus
+vendor, product and profile. `DevicePolicy::observe` compares the latest
+registry and graph to its prior observations, returning decisions about
+affected streams and routes. Output holds are immediate policy decisions,
+including during recording. `set_auto_restore` stores an opt-in per
+device in memory. Same-name look-alikes require consent. Repeated
+observations do not duplicate an offer, and a flap retains missing routes.
+
+`Transport` is Idle, Playing or Recording. `DevicePolicy::configure`
+returns Configure or Deferred with `Reason::Recording` for a
+`DisruptiveChange` (SampleRate, BufferFrames or ReconfigureRoutes).
+Other `Decision` variants are HoldOutput, Restore and ConsentRequired.
+Configure is O(1). Observe uses O((objects + routes + remembered routes)
+log total) ordered index work. These decisions have no device side effects.
+
+## Diagnostic CLI and verification
+
+`xyn-trace-dump <dump> [--events log] [--plan edits] [--json]` uses local
+node and port aliases and whitelisted categories, channel counts and
+rates. It warns about missing input links and differing linked rates.
+`--diff <first> <second> [--json]` uses shared aliases within the report.
+The edits file is a JSON array of operations with `op`, `output` and
+`input`. Additions may include `allow_downmix`, positive `delay_frames`
+and a `consent` source alias. A plan preview leaves the graph unchanged.
+The report omits raw identifiers, names, host/user metadata and audio.
+
+None of these operations belong on the real-time callback. Tests use
+synthetic fixtures and independent graph checks. Run an extended
+bounded-input suite with `PROPTEST_CASES=4096 cargo test --workspace --locked`.
+The architect still needs to decide Control API exposure, authoritative
+adapter IDs and events, user consent handoff, and verification of live
+hotplug, PipeWire application and delayed-feedback protection.
