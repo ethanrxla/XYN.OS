@@ -171,7 +171,11 @@ impl<B: EngineBackend> ControlDispatcher<B> {
             status: Status::Failed,
             revision: self.project.revision,
             result: None,
-            error: Some(Error { code, message }),
+            error: Some(Error {
+                code,
+                message,
+                cycle_path: Vec::new(),
+            }),
         }
     }
 
