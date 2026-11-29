@@ -248,8 +248,13 @@ impl ScanQueue {
     pub fn reconcile(&mut self, candidates: &[crate::discovery::Candidate]) {
         let paths: std::collections::BTreeSet<_> =
             candidates.iter().map(|candidate| &candidate.path).collect();
-        self.jobs
-            .retain(|path, _| self.running.as_ref() == Some(path) || paths.contains(path));
+        self.jobs.retain(|path, _| {
+            let keep = self.running.as_ref() == Some(path) || paths.contains(path);
+            if !keep {
+                self.supervisor.forget(path);
+            }
+            keep
+        });
         self.waiting.retain(|path| self.jobs.contains_key(path));
     }
 

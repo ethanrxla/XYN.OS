@@ -302,6 +302,18 @@ impl Supervisor {
         self.state.lock().unwrap().outcomes.get(plugin).cloned()
     }
 
+    pub(crate) fn forget(&self, plugin: &Path) {
+        let mut state = self.state.lock().unwrap();
+        if state
+            .active
+            .as_ref()
+            .is_none_or(|active| active.path != plugin)
+        {
+            state.outcomes.remove(plugin);
+            state.quarantine.remove(plugin);
+        }
+    }
+
     /// O(path length). A diagnostic snapshot of the running child ID.
     pub fn child_pid(&self, plugin: &Path) -> Option<u32> {
         let state = self.state.lock().unwrap();

@@ -929,3 +929,19 @@ fn launcher_exec_denial_is_not_a_plugin_exit_or_quarantine() {
         );
     }
 }
+
+#[test]
+fn reconcile_evicts_supervisor_results_for_removed_paths() {
+    let directory = Directory::new();
+    let path = directory.fixture("bad-exit");
+    let mut queue = review_queue();
+    queue.submit(path.clone(), hash(&path));
+    eventually(|| {
+        queue.poll(0);
+        queue.scan_result(&path)
+    });
+    queue.poll(0);
+    queue.reconcile(&[]);
+    assert!(queue.status(&path).is_none());
+    assert!(queue.scan_result(&path).is_none());
+}
