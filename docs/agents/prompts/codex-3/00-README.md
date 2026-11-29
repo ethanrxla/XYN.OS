@@ -19,7 +19,8 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 | G | high | 17, 18, 19, 20 | done |
 | G2 | high | 20a | done |
 | G3 | high | 20b | running (H already ran; 20b merges into it) |
-| G4 | high | 20c | next |
+| G4 | high | 20c | running |
+| G5 | high | 20d | next |
 | H | medium | 21, 22, 23 | done (ran before G3) |
 
 Chain 3 (added 2026-11-29) is blocks F to H, run in file order. 14 is cut from `origin/codex/c3-contracts`, the end of chain 2, with `origin/main` merged in; each later prompt is cut from the one before (21 from 20a's branch after 20b).
