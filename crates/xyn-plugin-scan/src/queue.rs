@@ -54,10 +54,12 @@ struct Job {
 pub struct ScanQueue {
     supervisor: Supervisor,
     limits: Limits,
+    inspection: crate::discovery::Limits,
     jobs: BTreeMap<PathBuf, Job>,
     waiting: VecDeque<PathBuf>,
     running: Option<PathBuf>,
     starts: u32,
+    charge_running: bool,
     now: u64,
 }
 
@@ -66,12 +68,20 @@ impl ScanQueue {
         Self {
             supervisor,
             limits,
+            inspection: crate::discovery::Limits::default(),
             jobs: BTreeMap::new(),
             waiting: VecDeque::new(),
             running: None,
             starts: 0,
+            charge_running: false,
             now: 0,
         }
+    }
+
+    /// O(1). Set the limits shared with the caller's discovery pass.
+    pub fn with_inspection_limits(mut self, limits: crate::discovery::Limits) -> Self {
+        self.inspection = limits;
+        self
     }
 
     /// O(log jobs) and memory-only. A different hash discards the old attempt state.
@@ -129,11 +139,22 @@ impl ScanQueue {
     }
 
     pub fn budget_exhausted(&self) -> bool {
-        self.starts >= self.limits.batch_attempt_budget
+        self.starts
+            .saturating_add(u32::from(self.running_launched()))
+            >= self.limits.batch_attempt_budget
+    }
+
+    fn running_launched(&self) -> bool {
+        self.charge_running
+            && self
+                .running
+                .as_ref()
+                .is_some_and(|path| self.supervisor.launched(path))
     }
 
     /// Reset only the batch budget. Quarantine and ready times are retained.
     pub fn begin_batch(&mut self) {
+        self.charge_running &= !self.running_launched();
         self.starts = 0;
     }
 
@@ -145,6 +166,7 @@ impl ScanQueue {
                 self.supervisor.status(path),
                 Some(Status::Running | Status::Cancelling) | None
             ) {
+                self.starts += u32::from(self.running_launched());
                 let path = self.running.take().unwrap();
                 self.complete(path);
             } else {
@@ -164,13 +186,16 @@ impl ScanQueue {
                 self.waiting.push_back(path);
                 continue;
             }
-            self.starts += 1;
-            match self.supervisor.retry_verified(&path, job.hash) {
+            match self
+                .supervisor
+                .retry_verified_with_limits(&path, job.hash, self.inspection)
+            {
                 Ok(()) => {
                     job.status = QueueStatus::Running {
                         attempts: attempts + 1,
                     };
                     self.running = Some(path);
+                    self.charge_running = true;
                 }
                 Err(error) => job.status = QueueStatus::StartFailed(error),
             }
@@ -248,8 +273,13 @@ impl ScanQueue {
     pub fn reconcile(&mut self, candidates: &[crate::discovery::Candidate]) {
         let paths: std::collections::BTreeSet<_> =
             candidates.iter().map(|candidate| &candidate.path).collect();
-        self.jobs
-            .retain(|path, _| self.running.as_ref() == Some(path) || paths.contains(path));
+        self.jobs.retain(|path, _| {
+            let keep = self.running.as_ref() == Some(path) || paths.contains(path);
+            if !keep {
+                self.supervisor.forget(path);
+            }
+            keep
+        });
         self.waiting.retain(|path| self.jobs.contains_key(path));
     }
 
@@ -302,6 +332,10 @@ impl ScanQueue {
             Status::Succeeded(manifest) => QueueStatus::Succeeded(manifest),
             Status::Cancelled => QueueStatus::Cancelled,
             Status::Changed => QueueStatus::Changed,
+            Status::PreparationFailed(failure) => {
+                QueueStatus::StartFailed(StartError::Stage(failure))
+            }
+            Status::LaunchFailed { errno } => QueueStatus::StartFailed(StartError::Exec { errno }),
             Status::Quarantined(reason) => {
                 if attempts < self.limits.max_attempts
                     && matches!(reason, Failure::Crash { .. } | Failure::Timeout)
