@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use xyn_protocol::{
-    AssetRegister, AudioClipFade, AudioClipPlace, AudioClipSplit, AudioClipTrim, Error, ErrorCode,
-    Fade, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE,
+    AssetRegister, AudioClipFade, AudioClipPlace, AudioClipSplit, AudioClipTrim, AudioFades, Error,
+    ErrorCode, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE,
 };
 
 use super::{Project, TrackKind, error, invalid, require_space, validate_id};
@@ -28,16 +28,7 @@ pub(super) struct AudioClip {
     pub(super) start_sample: u64,
     pub(super) offset_samples: u64,
     pub(super) length_samples: u64,
-    fades: Option<Fades>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Fades {
-    start_sample: u64,
-    end_sample: u64,
-    fade_in: Option<Fade>,
-    fade_out: Option<Fade>,
+    pub(super) fades: Option<AudioFades>,
 }
 
 impl Project {
@@ -93,7 +84,7 @@ impl Project {
                 start_sample: args.start_sample,
                 offset_samples: args.offset_samples,
                 length_samples: args.length_samples,
-                fades: None,
+                fades: args.fades,
             },
         )?;
         self.validate_clip_ranges(None)
@@ -148,7 +139,7 @@ impl Project {
         clip.fades = if args.fade_in.is_none() && args.fade_out.is_none() {
             None
         } else {
-            Some(Fades {
+            Some(AudioFades {
                 start_sample: clip.offset_samples,
                 end_sample: clip.offset_samples + clip.length_samples,
                 fade_in: args.fade_in,

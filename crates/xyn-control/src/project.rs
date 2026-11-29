@@ -5,6 +5,7 @@ mod automation;
 mod mixer;
 mod scenes;
 mod timeline;
+pub(crate) use scenes::LaunchedSource;
 pub(crate) use timeline::generated_note_id;
 
 use std::collections::{BTreeMap, BTreeSet};

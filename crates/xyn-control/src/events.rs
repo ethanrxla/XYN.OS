@@ -181,7 +181,6 @@ impl Events {
             self.ring.pop_front();
         }
         self.ring.push_back(Arc::clone(&event));
-        self.position.set(&event);
         event
     }
 
@@ -198,6 +197,7 @@ impl Events {
         let coalesce = is_gain && gain == self.previous_gain;
         self.previous_gain = gain;
         let event = self.push(revision, kind, payload);
+        self.position.set(&event);
         self.subscribers.retain_mut(|subscriber| {
             let Some(target) = subscriber.outbox.upgrade() else {
                 return false;
@@ -225,6 +225,9 @@ impl Events {
                 .set([Arc::clone(&project), Arc::clone(&boundary)]);
             outbox.notify();
         }
+        // A reader must be able to see its terminal pair before it can
+        // observe a global overflow cursor at or past this boundary.
+        self.position.set(&boundary);
     }
 
     /// O(replay length + subscribers). Registration and replay capture happen
@@ -315,23 +318,22 @@ impl Subscription {
 
     /// O(1) normally, O(discarded events) on overflow or a project boundary.
     pub fn next(&mut self) -> Delivery {
-        if !self.closing
-            && let Some(pair) = self.outbox.opening.get()
-        {
-            self.replay = pair.iter().map(Arc::clone).collect();
-            self.closing = true;
-        }
-        if self.closing {
-            return self
-                .replay
-                .pop_front()
-                .map_or(Delivery::Closed, Delivery::Event);
-        }
-        if self.outbox.closed.load(SeqCst) {
-            return Delivery::Closed;
-        }
-
         loop {
+            if !self.closing
+                && let Some(pair) = self.outbox.opening.get()
+            {
+                self.replay = pair.iter().map(Arc::clone).collect();
+                self.closing = true;
+            }
+            if self.closing {
+                return self
+                    .replay
+                    .pop_front()
+                    .map_or(Delivery::Closed, Delivery::Event);
+            }
+            if self.outbox.closed.load(SeqCst) {
+                return Delivery::Closed;
+            }
             let event = if self.outbox.overflow.load(SeqCst) {
                 self.replay.clear();
                 // The producer skips deltas until the old backlog is dropped.
@@ -343,6 +345,9 @@ impl Subscription {
                     .pop_front()
                     .or_else(|| self.queue.pop().ok().and_then(PendingEvent::take))
             };
+            if self.outbox.opening.get().is_some() {
+                continue;
+            }
             match event {
                 Some(event) if self.delivered.is_none_or(|last| last < event.sequence) => {
                     self.delivered = Some(event.sequence);
@@ -429,6 +434,25 @@ mod tests {
         assert_eq!(take(&mut replay).sequence, 2);
         events.publish(3, EventKind::Model, json!(-9), gesture());
         assert_eq!(take(&mut subscriber).sequence, 3);
+    }
+
+    #[test]
+    fn overflow_cannot_overtake_a_project_boundary_being_published() {
+        let mut events = Events::default();
+        let mut reader = events.subscribe(args(None), 0).unwrap();
+        for revision in 1..=257 {
+            events.publish(revision, EventKind::Model, Value::Null, None);
+        }
+        // Pause project publication after adding both retained events, before
+        // the control thread makes its terminal pair visible to this reader.
+        let project = events.push(258, EventKind::Project, Value::Null);
+        let boundary = events.push(258, EventKind::Resync, Value::Null);
+        let overflow = take(&mut reader);
+        assert_eq!((overflow.kind, overflow.sequence), (EventKind::Resync, 257));
+        reader.outbox.opening.set([project, boundary]).unwrap();
+        assert_eq!(take(&mut reader).sequence, 258);
+        assert_eq!(take(&mut reader).sequence, 259);
+        assert!(matches!(reader.next(), Delivery::Closed));
     }
 
     #[test]

@@ -348,3 +348,255 @@ fn scenes_are_saved_and_migrated_separately_from_launch_state() {
     drop(session);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn schema_eight_at_the_legacy_limit_accepts_empty_scene_metadata() {
+    const LEGACY_LIMIT: usize = 2 * 1024 * 1024;
+    let folder = std::env::temp_dir().join(format!("xyn-schema8-budget-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let mut model: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/c2-schema7-budget.json"
+    ))
+    .unwrap();
+    let mut remaining = LEGACY_LIMIT - serde_json::to_vec(&model).unwrap().len();
+    let assets = model["assets"].as_object_mut().unwrap();
+    for index in 0..1024 {
+        let sha = format!("{index:064x}");
+        let mut asset = json!({"path":"samples/x","sampleRate":48000,"frames":1});
+        let overhead = sha.len()
+            + 3
+            + serde_json::to_vec(&asset).unwrap().len()
+            + usize::from(!assets.is_empty());
+        if remaining < overhead {
+            break;
+        }
+        let width = (remaining - overhead).min(4000);
+        asset["path"] = format!("samples/x{}", "x".repeat(width)).into();
+        assets.insert(sha, asset);
+        remaining -= overhead + width;
+    }
+    model["tracks"]["00000000-0000-0000-0000-000000000000"]["name"] =
+        format!("Master{}", "x".repeat(remaining)).into();
+    assert_eq!(serde_json::to_vec(&model).unwrap().len(), LEGACY_LIMIT);
+    let checkpoint = folder.join("legacy.json");
+    std::fs::write(
+        &checkpoint,
+        json!({"schemaVersion":8,"revision":0,"project":model}).to_string(),
+    )
+    .unwrap();
+    let mut session = Session::new(Engine::default())
+        .with_project_store(RootedProjectStore::new(&folder).unwrap());
+    apply(
+        &mut session,
+        "open-limit",
+        "project.open",
+        json!({"path":"legacy.json"}),
+    );
+    apply(
+        &mut session,
+        "save-limit",
+        "project.save",
+        json!({"path":"legacy.json"}),
+    );
+    let saved: Value = serde_json::from_slice(&std::fs::read(&checkpoint).unwrap()).unwrap();
+    assert_eq!(saved["project"]["scenes"], json!({}));
+    assert_eq!(saved["project"]["sceneOrder"], json!([]));
+    assert_eq!(saved["project"]["assets"], model["assets"]);
+    apply(
+        &mut session,
+        "reopen-limit",
+        "project.open",
+        json!({"path":"legacy.json"}),
+    );
+    drop(session);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn deleting_a_track_discards_its_launches_through_undo_and_redo() {
+    let mut session = setup(Engine::default());
+    apply(
+        &mut session,
+        "side-slot",
+        "slot.set",
+        json!({"sceneId":SCENE,"trackId":SIDE,"content":{"kind":"pattern","patternId":PATTERN}}),
+    );
+    apply(
+        &mut session,
+        "play",
+        "session.launchScene",
+        json!({"sceneId":SCENE,"quantum":"none"}),
+    );
+    apply(
+        &mut session,
+        "remove",
+        "track.remove",
+        json!({"trackId":TRACK}),
+    );
+    apply(&mut session, "undo-remove", "project.undo", json!({}));
+    let restored = apply(&mut session, "restored", "session.get", json!({}));
+    apply(&mut session, "redo-remove", "project.redo", json!({}));
+    apply(&mut session, "seek", "transport.seek", json!({"tick":240}));
+    apply(
+        &mut session,
+        "capture",
+        "session.capture",
+        json!({"sinceTick":0,"clipIds":[CAPTURE]}),
+    );
+    let model = apply(&mut session, "project", "project.get", json!({}));
+    assert_eq!(model["clips"][CAPTURE]["trackId"], SIDE);
+    assert!(restored["tracks"].get(TRACK).is_none());
+}
+
+fn audio_fixture(test: &str, rate: u32) -> (std::path::PathBuf, Session<Engine>) {
+    use sha2::{Digest, Sha256};
+    const SOURCE: &str = "00000000-0000-4000-8000-000000000007";
+    let dir = std::env::temp_dir().join(format!("xyn-scene-audio-{test}-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let sample = b"mock-audio-fixture";
+    std::fs::write(dir.join("source.wav"), sample).unwrap();
+    let hash = format!("{:x}", Sha256::digest(sample));
+    let mut session =
+        setup(Engine::default()).with_project_store(RootedProjectStore::new(&dir).unwrap());
+    apply(
+        &mut session,
+        "asset",
+        "asset.register",
+        json!({"sha256":hash,"path":"source.wav","sampleRate":rate,"frames":100_000}),
+    );
+    apply(
+        &mut session,
+        "source",
+        "audioClip.place",
+        json!({
+            "clipId":SOURCE,"trackId":TRACK,"assetSha256":hash,"startSample":60_000,
+            "offsetSamples":150,"lengthSamples":2000
+        }),
+    );
+    apply(
+        &mut session,
+        "audio-slot",
+        "slot.set",
+        json!({
+            "sceneId":SECOND,"trackId":TRACK,"content":{"kind":"audioClip","clipId":SOURCE}
+        }),
+    );
+    (dir, session)
+}
+
+#[test]
+fn capture_uses_bounds_acknowledged_at_launch_before_source_trim() {
+    const SOURCE: &str = "00000000-0000-4000-8000-000000000007";
+    let (dir, mut session) = audio_fixture("trim", 48_000);
+    apply(
+        &mut session,
+        "launch",
+        "session.launchScene",
+        json!({"sceneId":SECOND,"quantum":"none"}),
+    );
+    apply(
+        &mut session,
+        "trim",
+        "audioClip.trim",
+        json!({"clipId":SOURCE,"offsetSamples":400,"lengthSamples":900}),
+    );
+    apply(&mut session, "seek", "transport.seek", json!({"tick":100}));
+    apply(
+        &mut session,
+        "capture",
+        "session.capture",
+        json!({"sinceTick":0,"clipIds":[CAPTURE]}),
+    );
+    let model = apply(&mut session, "project", "project.get", json!({}));
+    assert_eq!(model["audioClips"][CAPTURE]["offsetSamples"], 150);
+    assert_eq!(model["audioClips"][CAPTURE]["lengthSamples"], 2000);
+    drop(session);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mixed_capture_rounds_audio_inward_at_fractional_sample_boundaries() {
+    let (dir, mut session) = audio_fixture("rounding", 44_100);
+    let before = "00000000-0000-4000-8000-000000000008";
+    let after = "00000000-0000-4000-8000-000000000009";
+    for (index, scene, tick) in [(0, SCENE, 0), (1, SECOND, 1), (2, SCENE, 2)] {
+        apply(
+            &mut session,
+            &format!("launch-{index}"),
+            "session.launchScene",
+            json!({"sceneId":scene,"atTick":tick,"quantum":"none"}),
+        );
+    }
+    apply(&mut session, "seek", "transport.seek", json!({"tick":3}));
+    apply(
+        &mut session,
+        "capture",
+        "session.capture",
+        json!({"sinceTick":0,"clipIds":[before,CAPTURE,after]}),
+    );
+    let model = apply(&mut session, "project", "project.get", json!({}));
+    let clip = &model["audioClips"][CAPTURE];
+    assert_eq!(clip["startSample"], 23);
+    assert_eq!(clip["lengthSamples"], 22);
+    assert_eq!(model["clips"][before]["lengthTicks"], 1);
+    assert_eq!(model["clips"][after]["startTick"], 2);
+    drop(session);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn capture_preserves_launched_fade_anchors_in_journal_and_after_trim() {
+    const SOURCE: &str = "00000000-0000-4000-8000-000000000007";
+    let (dir, mut session) = audio_fixture("fades", 48_000);
+    let fades = json!({"fadeIn":{"lengthSamples":300,"curve":"equalPower"},
+        "fadeOut":{"lengthSamples":400,"curve":"linear"}});
+    let mut fade = fades.clone();
+    fade["clipId"] = SOURCE.into();
+    apply(&mut session, "fades", "audioClip.fade", fade);
+    apply(
+        &mut session,
+        "save",
+        "project.save",
+        json!({"path":"base.json"}),
+    );
+    apply(
+        &mut session,
+        "launch",
+        "session.launchScene",
+        json!({"sceneId":SECOND,"quantum":"none"}),
+    );
+    apply(
+        &mut session,
+        "clear-fades",
+        "audioClip.fade",
+        json!({"clipId":SOURCE}),
+    );
+    apply(&mut session, "seek", "transport.seek", json!({"tick":100}));
+    apply(
+        &mut session,
+        "capture",
+        "session.capture",
+        json!({"sinceTick":4,"clipIds":[CAPTURE]}),
+    );
+    let model = apply(&mut session, "project", "project.get", json!({}));
+    let mut wanted = fades;
+    wanted["startSample"] = 150.into();
+    wanted["endSample"] = 2150.into();
+    assert_eq!(model["audioClips"][CAPTURE]["fades"], wanted);
+    assert_eq!(model["audioClips"][CAPTURE]["offsetSamples"], 250);
+    drop(session);
+    let mut reopened =
+        Session::new(Engine::default()).with_project_store(RootedProjectStore::new(&dir).unwrap());
+    apply(
+        &mut reopened,
+        "reopen",
+        "project.open",
+        json!({"path":"base.json"}),
+    );
+    assert_eq!(
+        apply(&mut reopened, "recovered", "project.get", json!({}))["audioClips"][CAPTURE]["fades"],
+        wanted
+    );
+    drop(reopened);
+    std::fs::remove_dir_all(dir).unwrap();
+}

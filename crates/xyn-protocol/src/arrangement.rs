@@ -25,6 +25,8 @@ pub struct AudioClipPlace {
     pub start_sample: u64,
     pub offset_samples: u64,
     pub length_samples: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fades: Option<AudioFades>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,6 +59,16 @@ pub enum FadeCurve {
 pub struct Fade {
     pub length_samples: u64,
     pub curve: FadeCurve,
+}
+
+/// Envelope anchored to absolute source sample indices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AudioFades {
+    pub start_sample: u64,
+    pub end_sample: u64,
+    pub fade_in: Option<Fade>,
+    pub fade_out: Option<Fade>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -552,3 +552,27 @@ fn quick_note_forms_share_one_mock_service_transaction() {
         })
     );
 }
+
+#[test]
+fn a_track_named_notes_keeps_ordinary_member_calls() {
+    let (mut session, bindings) = setup();
+    let track = uuid(55);
+    let reply = direct(
+        &mut session,
+        "notes-track",
+        "track.create",
+        json!({"trackId":track,"name":"notes"}),
+    );
+    assert_eq!(reply.status, Status::Applied);
+    let before = snapshot(&mut session);
+    let reply = session.dispatch(script("notes.insert(egg)", &before, &bindings, "insert"));
+    assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    let after = snapshot(&mut session).result.unwrap();
+    assert_eq!(
+        after["tracks"][track]["effectChain"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

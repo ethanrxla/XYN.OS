@@ -26,10 +26,16 @@ const TEMP_PREFIX: &str = ".xyn-save-";
 const LOCK_DIRECTORY: &str = ".xyn-locks";
 const JOURNAL_DIRECTORY: &str = ".xyn-journals";
 const MAX_ASSET_BYTES: u64 = 1 << 30;
-/// Canonical project model budget, independent of the 1 MiB native frame.
-pub const MAX_CHECKPOINT_BYTES: usize = 2 * 1024 * 1024;
-/// A stored checkpoint includes up to 256 bytes for schema, revision and journal coverage.
-pub const MAX_CHECKPOINT_FILE_BYTES: usize = MAX_CHECKPOINT_BYTES + 256;
+const LEGACY_CONTENT_BYTES: usize = 2 * 1024 * 1024;
+const EMPTY_SCENE_FIELDS_BYTES: usize = b",\"scenes\":{},\"sceneOrder\":[]".len();
+
+/// Canonical content budget with space for the fixed scene fields,
+/// excluding fixed-width note IDs.
+pub const MAX_CHECKPOINT_BYTES: usize = LEGACY_CONTENT_BYTES + EMPTY_SCENE_FIELDS_BYTES;
+/// Each legacy note needs more bytes than its stable ID adds. Doubling the
+/// content ceiling covers all note IDs, with 256 bytes for the envelope.
+pub const MAX_CHECKPOINT_FILE_BYTES: usize =
+    2 * LEGACY_CONTENT_BYTES + EMPTY_SCENE_FIELDS_BYTES + 256;
 pub(crate) const MAX_JOURNAL_BYTES: usize = 32 * MAX_MESSAGE_BYTES;
 
 /// Host-supplied storage accessed only by the control thread. Implementations
@@ -43,6 +49,19 @@ pub trait ProjectStore: std::fmt::Debug + Send {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "project storage does not support asset verification",
+        ))
+    }
+
+    /// Verify an asset without exceeding the caller's aggregate byte budget.
+    fn verify_asset_bounded(
+        &self,
+        _path: &str,
+        _sha256: &str,
+        _remaining: &mut u64,
+    ) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "project storage does not support bounded asset verification",
         ))
     }
 
@@ -159,21 +178,46 @@ impl ProjectStore for RootedProjectStore {
 
     /// O(path length + file bytes) with bounded memory and no symlink traversal.
     fn verify_asset(&self, path: &str, sha256: &str) -> io::Result<()> {
-        let (parent, name) = self.parent(path)?;
-        let file = open_regular(&parent, name, OFlags::RDONLY)?;
-        if file.metadata()?.len() > MAX_ASSET_BYTES {
-            return Err(io::Error::new(
+        let mut remaining = MAX_ASSET_BYTES;
+        match self.verify_asset_bounded(path, sha256, &mut remaining) {
+            Err(err) if err.kind() == io::ErrorKind::FileTooLarge => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "asset exceeds 1 GiB",
-            ));
+            )),
+            result => result,
         }
-        let mut input = file.take(MAX_ASSET_BYTES + 1);
+    }
+
+    /// O(path length + remaining bytes). A single extra byte detects growth.
+    fn verify_asset_bounded(
+        &self,
+        path: &str,
+        sha256: &str,
+        remaining: &mut u64,
+    ) -> io::Result<()> {
+        let (parent, name) = self.parent(path)?;
+        let file = open_regular(&parent, name, OFlags::RDONLY)?;
+        let limit = (*remaining).min(MAX_ASSET_BYTES);
+        let too_large = || {
+            io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "asset exceeds verification byte budget",
+            )
+        };
+        if file.metadata()?.len() > limit {
+            return Err(too_large());
+        }
+        let mut input = file.take(limit + 1);
         let mut digest = Sha256::new();
         let count = io::copy(&mut input, &mut digest)?;
-        if count > MAX_ASSET_BYTES || format!("{:x}", digest.finalize()) != sha256 {
+        if count > limit {
+            return Err(too_large());
+        }
+        *remaining -= count;
+        if format!("{:x}", digest.finalize()) != sha256 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "asset size or SHA-256 does not match",
+                "asset SHA-256 does not match",
             ));
         }
         Ok(())

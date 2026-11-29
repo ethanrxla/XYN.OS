@@ -60,7 +60,7 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 ### Project files
 
-The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. Checkpoint reads and writes allow 2 MiB plus 256 bytes.
+The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. Checkpoint reads and writes allow 4 MiB plus 284 bytes.
 
 Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 10` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
@@ -104,12 +104,19 @@ MCP `xyn_events_subscribe` uses the same filter. The bridge acknowledges the
 tool call before forwarding events as `notifications/message` with level
 `info` and logger `xyn.events`. Each bridge has one subscription. It forwards
 one event at a time, so a blocked output uses the native queue and resync rule.
+A native event read error ends the subscription and sends a terminal
+notification with level `error` and data code `EVENT_STREAM_ERROR`. A new
+subscription call replaces the previous filter and releases its native slot
+before retrying a subscriber-limit response. Stdio writes have a one-second
+deadline per JSON line. A failed write disables further output and stops
+the subscription so EOF can shut down the bridge.
 
 ### Connection capabilities
 
 The owning user's native socket admits ordinary full-access requests. A client
 can send `session.restrict` as its first frame with a `capabilities` array. It
-can send further restriction frames before the application request. Each
+can send up to eight restriction frames. One three-second deadline covers
+the restriction exchange and reading the application request. Each
 restriction must be a subset of the connection's current authority. A request to
 add a missing capability is rejected and the current scope stays in effect.
 The normal request limit and event-stream behavior still apply. Scopes live
@@ -145,12 +152,17 @@ and changes include the changed field names. The diff includes up to 128
 entries and describes the full result with `total` and `truncated`.
 
 Preview runs the real transaction's staging, normalization, validation and
-size checks against a copy. Staging takes O(model bytes + input bytes + sum
+size checks against a copy, including preparing the prospective journal
+record when a project file is attached. Staging takes O(model bytes + input bytes + sum
 of edit costs), and the diff takes O(model bytes + map lookups). Failed
-validation returns the transaction's error inside the preview result. Engine
+validation returns the transaction's error inside the preview result. An
+absent or empty `commands` array returns a forecast with `wouldApply: false`,
+an empty diff and `INVALID_ARGUMENT`. Engine
 acknowledgment and journal I/O take place only during application. Preview
 leaves the active model, revision, history, journal and mutation receipts
-untouched. CLI examples include `xyn run --dry-run edit.xyn`,
+untouched. Asset registration previews hash at most 16 MiB in total per
+request. A larger verification returns `RESOURCE_LIMIT` in the forecast.
+CLI examples include `xyn run --dry-run edit.xyn`,
 `xyn --dry-run -c 'ch2 vol -6'` and `:preview ch2 vol -6` in the REPL.
 
 ### Transport and integration
@@ -282,7 +294,7 @@ Native graph commands address the master by `masterTrackId` like other UUID endp
 
 ### Checkpoint and history size
 
-The checkpoint file limit is 2 MiB plus 256 bytes. The extra bytes cover the
+The checkpoint file limit is 4 MiB plus 284 bytes. The 256 bytes cover the
 schema version, revision and full journal coverage metadata, including their
 largest encoded values. Reads, encoding and atomic writes use this file
 limit. A file above the limit fails open with `LOAD_FAILED`. Reading and
@@ -293,7 +305,8 @@ or engine restore. Parsing takes O(file bytes + object-key lookups) and linear
 space within the input bound.
 
 Open, single edits, transactions, undo, redo and journal replay use the same
-2 MiB limit for the canonical project model. The size check takes O(model
+2 MiB of canonical project content plus 28 bytes for the empty scene fields. The physical file
+budget separately covers the 48 fixed bytes per stable note ID. The size check takes O(model
 bytes). Open checks the model after migration and validation, before restoring
 the engine or repairing the journal. Read-only open follows the same rule.
 An oversized migrated model returns `RESOURCE_LIMIT` and leaves its checkpoint
@@ -302,7 +315,9 @@ and journal untouched. A staged edit that exceeds the limit returns
 
 A model at the 2 MiB limit can be saved at the attached path or a new path.
 When the journal reaches its cap, save publishes a checkpoint and clears the
-journal so edits can resume.
+journal so edits can resume. If recovery preserved an incompatible journal
+suffix, save to the attached path returns `IO_ERROR` and preserves both
+files. Save to a fresh path can keep a copy of the recovered prefix.
 
 A journal record can hold a full model plus 1024 bytes of record envelope.
 The native frame limit is 1 MiB. Larger snapshots use revision-checked
@@ -326,7 +341,9 @@ is preserved for recovery.
 ### Assets, audio clips and tempo map
 
 - `asset.register` takes canonical lowercase `sha256`, a root-relative `path`, `sampleRate` (8000–384000 Hz) and positive source `frames`. The control layer checks the actual SHA-256 of a regular file opened without symlinks or traversal under the configured project root. The path limit is 4096 bytes and file limit 1 GiB. This model preview takes audio format metadata from the host and hashes the file without decoding it. Recovery validates registry metadata and references without reading source files. An adapter must check availability and integrity before using an asset.
-- `audioClip.place` takes `clipId`, `trackId`, `assetSha256`, `startSample`, `offsetSamples` and positive `lengthSamples`. All three sample fields are in the asset's sample rate. Placement is absolute elapsed time. Trim replaces offset and length and optionally `startSample`. Split takes `atSample` relative to the clip start and two fresh IDs (`leftClipId`, `rightClipId`). It partitions the timeline and source ranges without dropping or duplicating samples.
+- `audioClip.place` takes `clipId`, `trackId`, `assetSha256`, `startSample`, `offsetSamples` and positive `lengthSamples`. All three sample fields are in the asset's sample rate. Placement is absolute elapsed time. An optional `fades` object carries the
+  existing source anchors `startSample` and `endSample` and their `fadeIn`
+  and `fadeOut` curves. Trim replaces offset and length and optionally `startSample`. Split takes `atSample` relative to the clip start and two fresh IDs (`leftClipId`, `rightClipId`). It partitions the timeline and source ranges without dropping or duplicating samples.
 - `audioClip.fade` replaces both fades (`fadeIn`, `fadeOut`). Supply length and `linear` or `equalPower` curve for each selected fade. The model anchors the envelope to the source bounds at the time of the edit, so trim and split preserve fades at the same source samples. No audio edit writes the asset.
 - `tempoMap.set` replaces the 1–128 ordered `points` starting at tick zero. Each point has `tick`, integer `microsPerQuarter` (150000–3000000) and meter `numerator` (1–32) and `denominator` (power of two up to 32). Default tempo is 120 BPM in 4/4. Tick-to-sample conversion sums exact elapsed time across segments and floors once. Sample-to-tick returns the greatest tick whose mapped sample is at or below the input. Supported sample rates guarantee distinct sample positions per tick. Meter changes do not alter conversion. The existing `clip.place.bar` shorthand retains its fixed 4/4 interpretation. `transport.setTempo` changes only acknowledged transport tempo. The model tempo map is persistent and reversible.
 - Audio clips and tick-based pattern clips share one overlap check per track. Exact rational times let adjacent clips meet without rounding gaps. A tempo edit is refused if it would create an overlap. The check takes O(clips × tempo points + clips log clips), plus map lookups. Split is O(log clips). Both model registries cap their size at 1024 entries.
@@ -378,10 +395,10 @@ deadlines. The native service keeps mutation receipts only for requests that fit
 16 KiB cap so the full supported numeric point arrays fit. Transactions retain
 their 8192-byte cap. Paths are root-relative and limited to 4096 bytes.
 
-Project open reads at most 2 MiB plus 257 bytes for the checkpoint, and 32 MiB plus one
+Project open reads at most 4 MiB plus 285 bytes for the checkpoint, and 32 MiB plus one
 byte for the journal. These bounds include one extra byte to detect an oversized file.
-A journal accepts at most 4096 records, each at most 2 MiB plus
-1024 bytes with checksum and metadata. It applies the same structural JSON limits per
+A journal accepts at most 4096 records, each at most the checkpoint file
+limit plus 1024 bytes with checksum and metadata. It applies the same structural JSON limits per
 record. Recovery stops at the first bad record, including a resource-limit violation.
 Checkpoint arrangement validation builds the clip ranges once, then sorts and checks
 them in O(clips × tempo points + clips log clips), plus map lookups. Overall recovery
@@ -486,7 +503,9 @@ O(log n + k) for k candidate starting ticks read in the interval.
 `startTick`, optional `trackId` and a `mode`. A `linked` copy points to
 the same pattern. An `independent` copy requires `newPatternId` and generates
 fresh note IDs from that pattern ID. Clip `patternId` values show sharing in
-snapshots. Clip overlap rules still apply.
+snapshots. Clip overlap rules still apply. Independent copies default to
+`<source> Copy`, with a numeric suffix to avoid existing names even under
+case-insensitive selectors.
 
 XynScript quick forms emit revision-checked transactions, for example
 `notes Verse add("<note UUID>", 0, 120, 60, 96)`,
@@ -522,7 +541,8 @@ boundary and does not select a production playback engine.
 `session.get` returns acknowledged overrides effective at `atTick` or the
 last acknowledged transport tick. Launches, stops and return to arrangement
 use the transport capability and writable sessions. They remain outside
-undo and checkpoints. A project switch clears them. The transport event
+undo and checkpoints. A project switch clears them. Track removal discards
+its launches, including removal through undo or redo. The transport event
 payload for an acknowledged launch includes its plan in `session`.
 Planning takes O(tracks + tempo points) plus scheduling, and looking up
 the overrides takes O(tracks × log transitions).
@@ -530,8 +550,9 @@ the overrides takes O(tracks × log transitions).
 `session.capture` takes a `sinceTick`, optional `untilTick` within the
 acknowledged timeline, and one fresh ID in `clipIds` per nonempty captured
 segment, in track UUID then time order. It copies the elapsed one-shot portion
-of each source into arrangement clips while preserving source offsets and
-without copying plugins. Pattern clips accept optional `offsetTicks` and
+of each source into arrangement clips while preserving source offsets.
+Audio uses the asset, source bounds and anchored fades acknowledged at launch. Capture
+rounds the audio start up and the end down to whole source-rate samples. Pattern clips accept optional `offsetTicks` and
 `lengthTicks` within the pattern. Capture is one reversible edit, subject
 to normal arrangement overlap rules, and journal replay stores its resolved
 placement commands. Work is O(transitions + captured clips × model validation).

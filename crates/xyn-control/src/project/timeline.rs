@@ -1,5 +1,5 @@
 use super::{Project, error, invalid, require_space, validate_id, validate_label};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use xyn_protocol::{
@@ -38,6 +38,16 @@ pub(super) struct Clip {
 }
 
 impl Project {
+    /// O(patterns). Stable note UUIDs add exactly 48 bytes per validated note.
+    pub(crate) fn note_id_storage_bytes(&self) -> usize {
+        const NOTE_ID_BYTES: usize = b",\"noteId\":\"00000000-0000-0000-0000-000000000000\"".len();
+        self.patterns
+            .values()
+            .map(|pattern| pattern.notes.len())
+            .sum::<usize>()
+            * NOTE_ID_BYTES
+    }
+
     /// O(steps + log patterns) time including initialization.
     pub(super) fn create_pattern(&mut self, args: &PatternCreate) -> Result<(), Error> {
         validate_id(&args.pattern_id)?;
@@ -93,6 +103,32 @@ impl Project {
         self.replace_notes(&args.pattern_id, notes)
     }
 
+    /// O(patterns log patterns) on bounded labels. Match bare script selectors
+    /// case-insensitively and leave enough characters for the copy suffix.
+    fn copy_pattern_name(&self, source: &str) -> String {
+        let names: BTreeSet<_> = self
+            .patterns
+            .values()
+            .map(|pattern| pattern.name.to_ascii_lowercase())
+            .collect();
+        for index in 1..=MAX_PATTERNS + 1 {
+            let suffix = if index == 1 {
+                " Copy".into()
+            } else {
+                format!(" Copy {index}")
+            };
+            let base: String = source
+                .chars()
+                .take(super::MAX_LABEL_CHARS - suffix.len())
+                .collect();
+            let name = format!("{}{suffix}", base.trim_end());
+            if !names.contains(&name.to_ascii_lowercase()) {
+                return name;
+            }
+        }
+        unreachable!("there are more candidate suffixes than patterns")
+    }
+
     /// O(notes log notes + clip validation) for independent copies and O(clip
     /// validation) for a linked instance of the same pattern.
     pub(super) fn duplicate_pattern(&mut self, args: &PatternDuplicate) -> Result<(), Error> {
@@ -107,7 +143,7 @@ impl Project {
                 let source = self.pattern(&source.pattern_id)?.clone();
                 self.create_pattern(&PatternCreate {
                     pattern_id: new.into(),
-                    name: source.name,
+                    name: self.copy_pattern_name(&source.name),
                     length_steps: None,
                 })?;
                 self.patterns.get_mut(new).expect("created pattern").steps = source.steps;

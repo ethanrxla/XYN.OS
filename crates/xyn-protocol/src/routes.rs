@@ -419,6 +419,7 @@ pub const MAX_TRANSACTION_COMMANDS: usize = 32;
 #[serde(deny_unknown_fields)]
 pub struct Transaction {
     /// Decode entries after checking the batch limit so errors can include their index.
+    #[serde(default)]
     pub commands: Vec<Value>,
 }
 
