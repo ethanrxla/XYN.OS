@@ -1,0 +1,155 @@
+{
+  "$description": "XynOS design tokens, source of truth. Format: W3C Design Tokens (DTCG) draft, $value/$type. Edit this file, then run design/tools/build_tokens.py. Sizes are logical pixels at scale 1.0.",
+  "color": {
+    "$type": "color",
+    "bg": {
+      "base":    { "$value": "#14161B", "$description": "Window background, gaps between panels, empty timeline." },
+      "panel":   { "$value": "#1B1E25", "$description": "Docked panel surface: browser, rack, mixer." },
+      "raised":  { "$value": "#242832", "$description": "Track headers, toolbars, mixer strips, channel buttons." },
+      "well":    { "$value": "#0F1115", "$description": "Sunken areas: meter troughs, fader slots, value fields, off steps on alt beats." },
+      "control": { "$value": "#2E3340", "$description": "Buttons, off steps, knob bodies." },
+      "hover":   { "$value": "#3A4050", "$description": "Hover fill for controls and rows." },
+      "overlay": { "$value": "#2A2F3B", "$description": "Menus, tooltips, floating panels." }
+    },
+    "border": {
+      "subtle": { "$value": "#2A2E39", "$description": "Panel and row separators." },
+      "strong": { "$value": "#454C5E", "$description": "Control outlines, floating panel edge." },
+      "focus":  { "$value": "#B09BEE", "$description": "Keyboard focus ring, 2 px, always visible." }
+    },
+    "text": {
+      "primary":   { "$value": "#E6E8EE" },
+      "secondary": { "$value": "#A9AFBF" },
+      "muted":     { "$value": "#8189A0", "$description": "Units, placeholders, disabled labels. Not for essential information." },
+      "onAccent":  { "$value": "#1A1206", "$description": "Text on amber, on meters and on track colours." }
+    },
+    "accent": {
+      "base":    { "$value": "#FF9E3D", "$description": "Xyn amber. Lit steps, knob value arcs, fader value, primary button, playhead." },
+      "hover":   { "$value": "#FFB566" },
+      "pressed": { "$value": "#E07F1C" },
+      "dim":     { "$value": "#5C3D1C", "$description": "Amber at rest: armed-but-idle, value arc track for the active control." }
+    },
+    "select": {
+      "base": { "$value": "#B09BEE", "$description": "Crystal violet. Selection outline, focus, selected clip border, loop region." },
+      "fill": { "$value": "#3A335C", "$description": "Selected row, selected time range." }
+    },
+    "state": {
+      "play":    { "$value": "#3DDC84", "$description": "Playing, confirmed by the engine." },
+      "record":  { "$value": "#FF4D5E", "$description": "Record arm and recording." },
+      "solo":    { "$value": "#FFD23F" },
+      "mute":    { "$value": "#5B9DFF", "$description": "Blue so that it never reads as the amber accent." },
+      "warning": { "$value": "#FFD23F" },
+      "error":   { "$value": "#FF4D5E" },
+      "ok":      { "$value": "#3DDC84" },
+      "info":    { "$value": "#53B6EB" }
+    },
+    "meter": {
+      "low":  { "$value": "#3DDC84", "$description": "Below -12 dBFS." },
+      "mid":  { "$value": "#FFD23F", "$description": "-12 to -3 dBFS." },
+      "high": { "$value": "#FF9E3D", "$description": "-3 to 0 dBFS." },
+      "clip": { "$value": "#FF4D5E", "$description": "0 dBFS and over. Latched until clicked." }
+    },
+    "grid": {
+      "bar":  { "$value": "#3A4050" },
+      "beat": { "$value": "#2C313D" },
+      "sub":  { "$value": "#20242C" },
+      "laneAlt": { "$value": "#181B21", "$description": "Alternate lane and alternate 4-step group tint." }
+    },
+    "track": {
+      "$description": "Twelve track colours with equal perceived lightness (OKLCH L 0.74, C 0.12), so dark text reads on all of them. 'dim' is the muted or unselected clip body.",
+      "red":     { "$value": "#ED8C84" }, "redDim":     { "$value": "#7C423E" },
+      "orange":  { "$value": "#E79363" }, "orangeDim":  { "$value": "#78472A" },
+      "amber":   { "$value": "#D2A249" }, "amberDim":   { "$value": "#6C5019" },
+      "lime":    { "$value": "#99B860" }, "limeDim":    { "$value": "#4B5D28" },
+      "green":   { "$value": "#6FC082" }, "greenDim":   { "$value": "#31623D" },
+      "teal":    { "$value": "#39C3AE" }, "tealDim":    { "$value": "#066357" },
+      "cyan":    { "$value": "#26C0CF" }, "cyanDim":    { "$value": "#00626A" },
+      "sky":     { "$value": "#53B6EB" }, "skyDim":     { "$value": "#1E5C7B" },
+      "blue":    { "$value": "#86A9F7" }, "blueDim":    { "$value": "#3F5482" },
+      "violet":  { "$value": "#B09BEE" }, "violetDim":  { "$value": "#594C7D" },
+      "magenta": { "$value": "#D190D4" }, "magentaDim": { "$value": "#6C456E" },
+      "pink":    { "$value": "#E68AAF" }, "pinkDim":    { "$value": "#784157" }
+    }
+  },
+  "font": {
+    "family": {
+      "$type": "fontFamily",
+      "ui":   { "$value": ["Inter", "Noto Sans", "sans-serif"], "$description": "nixpkgs: inter. SIL OFL 1.1." },
+      "mono": { "$value": ["JetBrains Mono", "Noto Sans Mono", "monospace"], "$description": "nixpkgs: jetbrains-mono. SIL OFL 1.1. Every number that changes while you watch it." }
+    },
+    "size": {
+      "$type": "dimension",
+      "micro":   { "$value": "10px", "$description": "Meter scales, step numbers. Uppercase or numeric only." },
+      "small":   { "$value": "11px", "$description": "Knob labels, strip labels, status bar." },
+      "body":    { "$value": "13px", "$description": "Default UI text, lists, menus." },
+      "title":   { "$value": "15px", "$description": "Panel titles, dialog headings." },
+      "display": { "$value": "20px", "$description": "Transport time and tempo readouts (mono)." }
+    },
+    "weight": {
+      "$type": "fontWeight",
+      "regular": { "$value": 400 },
+      "medium":  { "$value": 500 },
+      "bold":    { "$value": 600 }
+    },
+    "lineHeight": {
+      "$type": "number",
+      "tight": { "$value": 1.2 },
+      "body":  { "$value": 1.4 }
+    }
+  },
+  "space": {
+    "$type": "dimension",
+    "$description": "4 px grid. Use these and nothing in between.",
+    "0": { "$value": "0px" },
+    "1": { "$value": "2px" },
+    "2": { "$value": "4px" },
+    "3": { "$value": "8px" },
+    "4": { "$value": "12px" },
+    "5": { "$value": "16px" },
+    "6": { "$value": "24px" },
+    "7": { "$value": "32px" }
+  },
+  "radius": {
+    "$type": "dimension",
+    "step":    { "$value": "2px" },
+    "control": { "$value": "4px" },
+    "panel":   { "$value": "6px" },
+    "pill":    { "$value": "999px" }
+  },
+  "border": {
+    "$type": "dimension",
+    "hair":  { "$value": "1px" },
+    "focus": { "$value": "2px" }
+  },
+  "size": {
+    "$type": "dimension",
+    "control":  { "compact": { "$value": "20px" }, "default": { "$value": "24px" }, "large": { "$value": "32px" } },
+    "hitMin":   { "$value": "20px", "$description": "Smallest pointer target. Touch layouts use 40px." },
+    "topBar":   { "$value": "56px" },
+    "statusBar": { "$value": "24px" },
+    "browser":  { "rail": { "$value": "40px" }, "list": { "$value": "232px" }, "row": { "$value": "24px" } },
+    "knob":     { "small": { "$value": "24px" }, "medium": { "$value": "32px" }, "large": { "$value": "48px" } },
+    "step":     { "width": { "$value": "22px" }, "height": { "$value": "28px" }, "gap": { "$value": "2px" }, "groupGap": { "$value": "6px" } },
+    "rackRow":  { "$value": "32px" },
+    "trackRow": { "mini": { "$value": "24px" }, "small": { "$value": "48px" }, "medium": { "$value": "72px" }, "large": { "$value": "120px" } },
+    "trackHeader": { "$value": "200px" },
+    "mixerStrip": { "narrow": { "$value": "40px" }, "default": { "$value": "76px" } },
+    "fader":    { "travel": { "$value": "160px" }, "capWidth": { "$value": "28px" }, "capHeight": { "$value": "14px" }, "slot": { "$value": "4px" } },
+    "meter":    { "bar": { "$value": "5px" }, "gap": { "$value": "1px" } }
+  },
+  "shadow": {
+    "$type": "shadow",
+    "floating": { "$value": { "offsetX": "0px", "offsetY": "8px", "blur": "24px", "spread": "0px", "color": "#00000080" } }
+  },
+  "motion": {
+    "$type": "duration",
+    "instant": { "$value": "0ms", "$description": "Transport, steps, meters, anything tied to audio." },
+    "fast":    { "$value": "80ms", "$description": "Hover, press." },
+    "normal":  { "$value": "160ms", "$description": "Panel open and close, tab change." }
+  },
+  "audio": {
+    "$description": "Behaviour constants that affect how controls look. Not styling, but they belong with the components.",
+    "knob":  { "sweepDegrees": { "$type": "number", "$value": 270 }, "startDegrees": { "$type": "number", "$value": -135 }, "filmstripFrames": { "$type": "number", "$value": 64 } },
+    "meter": { "floorDb": { "$type": "number", "$value": -60 }, "peakHoldMs": { "$type": "number", "$value": 1500 }, "decayDbPerSecond": { "$type": "number", "$value": 20 } },
+    "fader": { "maxDb": { "$type": "number", "$value": 6 }, "unityPosition": { "$type": "number", "$value": 0.75, "$description": "0 dB sits at three quarters of the travel." } }
+  }
+}

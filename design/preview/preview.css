@@ -1,0 +1,48 @@
+/* Shared styling for the static previews. All values come from ../tokens/xyn.tokens.css. */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary); font: var(--xyn-font-weight-regular) var(--xyn-font-size-body)/var(--xyn-font-line-height-body) var(--xyn-font-family-ui); -webkit-font-smoothing: antialiased; }
+.mono { font-family: var(--xyn-font-family-mono); font-variant-numeric: tabular-nums; }
+.label { font-size: var(--xyn-font-size-small); color: var(--xyn-color-text-secondary); }
+.micro { font-size: var(--xyn-font-size-micro); color: var(--xyn-color-text-muted); letter-spacing: .04em; text-transform: uppercase; }
+.panel { background: var(--xyn-color-bg-panel); border: 1px solid var(--xyn-color-border-subtle); border-radius: var(--xyn-radius-panel); overflow: hidden; }
+.panel-title { height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 8px; background: var(--xyn-color-bg-raised); border-bottom: 1px solid var(--xyn-color-border-subtle); font-size: var(--xyn-font-size-small); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--xyn-color-text-secondary); }
+.panel-title .grow, .grow { flex: 1; }
+.btn { height: var(--xyn-size-control-default); min-width: var(--xyn-size-control-default); padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; background: var(--xyn-color-bg-control); border: 1px solid var(--xyn-color-border-strong); border-radius: var(--xyn-radius-control); color: var(--xyn-color-text-primary); font-size: var(--xyn-font-size-small); font-weight: 600; }
+.btn.sq { padding: 0; width: var(--xyn-size-control-default); }
+.btn.compact { height: 20px; min-width: 20px; width: 20px; padding: 0; font-size: 10px; }
+.btn.primary { background: var(--xyn-color-accent-base); border-color: var(--xyn-color-accent-base); color: var(--xyn-color-text-on-accent); }
+.btn.hover { background: var(--xyn-color-bg-hover); }
+.btn.focus { outline: 2px solid var(--xyn-color-border-focus); outline-offset: 1px; }
+.btn.disabled { color: var(--xyn-color-text-muted); border-color: var(--xyn-color-border-subtle); background: var(--xyn-color-bg-panel); }
+.btn.mute.on { background: var(--xyn-color-state-mute); border-color: var(--xyn-color-state-mute); color: var(--xyn-color-text-on-accent); }
+.btn.solo.on { background: var(--xyn-color-state-solo); border-color: var(--xyn-color-state-solo); color: var(--xyn-color-text-on-accent); }
+.btn.rec.on { background: var(--xyn-color-state-record); border-color: var(--xyn-color-state-record); color: var(--xyn-color-text-on-accent); }
+.btn.play.on { background: var(--xyn-color-state-play); border-color: var(--xyn-color-state-play); color: var(--xyn-color-text-on-accent); }
+.field { height: var(--xyn-size-control-default); padding: 0 8px; display: inline-flex; align-items: center; background: var(--xyn-color-bg-well); border: 1px solid var(--xyn-color-border-subtle); border-radius: var(--xyn-radius-control); }
+.knob { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; }
+.knob svg { display: block; }
+.step { width: var(--xyn-size-step-width); height: var(--xyn-size-step-height); border-radius: var(--xyn-radius-step); background: var(--xyn-color-bg-control); border: 1px solid transparent; position: relative; }
+.step.alt { background: var(--xyn-color-bg-well); border-color: var(--xyn-color-border-subtle); }
+.step.on { background: var(--xyn-color-accent-base); border-color: var(--xyn-color-accent-base); }
+.step.on::after { content: ""; position: absolute; left: 3px; right: 3px; top: 3px; height: 2px; border-radius: 1px; background: #fff8; }
+.step.on.soft { background: var(--xyn-color-accent-pressed); border-color: var(--xyn-color-accent-pressed); }
+.step.now { box-shadow: 0 0 0 1px var(--xyn-color-text-primary); }
+.steps { display: flex; gap: var(--xyn-size-step-gap); }
+.steps .g { display: flex; gap: var(--xyn-size-step-gap); margin-right: calc(var(--xyn-size-step-group-gap) - var(--xyn-size-step-gap)); }
+.led { width: 8px; height: 8px; border-radius: 50%; background: var(--xyn-color-bg-well); border: 1px solid var(--xyn-color-border-strong); }
+.led.on { background: var(--xyn-color-state-play); border-color: var(--xyn-color-state-play); }
+.chip { width: 4px; align-self: stretch; border-radius: 2px; }
+.meter { width: var(--xyn-size-meter-bar); background: var(--xyn-color-bg-well); position: relative; border-radius: 1px; overflow: hidden; }
+.meter i { position: absolute; left: 0; right: 0; bottom: 0; background: linear-gradient(to top, var(--xyn-color-meter-low) 0 var(--lo), var(--xyn-color-meter-mid) var(--lo) var(--hi), var(--xyn-color-meter-high) var(--hi) 100%); }
+.meter b { position: absolute; left: 0; right: 0; height: 1px; background: var(--xyn-color-text-primary); }
+.strip { width: var(--xyn-size-mixer-strip-default); background: var(--xyn-color-bg-raised); border-right: 1px solid var(--xyn-color-border-subtle); display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px 4px 0; }
+.strip .slot { width: 100%; height: 16px; font-size: 10px; line-height: 16px; padding: 0 4px; background: var(--xyn-color-bg-well); border-radius: 2px; color: var(--xyn-color-text-secondary); white-space: nowrap; overflow: hidden; }
+.strip .slot.empty { color: var(--xyn-color-text-muted); }
+.strip .name { width: calc(100% + 8px); height: 20px; line-height: 20px; text-align: center; font-size: 11px; font-weight: 600; color: var(--xyn-color-text-on-accent); white-space: nowrap; overflow: hidden; }
+.faderzone { display: flex; gap: 6px; align-items: stretch; height: var(--h, 160px); }
+.fader { width: 28px; position: relative; }
+.fader::before { content: ""; position: absolute; left: 12px; top: 0; bottom: 0; width: 4px; border-radius: 2px; background: var(--xyn-color-bg-well); border: 1px solid var(--xyn-color-border-subtle); }
+.fader u { position: absolute; left: 13px; bottom: 0; width: 2px; background: var(--xyn-color-accent-base); }
+.fader s { position: absolute; left: 0; width: 28px; height: 14px; margin-top: -7px; border-radius: 3px; background: linear-gradient(#5a6276, #3a4050); border: 1px solid #0008; box-shadow: 0 2px 4px #0008; }
+.fader s::after { content: ""; position: absolute; left: 3px; right: 3px; top: 5px; height: 2px; background: var(--xyn-color-text-primary); }
+.scale { display: flex; flex-direction: column; justify-content: space-between; font: 9px var(--xyn-font-family-mono); color: var(--xyn-color-text-muted); text-align: right; width: 14px; }
