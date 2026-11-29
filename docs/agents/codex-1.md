@@ -264,3 +264,10 @@ engine integration.
 - PR #51 on `codex/c1-test-signals`, `cae0c15` and `27aab5f`. The CLI protects the recipe and can regenerate from its own sidecar. Crate-local float round-trip parsing preserves high-precision recipe values.
 - All five items reproduced before their fixes and passed afterward. The five-branch stack merges forward through `codex/c1-benches` and `codex/c1-contracts`. The contracts reflect the shipped publication, streaming, scheduler and recipe behavior.
 - Rust 1.99.1 passed formatting, Clippy with warnings denied, 194 locked workspace tests, six separate FFmpeg tests 21 release-mode scheduler and fixture tests, and the workspace benchmark build. Pending: Claude runs scripts/check. Block G ends here.
+
+### Chain 27b done
+
+- PR #40 on `codex/c1-render-export`, `b65ed73`. A bounded marker check under the publication lock limits rejection report replacement and cleanup to verified `xyn-render.rejected` reports. Files without the marker, including earlier unmarked reports, are preserved. Four CLI tests cover clipping conflicts, successful renders that preserve a large unrelated file, replacement and cleanup of marked reports, and symlinks.
+- PR #51 on `codex/c1-test-signals`, `0b63f6b`. The CLI reads the opened input handle and checks path collisions for regular files and inputs with canonical paths. A CLI test verifies fixture generation and regeneration from `/dev/stdin`.
+- All five new tests reproduced the regressions before their fixes. The fixes were merged forward through `codex/c1-midi-sched`, `codex/c1-test-signals`, `codex/c1-benches` and `codex/c1-contracts`. The render and test-signal contracts record the updated CLI behavior.
+- Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked` with 199 passing and six FFmpeg cases ignored. All six passed under `cargo test -p xyn-media --locked -- --ignored`. No dependencies or licenses changed. Pending: Claude runs `scripts/check`. Block G2 ends here.

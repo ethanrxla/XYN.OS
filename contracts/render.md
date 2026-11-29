@@ -59,11 +59,15 @@ or true peak above 1.0 mark clipping. The report is published first
 with an atomic rename, and the WAV is published last with its own
 atomic rename. Writers targeting the same directory serialize publication.
 A clipping rejection publishes `out.wav.rejected.json`, preserves the
-last successful WAV and report, and exits nonzero. A successful export,
-including one accepted with `--allow-clip`, removes the rejected report
-under the publication lock. All output paths are checked for collisions
-with the plan or any opened source. CLI parsing, source and output
-errors also exit nonzero.
+last successful WAV and report, and exits nonzero. Rejection reports include
+`kind: "xyn-render.rejected"` alongside `schemaVersion: 1` and `clipped: true`.
+Under the publication lock, the renderer reads at most 4 KiB plus one byte to
+identify an existing rejection report. A clipping rejection can replace a
+verified report and returns a path conflict for any unrelated file at that
+path. A successful export, including one accepted with `--allow-clip`, removes
+only a verified rejection report. All output paths are checked for collisions
+with the plan or any opened source. CLI parsing, source and output errors also
+exit nonzero.
 
 ## Complexity and verification
 

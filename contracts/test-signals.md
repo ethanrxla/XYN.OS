@@ -17,9 +17,10 @@ that level and peak bounds for noise. White noise is seeded SplitMix64
 and pink noise uses a 16-row Voss sum plus an independent white term.
 
 The CLI accepts `xyn-signal recipe.json output.wav|output.mid` or
-`xyn-signal --regenerate output.wav.json copy.wav`. The recipe format
-determines the bytes. Fixture and recipe destinations must be distinct.
-When generating, the manifest and recipe paths must also be distinct.
+`xyn-signal --regenerate output.wav.json copy.wav`. Both forms accept
+`/dev/stdin` as the input path for piped JSON. The recipe format determines
+the bytes. A regular input file must be distinct from the fixture output.
+When generating, it must also be distinct from the manifest output.
 Regeneration accepts its own sidecar as input. JSON parsing preserves
 the full floating-point round trip. `Error` is `Invalid`, `HashMismatch`, `Io`,
 `Media`, `Midi` or `Json`. A mismatch preserves the previous fixture.
