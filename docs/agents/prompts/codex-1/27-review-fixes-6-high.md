@@ -1,6 +1,6 @@
 Effort: high (block G, prompt 27)
 
-# 27: rejected-render report (#40), two All Notes Off slot fixes (#41), and merging block F forward
+# 27: rejected-render report (#40) and two All Notes Off slot fixes (#41)
 
 Branches: one commit per item with its test, on the branch its PR lives on: `codex/c1-render-export` (#40), then merge it into `codex/c1-midi-sched` (#41) and fix the #41 items there. Then merge `codex/c1-midi-sched` forward into `codex/c1-test-signals`, `codex/c1-benches` and `codex/c1-contracts`, in that order. Push each. Never rebase or force-push. Each test must fail before its fix and pass after. Claude checked every item against the code; line numbers are at `codex/c1-midi-sched` dcda87e.
 
@@ -20,8 +20,8 @@ E2's fix 6 made CC 123 clear a channel's notes without emitting offs, but slot a
 3. No credit for cleared prior notes (Devin 4732440046). `pending_prior_releases` (lines 470-471) credits only individual note-offs, not the prior notes that `clear_channel` removes on CC 123, so in a block with no wrap a start before an All Notes Off is dropped even when both fit. Credit the prior notes that a CC 123 later in the span will clear, without counting any note twice (a note with its own off before the CC 123 counts once).
    Test (Devin's case): a two-slot buffer, two notes on channel 0 in block 1; in block 2, a start on channel 1, then CC 123 on channel 0. The start is admitted and `dropped_note_ons` is 0.
 
-## Merge block F forward
+## Merging forward
 
-Block F's branches (#51 to #53) were cut from #41 before the E2 fixes. They merge cleanly onto #41's head except for one conflict in `docs/agents/codex-1.md`, the notes file. Keep both sides' entries in date order. Claude ran `scripts/check` on F merged onto E2 with that conflict resolved and it passes.
+Claude already merged #41 forward into block F (`codex/c1-test-signals` e4d410f, `codex/c1-benches` aea0296, `codex/c1-contracts` ed1f3ef) and resolved the notes-file conflict. Fetch all five branches before you start, since the stack tip moved. After your fixes, merging `codex/c1-midi-sched` forward through the three F branches should be clean.
 
 Done when all three items have their tests, the five branches are merged forward and pushed, and the notes file lists the commits per item. Then stop; there is no block after G yet.
