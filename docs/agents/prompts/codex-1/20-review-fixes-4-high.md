@@ -1,4 +1,4 @@
-Effort: high (block C, prompt 20)
+Effort: high (block E, prompts 20, 22 and 23)
 
 # 20: Devin review fixes for PRs #25, #26, #27 and #28
 
