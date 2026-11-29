@@ -202,12 +202,12 @@ impl Registry {
             }
             return Ok(Registration::Pending);
         }
+        self.observations.remove(path);
         let record = build_record(&contents, moduleinfo, metadata, tick)?;
         if self.builds.len() >= self.limits.max_records {
             return Err(Error::RecordLimit);
         }
         let encoded_bytes = store::record_bytes(&record);
-        self.observations.remove(path);
         if self.encoded_bytes + encoded_bytes + usize::from(!self.builds.is_empty())
             > store::MAX_BYTES
         {

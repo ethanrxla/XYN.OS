@@ -340,3 +340,26 @@ fn loading_at_lower_record_capacity_preserves_the_active_file() {
         })
     ));
 }
+
+#[test]
+fn schema_rejection_releases_the_pending_slot() {
+    let dir = Dir::new();
+    let bad = dir.bundle("WrongSchema.vst3");
+    let good = dir.bundle("Good.vst3");
+    fs::write(bad.join("Contents/moduleinfo.json"), b"{}").unwrap();
+    let mut registry = Registry::new(Limits {
+        settle_ticks: 10,
+        max_pending: 1,
+        ..Limits::default()
+    });
+    let metadata = Metadata::default();
+    assert!(matches!(
+        registry.register(&bad, Format::Vst3, &metadata, 0),
+        Ok(Registration::Pending)
+    ));
+    assert!(matches!(
+        registry.register(&bad, Format::Vst3, &metadata, 10),
+        Err(Error::Metadata(_))
+    ));
+    register(&mut registry, &good, 20);
+}
