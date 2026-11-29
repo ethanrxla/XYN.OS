@@ -156,3 +156,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - No dependency changes. Fake Rust validator (CC0-1.0) verifies both transcript formats, explicit failure, crash, hang, unknown options, help gating, raw capture size and rejecting a changed build hash. No real validator was installed or run. Reports are attached in memory, with the latest attempt per kind. The sandbox report identifies available kernel controls.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 20 — done
+
+- Branch codex/c3-trace-stats. Implementation 2497b15.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked reports 234 passed, 0 failed, 1 ignored.
+- No dependency changes. Handwritten CC0-1.0 batch and profiler fixtures cover joining after renumbering, ambiguity, missing fields, resets, skipped cycles and 64-sample history wrap. Cycle attribution requires adjacent recorded profiler cycles for the same driver. No live PipeWire session was used.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
