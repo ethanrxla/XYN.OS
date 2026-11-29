@@ -9,11 +9,11 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::{self, ScopedJoinHandle};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use xyn_protocol::{
-    MAX_MESSAGE_BYTES, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS, MAX_TEMPO_BPM,
+    ErrorCode, MAX_MESSAGE_BYTES, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS, MAX_TEMPO_BPM,
     MAX_TRANSACTION_COMMANDS, MIN_TEMPO_BPM, ROUTES, tool_request,
 };
 
@@ -95,13 +95,17 @@ pub fn serve(socket: &Path, mut input: impl BufRead, output: impl Write + Send) 
                         .checked_add(1)
                         .ok_or_else(|| io::Error::other("MCP request sequence exhausted"))?;
                     let request_id = format!("mcp-{}-{epoch}-{sequence}", std::process::id());
-                    dispatch(socket, &mut phase, &request, request_id, &mut subscription)
+                    dispatch(
+                        socket,
+                        &mut phase,
+                        &request,
+                        request_id,
+                        &mut pump,
+                        &mut subscription,
+                    )
                 }
                 Err(_) => Some(rpc_error(Value::Null, -32700, "Parse error")),
             };
-            if subscription.is_some() {
-                drop(pump.take());
-            }
             if let Some(response) = response {
                 write_response(&output, &response)?;
             }
@@ -158,6 +162,7 @@ fn dispatch(
     phase: &mut Phase,
     request: &Value,
     request_id: String,
+    pump: &mut Option<NotificationPump<'_>>,
     subscription: &mut Option<unix::EventStream>,
 ) -> Option<Value> {
     let id = request.get("id").cloned();
@@ -195,7 +200,7 @@ fn dispatch(
         "ping" => json!({}),
         _ if *phase != Phase::Ready => return Some(rpc_error(id, -32002, "Server not ready")),
         "tools/list" => json!({"tools": tools()}),
-        "tools/call" => match call_tool(socket, params, request_id, subscription) {
+        "tools/call" => match call_tool(socket, params, request_id, pump, subscription) {
             Some(result) => result,
             None => return Some(rpc_error(id, -32602, "Invalid tool name or arguments")),
         },
@@ -212,6 +217,7 @@ fn call_tool(
     socket: &Path,
     params: &Value,
     generated_id: String,
+    pump: &mut Option<NotificationPump<'_>>,
     subscription: &mut Option<unix::EventStream>,
 ) -> Option<Value> {
     let name = params["name"].as_str()?;
@@ -240,10 +246,30 @@ fn call_tool(
     );
     request.transaction_id = transaction_id;
     let reply = if *route == "events.subscribe" {
-        unix::subscribe(socket, &request).map(|(response, stream)| {
-            *subscription = stream;
-            response
-        })
+        let replacing = pump.is_some();
+        drop(pump.take());
+        // The old native worker checks for disconnection every 100 ms.
+        // Retry only the subscriber-cap reply while its slot is released.
+        let until = Instant::now() + Duration::from_millis(300);
+        loop {
+            match unix::subscribe(socket, &request) {
+                Ok((response, _))
+                    if replacing
+                        && response
+                            .error
+                            .as_ref()
+                            .is_some_and(|err| err.code == ErrorCode::ResourceLimit)
+                        && Instant::now() < until =>
+                {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                Ok((response, stream)) => {
+                    *subscription = stream;
+                    break Ok(response);
+                }
+                Err(err) => break Err(err),
+            }
+        }
     } else {
         unix::call(socket, &request)
     };
@@ -649,6 +675,58 @@ mod notification_tests {
         let reply = read(replies);
         assert_eq!(reply["id"], 2);
         assert_eq!(reply["result"]["isError"], false, "{reply}");
+    }
+
+    #[test]
+    fn replaces_its_subscription_at_the_native_limit() {
+        let dir = std::env::temp_dir().join(format!("xyn-mcp-replace-{}", std::process::id()));
+        let listener = LocalListener::bind(&dir).unwrap();
+        let path = listener.path().to_owned();
+        let (mut client, bridge) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut replies = BufReader::new(client.try_clone().unwrap());
+        thread::scope(|scope| {
+            let (done, stopped) = std::sync::mpsc::channel();
+            scope.spawn(|| {
+                serve(&path, BufReader::new(bridge.try_clone().unwrap()), bridge).unwrap()
+            });
+            scope.spawn(move || {
+                let mut session = Session::new(Engine);
+                while let Ok(stream) = listener.accept() {
+                    if stopped.try_recv().is_ok() {
+                        break;
+                    }
+                    unix::serve_client(stream, &mut session).unwrap();
+                }
+            });
+            let _readers: Vec<_> = (0..15)
+                .map(|n| {
+                    let (reply, reader) = unix::subscribe(
+                        &path,
+                        &tool_request(
+                            format!("limit-{n}"),
+                            "events.subscribe".into(),
+                            json!({}),
+                            None,
+                        ),
+                    )
+                    .unwrap();
+                    assert_eq!(reply.status, Status::Applied);
+                    reader.unwrap()
+                })
+                .collect();
+            start_subscription(&mut client, &mut replies);
+            writeln!(client, "{}", json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"xyn_events_subscribe","arguments":{"kinds":["history"]}}})).unwrap();
+            let reply = read(&mut replies);
+            client.shutdown(Shutdown::Both).unwrap();
+            done.send(()).unwrap();
+            drop(UnixStream::connect(&path).unwrap());
+            assert_eq!(reply["id"], 3);
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+        });
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

@@ -105,7 +105,9 @@ tool call before forwarding events as `notifications/message` with level
 `info` and logger `xyn.events`. Each bridge has one subscription. It forwards
 one event at a time, so a blocked output uses the native queue and resync rule.
 A native event read error ends the subscription and sends a terminal
-notification with level `error` and data code `EVENT_STREAM_ERROR`.
+notification with level `error` and data code `EVENT_STREAM_ERROR`. A new
+subscription call replaces the previous filter and releases its native slot
+before retrying a subscriber-limit response.
 
 ### Transport and integration
 
