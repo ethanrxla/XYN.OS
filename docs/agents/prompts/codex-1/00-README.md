@@ -1,6 +1,20 @@
 # Codex 1 prompt chain
 
-Run these prompts in order, one after the other, without waiting for Ethan between them: 01, then 02, and so on to 14, with 04a between 04 and 05. If Codex 1 runs out of limits, Codex 2 picks up the first unfinished prompt from this folder. Your first prompt still applies (project goal, Control API scope, engineering rules, agent memory, never push to main, never merge).
+Run these prompts in order, one after the other, without waiting for Ethan between them: 01, then 02, and so on to 14, with 04a between 04 and 05. Then chain 2 in the blocks below. If Codex 1 runs out of limits, Codex 2 picks up the first unfinished prompt from this folder. Your first prompt still applies (project goal, Control API scope, engineering rules, agent memory, never push to main, never merge).
+
+## Chain 2 and 3 blocks
+
+| Block | Effort | Prompts | Status |
+|---|---|---|---|
+| A | high | 15a, 16, 17 | done |
+| B | medium | 15b, 18, 19 | done |
+| D | xhigh | 21 | next |
+| E | high | 20, 22, 23 | not started |
+| F | medium | 24, 25, 26 | not started |
+
+Chain 3 (added 2026-11-29) runs D, then E, then F. Block C (20 alone) is folded into E as its first prompt, so the effort order is xhigh, then high, then medium with no switching back. 21 is a new crate cut from `main` and needs nothing from 20, so it can run first. In chain 3, go by the block table, not the file numbers: 21 runs before 20. 22 needs both 20's media fixes and 21's renderer, and 23 to 26 each build on the one before.
+
+Run every prompt in a block back to back, then stop at the end of the block so Ethan can set the effort for the next one. Never pause mid-block for effort. 15a and 15b stay on `codex/c1-xyn-cli` (draft PR #20). 16 to 19 are new crates on their own stack cut from `main`, so they don't wait on the Control API PRs. Chain 3's crates are `xyn-render`, `xyn-midi-sched` and `xyn-test-signals`, plus the contracts for Codex 1's media crates. Codex 2 owns `xyn-model`, `xyn-protocol`, `xyn-control`, `xyn-script`, `xyn-cli` and `xyn-tui` from its own chain, except for the 15a and 15b fixes. Codex 3 owns `xyn-recall`, `xyn-trace` and `xyn-plugin-scan`, and Claude owns `spikes/maolan`. Don't edit those outside 15a and 15b.
 
 ## Effort blocks
 

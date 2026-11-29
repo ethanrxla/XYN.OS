@@ -129,3 +129,23 @@ The mock p95 was below the 50 ms guideline in all three runs.
 - `bpm` maps to standalone transport tempo and is rejected in a multi-statement edit script, preserving the existing side-effect boundary. The CLI still needs to supply bindings and fresh IDs. Native playback and real engine behavior are unverified.
 - Rust 1.99.1 formatting, Clippy and locked build passed. All 47 locked workspace tests passed. The mock kick-track scenario gives the same project as direct API edits and undoes the whole script in one step. Other tests cover stale snapshots, rollback, missing bindings, and limits.
 - Pending: Claude runs `scripts/check` and opens the stacked draft PRs. Roll back by reverting this branch's implementation commit. Paused before 14.
+
+### Chain 14 done
+
+- Codex 2 took over on `codex/c1-xyn-cli`, stacked on 13 at `659d397`. Implementation commit `0840605`. Latest `main` was already an ancestor.
+- The new `crates/xyn-cli` binary reads live snapshots and dispatches file or inline scripts through the existing Unix socket. Host-supplied JSON bindings provide channel slots, plugin aliases and optional manifests. The REPL has in-session history, Tab completion, positioned diagnostics, and live undo/redo. The planner now accepts quoted unique track names. No route, engine trait or RT path changed.
+- Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` (49 passed, zero failed), and `cargo build --workspace --locked --offline`. The mock Unix-service integration test verified script dispatch, snapshot readback and undo/redo. A Linux pseudo-terminal check detected raw mode at the prompt and verified original terminal settings after `:quit`, Ctrl-D, Ctrl-C and a recoverable socket error followed by quit.
+- Rustyline 17.0.2 declares MIT. Direct use of the already-locked getrandom 0.4.3 uses its MIT option. Reviewed all 19 newly locked transitive packages, including Rustyline itself. The Windows-only clipboard-win and error-code declare Boost Software License 1.0. The remaining additions offer MIT. No Xyn-owned licence changes.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PR for architect review. Production engine, native audio and macOS are unverified. Roll back by reverting the implementation commit. The prompt chain ends at 14.
+
+### Chain 15a done
+
+- Branch `codex/c1-xyn-cli`, draft PR #20. Fixes `7c81869`, `311461b`, `d865965`, and `f295dcd` in checkpoint loading, snapshot sizing, transport and XynScript alias resolution.
+- All five review regression cases failed against the original code and passed with the fixes. Duplicate checkpoint fields and map keys are rejected before engine restore. The provisional v1 model budget retains 25 additional bytes for migration, and the measured maximum native envelope is bounded by 960 bytes. Transport is null until acknowledgment. Unquoted aliases use ASCII case-insensitive matching.
+- Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked` (55 passed, zero failed). The Serde raw JSON feature uses the already-locked serde_json package. The engine trait and frame limit are unchanged.
+- Pending: Claude runs scripts/check. Architect review remains pending. Roll back by reverting the four fix commits in reverse order.
+
+### Chain 15b done
+
+- Branch `codex/c1-xyn-cli`, fixes `de850f0` through `e1f2569`. Seven review regressions failed before the fixes. The locked workspace suite passed 60 tests afterward. Formatting and Clippy with warnings denied passed on Rust 1.99.1.
+- BigDecimal and its new locked dependencies offer MIT-compatible terms. Pending: Claude runs scripts/check.

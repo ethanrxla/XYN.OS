@@ -1,8 +1,10 @@
 mod timeline;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::fmt;
+use std::marker::PhantomData;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use xyn_model::GainDb;
 use xyn_protocol::{
     Command, Error, ErrorCode, FxAdd, FxSetParam, InputPort, OutputPort, PluginInstance,
@@ -19,10 +21,67 @@ pub(crate) const MAX_PARAMETERS_PER_EFFECT: usize = 128;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Project {
+    #[serde(deserialize_with = "unique_map")]
     tracks: BTreeMap<String, Track>,
+    #[serde(deserialize_with = "unique_map")]
     patterns: BTreeMap<String, timeline::Pattern>,
+    #[serde(deserialize_with = "unique_map")]
     clips: BTreeMap<String, timeline::Clip>,
+    #[serde(deserialize_with = "unique_map")]
     routes: BTreeMap<String, RouteConnect>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ProjectV1 {
+    #[serde(deserialize_with = "unique_map")]
+    tracks: BTreeMap<String, Track>,
+    #[serde(deserialize_with = "unique_map")]
+    routes: BTreeMap<String, RouteConnect>,
+}
+
+impl From<ProjectV1> for Project {
+    fn from(old: ProjectV1) -> Self {
+        Self {
+            tracks: old.tracks,
+            routes: old.routes,
+            ..Self::default()
+        }
+    }
+}
+
+/// Decode a checkpoint map in O(n log n) map operations, rejecting repeated keys.
+fn unique_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<String, V>, D::Error>
+where
+    D: Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    struct UniqueMap<V>(PhantomData<V>);
+
+    impl<'de, V: Deserialize<'de>> de::Visitor<'de> for UniqueMap<V> {
+        type Value = BTreeMap<String, V>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a map with unique keys")
+        }
+
+        fn visit_map<M: de::MapAccess<'de>>(self, mut input: M) -> Result<Self::Value, M::Error> {
+            let mut output = BTreeMap::new();
+            while let Some(key) = input.next_key::<String>()? {
+                match output.entry(key) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(input.next_value()?);
+                    }
+                    Entry::Occupied(slot) => {
+                        return Err(de::Error::custom(format!("duplicate key {:?}", slot.key())));
+                    }
+                }
+            }
+            Ok(output)
+        }
+    }
+
+    deserializer.deserialize_map(UniqueMap(PhantomData))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +90,7 @@ struct Track {
     name: String,
     armed: bool,
     gain_db: f32,
+    #[serde(deserialize_with = "unique_map")]
     effects: BTreeMap<String, Effect>,
     effect_chain: Vec<String>,
 }
@@ -40,6 +100,7 @@ struct Track {
 struct Effect {
     plugin_id: String,
     bypass: bool,
+    #[serde(deserialize_with = "unique_map")]
     parameters: BTreeMap<String, f32>,
 }
 

@@ -181,3 +181,11 @@ fn positioned_syntax_and_p1_errors() {
             .contains("nesting")
     );
 }
+
+#[test]
+fn nested_call_has_its_own_duration_context() {
+    assert_eq!(
+        shapes("outer(duration=inner(scale=1/16))"),
+        ["outer(duration=inner(scale=(Divide 1 16)))"]
+    );
+}

@@ -414,7 +414,7 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         session
             .register_plugin_manifest(plugin_manifest(COMPRESSOR_MANIFEST), "1.0.0")
             .unwrap();
-        for _ in 0..8 {
+        for _ in 0..9 {
             unix::serve_client(listener.accept().unwrap(), &mut session).unwrap();
         }
     });
@@ -440,6 +440,7 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
             "trackId":DRUMS,"instanceId":SNARE,"parameterId":"ratio","value":"5:1","expectedRevision":3
         }}}),
         json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"xyn_project_get"}}),
+        json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"xyn_transport_seek","arguments":{"tick":240.0}}}),
     ];
     let data = messages
         .iter()
@@ -454,7 +455,12 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(replies.len(), 10);
+    assert_eq!(replies.len(), 11);
+    assert_eq!(
+        replies[10]["result"]["structuredContent"]["result"]["positionTicks"], 240,
+        "{:?}",
+        replies[10]
+    );
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(
         replies[1]["result"]["tools"].as_array().unwrap().len(),
@@ -1277,6 +1283,55 @@ fn kick_pattern_and_clips_survive_undo_and_project_roundtrip() {
 }
 
 #[test]
+fn duplicate_v1_tracks_field_does_not_restore_or_clear_history() {
+    use xyn_control::storage::RootedProjectStore;
+
+    let root = TestDirectory::new();
+    fs::create_dir(&root.0).unwrap();
+    let file = root.0.join("duplicate.json");
+    fs::write(
+        &file,
+        format!(
+            r#"{{"schemaVersion":1,"project":{{"tracks":{{"{DRUMS}":{{"name":"Kick","armed":false,"gainDb":0,"effects":{{}},"effectChain":[]}}}},"tracks":{{}},"routes":{{}}}}}}"#
+        ),
+    )
+    .unwrap();
+    let mock = MockEngine::default();
+    let restored = mock.restored.clone();
+    let mut session =
+        Session::new(mock).with_project_store(RootedProjectStore::new(&root.0).unwrap());
+    for (id, track) in [("drums", DRUMS), ("bass", BASS)] {
+        invoke(
+            &mut session,
+            id,
+            "track.create",
+            json!({"trackId":track,"name":id}),
+        );
+    }
+    applied(invoke(&mut session, "undo", "project.undo", json!({})), 3);
+    let before = invoke(&mut session, "get", "project.get", json!({}));
+    assert_eq!(before.result.as_ref().unwrap()["undoDepth"], 1);
+    assert_eq!(before.result.as_ref().unwrap()["redoDepth"], 1);
+    let restore_count = restored.borrow().len();
+
+    failed(
+        invoke(
+            &mut session,
+            "open",
+            "project.open",
+            json!({"path":"duplicate.json"}),
+        ),
+        ErrorCode::LoadFailed,
+        before.revision,
+    );
+    assert_eq!(restored.borrow().len(), restore_count);
+    assert_eq!(
+        invoke(&mut session, "get", "project.get", json!({})),
+        before
+    );
+}
+
+#[test]
 fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v2() {
     use xyn_control::storage::RootedProjectStore;
 
@@ -1342,7 +1397,7 @@ fn transport_reports_engine_acknowledgments_and_is_skipped_by_undo() {
             "transport.seek",
             json!({"tick":u64::from(u32::MAX)+1}),
         ),
-        ("fractional-tick", "transport.seek", json!({"tick":1.5})),
+        ("fractional-tick", "transport.seek", json!({"tick":240.5})),
         ("slow", "transport.setTempo", json!({"bpm":19.99})),
         ("fast", "transport.setTempo", json!({"bpm":400.01})),
         ("nan", "transport.setTempo", json!({"bpm":"NaN"})),
@@ -1394,10 +1449,7 @@ fn transport_reports_engine_acknowledgments_and_is_skipped_by_undo() {
     let snapshot = invoke(&mut session, "get", "project.get", empty.clone())
         .result
         .unwrap();
-    assert_eq!(
-        snapshot["transport"],
-        json!({"mode":"stopped","positionTicks":0,"bpm":120.0})
-    );
+    assert_eq!(snapshot["transport"], Value::Null);
 
     refuse.set(false);
     for (id, route, args, revision, mode, tick, bpm) in [
@@ -1521,6 +1573,8 @@ fn manifested_units_normalize_before_engine_apply_and_preserve_instance_isolatio
     for (track, instance, id, display, normalized) in [
         (DRUMS, SNARE, "threshold", "-24 dB", 0.5),
         (DRUMS, SNARE, "ratio", "5:1", 0.5),
+        (DRUMS, SNARE, "ratio", "2.7:0.3", 1.0),
+        (DRUMS, SNARE, "ratio", "9:1", 1.0),
         (DRUMS, SNARE, "attack", "10ms", 0.5),
         (DRUMS, SNARE, "attack", "0.01 s", 0.5),
         (DRUMS, SNARE, "mix", "100 %", 1.0),
@@ -1663,7 +1717,7 @@ fn manifest_registration_and_display_value_errors_preserve_state() {
         (SNARE, "threshold", "NaN dB", ErrorCode::InvalidArgument),
         (SNARE, "threshold", "inf dB", ErrorCode::InvalidArgument),
         (SNARE, "ratio", "5:0", ErrorCode::InvalidArgument),
-        (SNARE, "ratio", "10:1", ErrorCode::InvalidArgument),
+        (SNARE, "ratio", "9.1:1", ErrorCode::InvalidArgument),
         (SNARE, "mix", "100.01 %", ErrorCode::InvalidArgument),
         (SNARE, "unknown", "5 dB", ErrorCode::NotFound),
         (BASS_FX, "transpose", "0.5 st", ErrorCode::InvalidArgument),
@@ -1752,5 +1806,48 @@ fn transaction_resolves_display_values_against_new_instances_in_the_staged_proje
                 matches!(observed.borrow().last(), Some(Command::FxSetParam(args)) if args.value == 0.5)
             );
         }
+    }
+}
+
+#[test]
+fn positional_checkpoints_cannot_replace_live_projects() {
+    use xyn_control::storage::RootedProjectStore;
+    let root = TestDirectory::new();
+    fs::create_dir(&root.0).unwrap();
+    let mock = MockEngine::default();
+    let restored = mock.restored.clone();
+    let mut session =
+        Session::new(mock).with_project_store(RootedProjectStore::new(&root.0).unwrap());
+    applied(
+        invoke(
+            &mut session,
+            "track",
+            "track.create",
+            json!({"trackId":DRUMS,"name":"Kick"}),
+        ),
+        1,
+    );
+    let before = invoke(&mut session, "get", "project.get", json!({}));
+    for (version, project) in [(1, json!([{}, {}])), (2, json!([{}, {}, {}, {}]))] {
+        fs::write(
+            root.0.join("array.json"),
+            json!({"schemaVersion":version,"project":project}).to_string(),
+        )
+        .unwrap();
+        failed(
+            invoke(
+                &mut session,
+                &format!("open-{version}"),
+                "project.open",
+                json!({"path":"array.json"}),
+            ),
+            ErrorCode::LoadFailed,
+            1,
+        );
+        assert_eq!(
+            invoke(&mut session, "get", "project.get", json!({})),
+            before
+        );
+        assert!(restored.borrow().is_empty());
     }
 }
