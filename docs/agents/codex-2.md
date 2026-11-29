@@ -131,3 +131,8 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 
 - Branch `codex/c2-note-edits`, implementation `933063b`. Added stable note UUIDs, reversible batch edits, linked and independent copies, revision-checked range pages, and XynScript note commands. Schema 8 migrates schema 7 notes deterministically.
 - Formatting, Clippy with warnings denied, locked build and 167 locked workspace tests passed. One ffmpeg fixture test is opt-in. No dependency or licence changes. Pending: Claude runs `scripts/check`. Revert the implementation and keep a schema 7 checkpoint with its sidecars to roll back.
+
+### Chain 26 done
+
+- Branch `codex/c2-scenes`, implementation `005b7f8`. Added durable ordered scenes and slots, acknowledged launch intent, stop and arrangement overrides, and arrangement capture. Schema 9 opens schema 8 with empty session collections. Launch plans use the mock engine.
+- Formatting, Clippy with warnings denied, locked build and 170 locked workspace tests passed, including 200 generated launch sequences. One ffmpeg fixture test is opt-in. No dependency or licence changes. Pending: Claude runs `scripts/check`. Revert the implementation and keep a schema 8 checkpoint with its sidecars to roll back.
