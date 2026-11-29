@@ -98,7 +98,11 @@ signal before quantization. Silent or unavailable loudness is JSON
 `null`. Samples at full scale or a true peak above full scale mark the
 render as clipped. A clipping rejection writes `out.wav.rejected.json` and exits with an
 error, preserving the last successful `out.wav` and `out.wav.json`.
-The next successful render clears the rejected report, including a render
-accepted with `--allow-clip`. Successful reports and audio files
+Its ownership marker is `"kind": "xyn-render.rejected"` with
+`"schemaVersion": 1` and `"clipped": true`. The renderer checks regular
+files up to 4 KiB under the directory lock. A rejection can replace an
+owned report, and the next successful render clears it, including a
+render accepted with `--allow-clip`. Other files at the rejected report
+path are preserved and cause a path conflict for rejected renders.
 are each published by atomic rename, with the WAV published last.
 Concurrent CLI publications in one output directory are serialized.
