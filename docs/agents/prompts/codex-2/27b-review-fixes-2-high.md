@@ -1,8 +1,14 @@
 Effort: high (block E3, prompt 27b)
 
-# 27b: two MCP fixes on #54
+# 27b: Nix build break on #56, then two MCP fixes on #54
 
-Run this after 27a. Branch: fix on `codex/c2-events` (#54), one commit per item with its test, then merge forward in order: `codex/c2-agent-scopes`, `codex/c2-note-edits`, `codex/c2-scenes`, `codex/c2-bundle`. Push each. Never rebase or force-push. Each test must fail before its fix and pass after.
+Run this after 27a. Item 0 first, on its own branch as it says. Then items 1 and 2: fix on `codex/c2-events` (#54), one commit per item with its test, then merge forward in order: `codex/c2-agent-scopes`, `codex/c2-note-edits`, `codex/c2-scenes`, `codex/c2-bundle`. Push each. Never rebase or force-push. Each test must fail before its fix and pass after.
+
+## Do first: #56 doesn't build in Nix
+
+0. (red, seen in Nix) a4aa437 added `include_str!("../../../tests/fixtures/c2-schema7-budget.json")` in `crates/xyn-control/tests/journal.rs` (about line 526). `rust.nix` builds from a fileset of only `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` and `crates/`, so the repo-root fixture is missing and the test crate fails to compile. Plain cargo from a full checkout passes, which is why you didn't see it. On `codex/c2-note-edits`: `git mv tests/fixtures/c2-schema7-budget.json crates/xyn-control/tests/fixtures/`, include it as `"fixtures/c2-schema7-budget.json"`, commit, then merge forward through `codex/c2-scenes` and `codex/c2-bundle` and push each. Then search every c2 branch for any other Rust test or source that reads a file outside `crates/` (`include_str!`, `include_bytes!`, `CARGO_MANIFEST_DIR` joined with `..`, or a relative path), including the 27a boundary fixture for item 13 on `codex/c2-scenes`, and move each the same way on the branch that added it. Rule from now on: Rust tests and code read fixtures only from under `crates/`.
+
+## #54 `codex/c2-events` (`mcp.rs`)
 
 Devin found two new issues in `crates/xyn-control/src/mcp.rs`. Confirm each against the code first. If one is wrong, skip it and say why in the notes file. Do item 1 first.
 
@@ -19,4 +25,4 @@ The second is in the filter replacement from 27a item 2 (commit d97f00e, around 
 
 Tests for 2: a rejected replacement still receives an event on the original filter; a replacement at the cap still succeeds (keep 27a's test).
 
-Done when: `scripts/check` passes on each branch you touched, both items are done or skipped with a reason, (or say in the notes file that Nix isn't available and which cargo tests you ran), and all five branches are merged forward and pushed. Then stop.
+Done when: `scripts/check` passes on each branch you touched, item 0 and both items are done or skipped with a reason, (or say in the notes file that Nix isn't available and which cargo tests you ran), and all five branches are merged forward and pushed. Then stop.
