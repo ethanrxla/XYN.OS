@@ -115,7 +115,8 @@ the subscription so EOF can shut down the bridge.
 
 The owning user's native socket admits ordinary full-access requests. A client
 can send `session.restrict` as its first frame with a `capabilities` array. It
-can send further restriction frames before the application request. Each
+can send up to eight restriction frames. One three-second deadline covers
+the restriction exchange and reading the application request. Each
 restriction must be a subset of the connection's current authority. A request to
 add a missing capability is rejected and the current scope stays in effect.
 The normal request limit and event-stream behavior still apply. Scopes live
