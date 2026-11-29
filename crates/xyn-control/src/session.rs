@@ -81,7 +81,7 @@ pub struct Session<E> {
     manifests: Manifests,
     revision: u64,
     history: History,
-    transport: TransportState,
+    transport: Option<TransportState>,
     receipts: VecDeque<(Request, Response)>,
 }
 
@@ -94,7 +94,7 @@ impl<E: EngineControl> Session<E> {
             manifests: Manifests::default(),
             revision: 0,
             history: History::default(),
-            transport: TransportState::default(),
+            transport: None,
             receipts: VecDeque::new(),
         }
     }
@@ -240,7 +240,7 @@ impl<E: EngineControl> Session<E> {
                 ));
             }
             let acknowledged = self.engine.transport(action)?;
-            self.transport = acknowledged;
+            self.transport = Some(acknowledged);
             self.revision = next;
             return Ok(Some(serde_json::json!(acknowledged)));
         }
@@ -591,6 +591,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn unsupported_transport_has_no_initial_state() {
+        let mut session = Session::new(MockEngine);
+        assert_eq!(
+            session
+                .dispatch(request("play", "transport.play", json!({})))
+                .error
+                .unwrap()
+                .code,
+            ErrorCode::Unsupported,
+        );
+        let (snapshot, _) = native_snapshot(&mut session);
+        assert_eq!(snapshot.revision, 0);
+        assert_eq!(
+            snapshot.result.unwrap().get("transport"),
+            Some(&Value::Null)
+        );
     }
 
     #[test]

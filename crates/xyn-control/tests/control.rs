@@ -1443,10 +1443,7 @@ fn transport_reports_engine_acknowledgments_and_is_skipped_by_undo() {
     let snapshot = invoke(&mut session, "get", "project.get", empty.clone())
         .result
         .unwrap();
-    assert_eq!(
-        snapshot["transport"],
-        json!({"mode":"stopped","positionTicks":0,"bpm":120.0})
-    );
+    assert_eq!(snapshot["transport"], Value::Null);
 
     refuse.set(false);
     for (id, route, args, revision, mode, tick, bpm) in [
