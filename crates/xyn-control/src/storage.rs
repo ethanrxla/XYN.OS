@@ -98,6 +98,10 @@ pub trait ProjectStore: std::fmt::Debug + Send {
 
 /// A project checkpoint and its sidecars. Writes must be refused in read-only mode.
 pub trait ProjectFileAccess: std::fmt::Debug + Send {
+    fn is_bundle(&self) -> bool {
+        false
+    }
+
     /// Read at most `MAX_CHECKPOINT_FILE_BYTES` of checkpoint data.
     fn read_checkpoint(&self) -> io::Result<Vec<u8>>;
     /// Return at most 32 MiB plus one byte to detect an oversized tail.
@@ -357,6 +361,10 @@ impl RootedProject {
 }
 
 impl ProjectFileAccess for RootedProject {
+    fn is_bundle(&self) -> bool {
+        self.is_bundle
+    }
+
     fn read_checkpoint(&self) -> io::Result<Vec<u8>> {
         read_checkpoint(&self.dir, &self.name)
     }

@@ -568,7 +568,8 @@ are refused. `project.open` accepts a bundle path or a bare checkpoint,
 including schema 7. The bundle writer lock is inside the bundle, and its
 journal is `history/journal`. Bare checkpoints retain their original sidecars.
 Use the bundle path to open or save; its checkpoint and snapshot internals
-have no direct project route.
+have no direct project route. Saving into an existing bundle requires
+its active writer handle acquired by opening that bundle.
 
 The environment lock records the checkpoint revision, schema version,
 adapter sample rate, asset hashes, and every referenced plugin descriptor.

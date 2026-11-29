@@ -433,3 +433,54 @@ fn audit_distinguishes_moved_missing_and_changed_and_rejects_unsafe_paths() {
     );
     assert!(outside.0.read_dir().unwrap().next().is_none());
 }
+
+#[test]
+fn save_cannot_overwrite_an_exported_bundle_without_its_active_writer() {
+    let folder = Folder::new();
+    let mut session = folder.session(Engine::default());
+    let hash = asset(&folder, &mut session, "kick.raw", b"data");
+    apply(
+        &mut session,
+        "export",
+        "project.saveAs",
+        json!({"path":"Song.xyn"}),
+    );
+    let before = fs::read(folder.0.join("Song.xyn/project.json")).unwrap();
+    let environment = fs::read(folder.0.join("Song.xyn/environment.lock.json")).unwrap();
+    fail(
+        &mut session,
+        "overwrite",
+        "project.save",
+        json!({"path":"Song.xyn"}),
+        ErrorCode::PermissionDenied,
+    );
+    assert_eq!(
+        fs::read(folder.0.join("Song.xyn/project.json")).unwrap(),
+        before
+    );
+    assert_eq!(
+        fs::read(folder.0.join("Song.xyn/environment.lock.json")).unwrap(),
+        environment
+    );
+    fs::remove_file(folder.0.join("kick.raw")).unwrap();
+    assert_eq!(
+        fs::read(folder.0.join(format!("Song.xyn/assets/{hash}"))).unwrap(),
+        b"data"
+    );
+    apply(
+        &mut session,
+        "open",
+        "project.open",
+        json!({"path":"Song.xyn"}),
+    );
+    apply(
+        &mut session,
+        "save",
+        "project.save",
+        json!({"path":"Song.xyn"}),
+    );
+    assert_eq!(
+        apply(&mut session, "audit", "project.audit", json!({}))["assets"],
+        json!([])
+    );
+}

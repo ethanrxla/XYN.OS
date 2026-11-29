@@ -667,6 +667,12 @@ impl<E: EngineControl> Session<E> {
     /// O(model bytes) serialization plus atomic replacement and journal I/O.
     /// An existing destination also requires bounded checkpoint parsing and model validation.
     fn save_project(&mut self, active: &mut ActiveFile) -> Result<Option<Value>, Error> {
+        if active.files.is_bundle() && active.journal.is_none() {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                "open the bundle for writing before saving it",
+            ));
+        }
         if let Some(journal) = &active.journal {
             journal.check_recovery_complete()?;
         }
