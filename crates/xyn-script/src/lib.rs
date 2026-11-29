@@ -5,7 +5,9 @@ pub use ast::*;
 mod parser;
 pub use parser::{MAX_SOURCE_BYTES, ParseError, parse};
 mod lexer;
+mod lowering;
 pub use lexer::*;
+pub use lowering::{Bindings, LowerError, PluginBinding, lower};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {

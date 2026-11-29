@@ -593,6 +593,12 @@ dependencies = [
 [[package]]
 name = "xyn-script"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xyn-control",
+ "xyn-protocol",
+]
 
 [[package]]
 name = "zerocopy"

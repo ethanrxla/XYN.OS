@@ -7,5 +7,13 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+xyn-protocol = { path = "../xyn-protocol" }
+
+[dev-dependencies]
+xyn-control = { path = "../xyn-control" }
+
 [lints]
 workspace = true

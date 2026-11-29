@@ -121,3 +121,11 @@ The mock p95 was below the 50 ms guideline in all three runs.
 ### Chain 12 done
 
 `codex/c1-xynscript-parser`, implementation `1a328fe`. Added a bounded Pratt parser, positioned AST and golden tests for the documented examples. Compact fractions become durations in duration or length arguments and normal division elsewhere. Spaced slashes always divide. No dependencies or API changes. Rust 1.99.1 formatting, Clippy, build and all 44 locked tests passed. Pending: Claude runs `scripts/check` and opens the stacked draft PR.
+
+### Chain 13 done
+
+- Branch `codex/c1-xynscript-lowering`, stacked on 12 at `a575a11`. Implementation `ba7d4c5`. Added the XynScript planner, mock Control API integration tests, crate dependencies and contract notes. No new third-party packages or engine trait changes.
+- The planner consumes an applied snapshot, host-provided channel and plugin bindings, and fresh IDs. It supports insert, FX add/remove/replace, track routing, manifest-based compression, channel clone and exclusions, and quick aliases. Reversible edits become one revision-checked transaction. The planner allows 32 statements and edits and checks a cooperative 250 ms deadline. It performs no script-directed file, network or OS operations.
+- `bpm` maps to standalone transport tempo and is rejected in a multi-statement edit script, preserving the existing side-effect boundary. The CLI still needs to supply bindings and fresh IDs. Native playback and real engine behavior are unverified.
+- Rust 1.99.1 formatting, Clippy and locked build passed. All 47 locked workspace tests passed. The mock kick-track scenario gives the same project as direct API edits and undoes the whole script in one step. Other tests cover stale snapshots, rollback, missing bindings, and limits.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PRs. Roll back by reverting this branch's implementation commit. Paused before 14.
