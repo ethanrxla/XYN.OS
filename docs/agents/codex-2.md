@@ -18,3 +18,8 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` (62 passed, zero failed or ignored), and `cargo build --workspace --locked --offline`. Tests cover abrupt subprocess exit, torn tails, corrupt middle records, interruption after checkpoint rename, live and stale locks, read-only recovery, and journal write failure.
 - Pending: Claude runs `scripts/check` and opens the stacked draft PR for architect review. Verification used a local Linux filesystem and a mock engine. To roll back, revert the implementation and restore a schema 3 checkpoint backup. Retain schema 4 checkpoints and their sidecars for recovery with the current service.
 - Block A complete. Paused before prompt 17.
+
+### Chain 16a done
+
+- Branch `codex/c2-journal`, implementation `96f43e6` after merge `79343a9`. Added a dedicated mixer latency query and revision-checked snapshot paging. The bare XynScript `master` selector is separate from user track labels.
+- Restoring the old snapshot sizing and name lookup made the corresponding regressions fail. With both fixes, Rust 1.99.1 fmt, Clippy and 63 locked tests passed. No dependencies or licence changes. Pending: Claude runs `scripts/check`. Revert the implementation commit to roll back.
