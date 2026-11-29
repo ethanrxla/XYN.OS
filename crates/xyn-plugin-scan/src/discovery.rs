@@ -187,7 +187,7 @@ impl Walker {
             } else {
                 let fd = stream.fd().map_err(|e| io_error(&path, e))?;
                 let module = read_regular(fd, name, &path)?;
-                let (hash, _) = hash_file(module, &path, self.limits.max_file_bytes)?;
+                let (hash, _) = hash_file(module, &path, self.limits.max_file_bytes, |_| {})?;
                 let combined = Sha256::digest(hash).into();
                 (combined, None)
             };
@@ -226,7 +226,12 @@ pub fn open_directory(path: &Path) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-fn hash_file(mut file: File, path: &Path, limit: u64) -> Result<(ContentHash, u64), Error> {
+fn hash_file(
+    mut file: File,
+    path: &Path,
+    limit: u64,
+    mut observe: impl FnMut(&[u8]),
+) -> Result<(ContentHash, u64), Error> {
     let first = file.metadata().map_err(|e| io_error(path, e))?;
     if first.len() > limit {
         return Err(Error::TooLarge(path.to_owned()));
@@ -244,6 +249,7 @@ fn hash_file(mut file: File, path: &Path, limit: u64) -> Result<(ContentHash, u6
             .filter(|&size| size <= limit)
             .ok_or_else(|| Error::TooLarge(path.to_owned()))?;
         digest.update(&buffer[..read]);
+        observe(&buffer[..read]);
     }
     let last = file.metadata().map_err(|e| io_error(path, e))?;
     if size != first.len() || size != last.len() || first.modified().ok() != last.modified().ok() {
@@ -272,7 +278,8 @@ pub fn inspect_vst3(path: &Path, limits: Limits) -> Result<BundleContents, Error
     let mut tree = Vec::new();
     let mut entries = 0;
     let mut total_bytes = 0u64;
-    let mut moduleinfo = None;
+    let mut standard_info = None;
+    let mut legacy_info = None;
     let mut linux_module = false;
     while let Some((parent, depth, dir)) = stack.last_mut() {
         let Some(entry) = dir.next() else {
@@ -310,24 +317,25 @@ pub fn inspect_vst3(path: &Path, limits: Limits) -> Result<BundleContents, Error
                 ));
             }
             FileType::RegularFile => {
-                let mut file = read_regular(fd, name, &full)?;
-                let (digest, size) = if relative == Path::new("Contents/moduleinfo.json") {
-                    let limit = limits.max_moduleinfo_bytes.min(limits.max_file_bytes);
-                    let mut bytes = Vec::new();
-                    file.by_ref()
-                        .take(limit.saturating_add(1))
-                        .read_to_end(&mut bytes)
-                        .map_err(|e| io_error(&full, e))?;
-                    moduleinfo = Some(decode_moduleinfo(&bytes, limit).map_err(
-                        |error| match error {
-                            ModuleInfoError::Invalid => Error::InvalidModuleInfo(full.clone()),
-                            ModuleInfoError::TooLarge => Error::TooLarge(full.clone()),
-                        },
-                    )?);
-                    (Sha256::digest(&bytes).into(), bytes.len() as u64)
-                } else {
-                    hash_file(file, &full, limits.max_file_bytes)?
+                let file = read_regular(fd, name, &full)?;
+                let mut prefix = Vec::new();
+                let slot = match relative.to_str() {
+                    Some("Contents/Resources/moduleinfo.json") => Some(&mut standard_info),
+                    Some("Contents/moduleinfo.json") => Some(&mut legacy_info),
+                    _ => None,
                 };
+                let limit = limits.max_moduleinfo_bytes.saturating_add(1);
+                let (digest, size) = hash_file(file, &full, limits.max_file_bytes, |bytes| {
+                    if slot.is_some() {
+                        let count = limit
+                            .saturating_sub(prefix.len() as u64)
+                            .min(bytes.len() as u64);
+                        prefix.extend_from_slice(&bytes[..count as usize]);
+                    }
+                })?;
+                if let Some(slot) = slot {
+                    *slot = Some((full, prefix));
+                }
                 total_bytes = total_bytes
                     .checked_add(size)
                     .ok_or_else(|| Error::TooLarge(path.to_owned()))?;
@@ -342,6 +350,15 @@ pub fn inspect_vst3(path: &Path, limits: Limits) -> Result<BundleContents, Error
     if !linux_module {
         return Err(Error::IncompleteBundle(path.to_owned()));
     }
+    let moduleinfo = standard_info
+        .or(legacy_info)
+        .map(|(full, bytes)| {
+            decode_moduleinfo(&bytes, limits.max_moduleinfo_bytes).map_err(|error| match error {
+                ModuleInfoError::Invalid => Error::InvalidModuleInfo(full),
+                ModuleInfoError::TooLarge => Error::TooLarge(full),
+            })
+        })
+        .transpose()?;
     tree.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     let mut digest = Sha256::new();
     digest.update(b"xyn-vst3-bundle-1");

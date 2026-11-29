@@ -240,3 +240,19 @@ fn store_restores_records_and_preserves_bad_files_without_following_symlinks() {
     assert!(registry.save(&store.0).is_err());
     assert_eq!(fs::read_to_string(&outside).unwrap(), "protected");
 }
+
+#[test]
+fn standard_moduleinfo_takes_precedence_and_both_paths_are_hashed() {
+    let dir = Dir::new();
+    let bundle = dir.bundle("Standard.vst3");
+    let legacy = bundle.join("Contents/moduleinfo.json");
+    let resources = bundle.join("Contents/Resources");
+    fs::create_dir(&resources).unwrap();
+    fs::rename(&legacy, resources.join("moduleinfo.json")).unwrap();
+    let mut registry = new_registry();
+    let standard = register(&mut registry, &bundle, 0);
+    fs::write(&legacy, b"ignored invalid fallback").unwrap();
+    let both = register(&mut registry, &bundle, 20);
+    assert_eq!(both.vendor_version, standard.vendor_version);
+    assert_ne!(both.hash, standard.hash);
+}
