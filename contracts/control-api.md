@@ -228,3 +228,8 @@ appends. Recovery reports the reason and restores the valid prefix.
 - Audio clips and tick-based pattern clips share one overlap check per track. Exact rational times let adjacent clips meet without rounding gaps. A tempo edit is refused if it would create an overlap. The check takes O(clips × tempo points + clips log clips), plus map lookups. Split is O(log clips). Both model registries cap their size at 1024 entries.
 
 Schema 5 adds `assets`, `audioClips` and `tempoMap`. Schema 4 migration initializes empty registries and the default tempo map. Historical journal undo and redo records without a model version use schema 4.
+
+Save refuses registered asset paths and existing files that do not decode as
+valid XynOS checkpoints. The destination check reads through the same anchored
+project handle used for the atomic write. Creating a new checkpoint and
+replacing an existing valid checkpoint remain supported.
