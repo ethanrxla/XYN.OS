@@ -108,3 +108,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - No dependency changes. Reviewed the contracts against 182 distinct public item names across the crates. Documented consent, limits and costs, deferred adapter decisions, fixture-only validation and the longer PROPTEST_CASES run.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 14 — done
+
+- Branch codex/c3-lab-builds. Implementation afcb65b.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked: 201 passed, 0 failed, 1 ignored.
+- Reused the scanner and locked rustix 1.1.6 (MIT OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception), serde 1.0.229 and serde_json 1.0.154 (MIT OR Apache-2.0). No new locked external packages. Complete-tree VST3 fingerprints replace the old module-plus-metadata hash. Prior scanner entries with legacy hashes are revalidated once. Polling assumes published drop entries came from an atomic staging rename. Fixtures are CC0-1.0.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
