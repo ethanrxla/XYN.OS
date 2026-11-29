@@ -7,7 +7,8 @@ Run these prompts in order, one after the other, without waiting for Ethan betwe
 | Block | Effort | Prompts | Status |
 |---|---|---|---|
 | A | high | 15a, 16, 17 | next |
-| B | medium | 15b, 18, 19 | after A |
+| B | medium | 15b, 18, 19 | done |
+| C | high | 20 | next |
 
 Run every prompt in a block back to back, then stop at the end of the block so Ethan can set the effort for the next one. Never pause mid-block for effort. 15a and 15b stay on `codex/c1-xyn-cli` (draft PR #20). 16 to 19 are new crates on their own stack cut from `main`, so they don't wait on the Control API PRs. Codex 2 owns `xyn-model`, `xyn-protocol`, `xyn-control`, `xyn-script`, `xyn-cli` and `xyn-tui` from its own chain, except for the 15a and 15b fixes; Codex 3 owns `xyn-recall`, `xyn-trace` and `xyn-plugin-scan`; Claude owns `spikes/maolan`. Don't edit those outside 15a and 15b.
 
