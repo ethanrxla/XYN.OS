@@ -300,7 +300,7 @@ impl<'a> Parser<'a> {
                     T::Punctuation(P::Dot | P::LeftBracket | P::LeftParen)
                 )
             {
-                left = self.postfix(left, depth, duration)?;
+                left = self.postfix(left, depth)?;
                 continue;
             }
             let Some((op, power)) = binary(&self.current().kind) else {
@@ -418,12 +418,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn postfix(
-        &mut self,
-        left: Expr<'a>,
-        depth: usize,
-        duration: bool,
-    ) -> Result<Expr<'a>, ParseError> {
+    fn postfix(&mut self, left: Expr<'a>, depth: usize) -> Result<Expr<'a>, ParseError> {
         let start = left.span.start;
         let (kind, end) = match self.bump().kind {
             T::Punctuation(P::Dot) => {
@@ -451,7 +446,7 @@ impl<'a> Parser<'a> {
                 )
             }
             _ => {
-                let args = self.arguments(P::RightParen, depth, true, duration)?;
+                let args = self.arguments(P::RightParen, depth, true, false)?;
                 let end = self
                     .expect(P::RightParen, "expected ')' after arguments")?
                     .end;
