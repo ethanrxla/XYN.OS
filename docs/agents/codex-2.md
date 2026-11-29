@@ -10,3 +10,11 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - Checkpoint schema 3 migrates schema 1 and 2, preserves track IDs and adds a master and an empty sends map. An unconnected main output feeds master. The latency adapter reports applied instance samples on the control thread. No dependencies or licence changes.
 - Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` (52 passed, zero failed), and `cargo build --workspace --locked --offline`.
 - Pending: Claude runs `scripts/check` and opens the stacked draft PR for architect review. Native audio compensation remains unverified. Revert the implementation commit to roll back and use a schema 1 or 2 checkpoint backup with the older service.
+
+### Chain 16 done
+
+- Branch `codex/c2-journal`, stacked on mixer handoff `cced0c0`. Implementation `dea39e5`. T13 adds per-edit journal fsync, validated prefix recovery, atomic checkpoint replacement, read-only open, and explicit takeover of a stale writer lock. The kernel lock prevents takeover while a writer is active.
+- Schema 4 adds the checkpoint revision. Schema 3 migration is covered, and earlier projects retain their mixer and timeline migrations. The journal records normalized edits and undo/redo model replacements as data. No dependencies or licence changes.
+- Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` (62 passed, zero failed or ignored), and `cargo build --workspace --locked --offline`. Tests cover abrupt subprocess exit, torn tails, corrupt middle records, interruption after checkpoint rename, live and stale locks, read-only recovery, and journal write failure.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PR for architect review. Verification used a local Linux filesystem and a mock engine. To roll back, revert the implementation and restore a schema 3 checkpoint backup. Retain schema 4 checkpoints and their sidecars for recovery with the current service.
+- Block A complete. Paused before prompt 17.
