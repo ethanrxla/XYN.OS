@@ -189,3 +189,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - No dependency changes. One graph traversal checks existing cycles and computes destination reachability for the dragged source, keeping ambiguous members separate. The query exposes the planner's consent and route checks and classifies existing edges as already linked.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 23 — done
+
+- Branch codex/c3-lab-contracts. Implementation 30b20e3.
+- Rust 1.99.1. cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings and cargo test --workspace --locked passed under umask 022. The workspace reports 243 passed, 0 failed, 1 ignored. The ignored media fixture requires FFmpeg with the specified codec encoders.
+- No dependency changes. Audited public types, calls, fields and enum variants in the four crates against their contracts. The documents describe defaults, limits, error outcomes, complexity, callback constraints, fixture coverage and the remaining architect decisions.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review. Real validators, live PipeWire and Landlock filesystem denial still need target verification.
+- Roll back by reverting this notes commit and the contract commit.
