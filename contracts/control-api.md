@@ -62,9 +62,9 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. It caps file reads and writes at 1 MiB.
 
-Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 6` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
+Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 7` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
-Open rejects corrupt files, unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 6. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
+Open rejects corrupt files, unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 7. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
 
 ### Transport and integration
 
@@ -286,3 +286,17 @@ cannot shadow `master`, `mixer`, or a numbered `channel` selector. Scripts emit 
 revision-checked transaction. The REPL's `:latency` query displays track path and
 delay values and route/send compensation in samples. Tab offers bus targets in
 send calls and plugin parameter IDs from the configured manifests.
+
+### Keyboard mixer
+
+`xyn-tui` uses the same revision-aware native client as `xyn`. The view reads
+track gain, mute, arm and insert order from `project.get`. Gain nudges, mute,
+arm, insert and remove use the corresponding control edits with the displayed
+revision. Undo and redo use the service history. The mixer refreshes after an
+acknowledgment or conflict and owns no transport state.
+
+`track.set` accepts optional boolean `muted` alongside `arm` and `gainDb`.
+A gain gesture may change only gain. The service applies mute through the
+engine's existing command interface and journals it as a reversible edit.
+Schema 7 stores muted tracks. Omitted mute is false, including in schema 6
+checkpoints and older journals. Clone retains mute and starts disarmed.

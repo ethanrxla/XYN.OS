@@ -390,8 +390,8 @@ fn tool(route: &str) -> Value {
             json!(["trackId", "name"]),
         ),
         "track.set" => (
-            "Set recording arm or track gain",
-            json!({"trackId": id, "arm": {"type": "boolean"}, "gainDb": {"type": "number", "minimum": -144, "maximum": 24}, "gestureId": label}),
+            "Set recording arm, mute or track gain",
+            json!({"trackId": id, "arm": {"type": "boolean"}, "muted": {"type":"boolean"}, "gainDb": {"type": "number", "minimum": -144, "maximum": 24}, "gestureId": label}),
             json!(["trackId"]),
         ),
         "fx.add" => (
@@ -455,9 +455,10 @@ fn tool(route: &str) -> Value {
         schema["oneOf"] = json!([{"required": ["startTick"]}, {"required": ["bar"]}]);
     }
     if route == "track.set" {
-        schema["anyOf"] = json!([{"required": ["arm"]}, {"required": ["gainDb"]}]);
+        schema["anyOf"] =
+            json!([{"required": ["arm"]}, {"required": ["muted"]}, {"required": ["gainDb"]}]);
         schema["if"] = json!({"required": ["gestureId"]});
-        schema["then"] = json!({"required": ["gainDb"], "not": {"required": ["arm"]}});
+        schema["then"] = json!({"required": ["gainDb"], "not": {"anyOf":[{"required": ["arm"]},{"required": ["muted"]}]}});
     }
     json!({"name": tool_name(route), "description": description, "inputSchema": schema})
 }

@@ -402,7 +402,7 @@ fn journal_io_failure_reports_the_applied_edit_and_requires_a_checkpoint() {
 }
 
 #[test]
-fn schema_three_checkpoint_starts_at_revision_zero_and_saves_as_six() {
+fn schema_three_checkpoint_starts_at_revision_zero_and_saves_as_seven() {
     let folder = Folder::new();
     let mut writer = folder.session();
     seed(&mut writer);
@@ -423,7 +423,7 @@ fn schema_three_checkpoint_starts_at_revision_zero_and_saves_as_six() {
     assert_eq!(open(&mut reopened, "recover-v3").revision, 2);
     save(&mut reopened, "upgrade");
     let saved: Value = serde_json::from_slice(&fs::read(folder.checkpoint()).unwrap()).unwrap();
-    assert_eq!(saved["schemaVersion"], 6);
+    assert_eq!(saved["schemaVersion"], 7);
     assert_eq!(saved["revision"], 2);
     assert_eq!(saved["project"]["tracks"][TRACK]["gainDb"], -9.0);
 }

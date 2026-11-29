@@ -7,7 +7,7 @@ use crate::{
     project::{Project, error},
 };
 
-pub(crate) const SCHEMA_VERSION: u32 = 6;
+pub(crate) const SCHEMA_VERSION: u32 = 7;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

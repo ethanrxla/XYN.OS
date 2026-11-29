@@ -39,6 +39,8 @@ struct Track {
     kind: TrackKind,
     name: String,
     armed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    muted: bool,
     gain_db: f32,
     effects: BTreeMap<String, Effect>,
     effect_chain: Vec<String>,
@@ -208,18 +210,21 @@ impl Project {
             Command::TrackSet(args) => {
                 if let Some(gesture) = &args.gesture_id {
                     validate_label(gesture)?;
-                    if args.arm.is_some() {
-                        return Err(invalid("gain gestures cannot change arm state"));
+                    if args.arm.is_some() || args.muted.is_some() {
+                        return Err(invalid("gain gestures cannot change arm or mute state"));
                     }
                 }
                 let track = self.track_mut(&args.track_id)?;
-                if args.arm.is_none() && args.gain_db.is_none() {
-                    return Err(invalid("supply arm or gainDb"));
+                if args.arm.is_none() && args.gain_db.is_none() && args.muted.is_none() {
+                    return Err(invalid("supply arm, muted or gainDb"));
                 }
                 if let Some(gain) = args.gain_db {
                     track.gain_db = GainDb::new(gain)
                         .map_err(|err| invalid(&err.to_string()))?
                         .db();
+                }
+                if let Some(muted) = args.muted {
+                    track.muted = muted;
                 }
                 if let Some(armed) = args.arm {
                     if armed && matches!(track.kind, TrackKind::Bus | TrackKind::Master) {
@@ -414,6 +419,7 @@ impl Project {
         }
 
         let gain = source.gain_db;
+        let muted = source.muted;
         let name = args.name.as_ref().unwrap_or(&source.name).clone();
         self.add_track(&args.new_track_id, &name, kind)?;
         for (id, effect) in effects {
@@ -425,7 +431,9 @@ impl Project {
             }))?;
             *self.track_mut(&args.new_track_id)?.effect_mut(&id)? = effect;
         }
-        self.track_mut(&args.new_track_id)?.gain_db = gain;
+        let output = self.track_mut(&args.new_track_id)?;
+        output.gain_db = gain;
+        output.muted = muted;
         for route in outgoing {
             self.apply(&Command::RouteConnect(route))?;
         }
@@ -451,6 +459,7 @@ impl Project {
             checked.apply(&Command::TrackSet(TrackSet {
                 track_id: track_id.clone(),
                 arm: Some(track.armed),
+                muted: Some(track.muted),
                 gain_db: Some(track.gain_db),
                 gesture_id: None,
             }))?;
@@ -562,6 +571,7 @@ impl Track {
             kind,
             name: name.into(),
             armed: false,
+            muted: false,
             gain_db: GainDb::UNITY.db(),
             effects: BTreeMap::new(),
             effect_chain: Vec::new(),

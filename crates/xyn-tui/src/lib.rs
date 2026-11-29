@@ -1,0 +1,144 @@
+//! Keyboard mixer commands against the shared XynOS socket.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use xyn_cli::{Result, SocketClient, fresh_id};
+use xyn_model::GainDb;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub name: String,
+    pub kind: String,
+    pub gain_db: f32,
+    pub armed: bool,
+    #[serde(default)]
+    pub muted: bool,
+    effect_chain: Vec<String>,
+    effects: BTreeMap<String, Effect>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Effect {
+    pub plugin_id: String,
+    pub bypass: bool,
+}
+
+impl Track {
+    pub fn effects(&self) -> impl Iterator<Item = &Effect> {
+        self.effect_chain
+            .iter()
+            .filter_map(|id| self.effects.get(id))
+    }
+}
+
+#[derive(Debug)]
+pub enum Action {
+    Gain(f32),
+    ToggleMute,
+    ToggleArm,
+    Insert(String),
+    Remove(usize),
+    Undo,
+    Redo,
+}
+
+#[derive(Debug)]
+pub struct Mixer {
+    client: SocketClient,
+    pub tracks: BTreeMap<String, Track>,
+    pub selected: usize,
+    revision: u64,
+}
+
+impl Mixer {
+    pub fn connect(client: SocketClient) -> Result<Self> {
+        let mut mixer = Self {
+            client,
+            tracks: BTreeMap::new(),
+            selected: 0,
+            revision: 0,
+        };
+        mixer.refresh()?;
+        Ok(mixer)
+    }
+
+    /// O(project size) to replace the view from one consistent snapshot.
+    pub fn refresh(&mut self) -> Result<()> {
+        let response = self.client.query("project.get")?;
+        let mut model = response
+            .result
+            .ok_or("control service omitted its snapshot")?;
+        let tracks = serde_json::from_value(model["tracks"].take())?;
+        let previous = self.tracks.keys().nth(self.selected).cloned();
+        self.tracks = tracks;
+        // Reconciliation uses a copied key so insertions don't change selection.
+        self.selected = previous
+            .and_then(|id| self.tracks.keys().position(|track| track == &id))
+            .unwrap_or_else(|| self.selected.min(self.tracks.len().saturating_sub(1)));
+        self.revision = response.revision;
+        Ok(())
+    }
+
+    pub fn select(&mut self, delta: isize) {
+        self.selected = self
+            .selected
+            .saturating_add_signed(delta)
+            .min(self.tracks.len().saturating_sub(1));
+    }
+
+    /// Send one revision-checked action, then display the service's current state.
+    pub fn apply(&mut self, action: Action) -> Result<()> {
+        let (route, args) = match action {
+            Action::Undo => ("project.undo", json!({})),
+            Action::Redo => ("project.redo", json!({})),
+            action => {
+                let (id, track) = self
+                    .tracks
+                    .iter()
+                    .nth(self.selected)
+                    .ok_or("select a track first")?;
+                edit(id, track, action)?
+            }
+        };
+        let result = self.client.command(route, args, Some(self.revision));
+        // A stale revision or refusal also gets an authoritative refresh.
+        let refreshed = self.refresh();
+        let response = result?;
+        refreshed?;
+        if let Some(warning) = response
+            .result
+            .as_ref()
+            .and_then(|v| v["journalWarning"].as_str())
+        {
+            return Err(warning.to_owned().into());
+        }
+        Ok(())
+    }
+}
+
+fn edit(id: &str, track: &Track, action: Action) -> Result<(&'static str, Value)> {
+    Ok(match action {
+        Action::Gain(delta) => {
+            let gain = GainDb::new((track.gain_db + delta).clamp(GainDb::MIN, GainDb::MAX))?;
+            ("track.set", json!({"trackId":id,"gainDb":gain.db()}))
+        }
+        Action::ToggleMute => ("track.set", json!({"trackId":id,"muted":!track.muted})),
+        Action::ToggleArm => ("track.set", json!({"trackId":id,"arm":!track.armed})),
+        Action::Insert(plugin) => (
+            "fx.add",
+            json!({"trackId":id,"instanceId":fresh_id()?,"pluginId":plugin}),
+        ),
+        Action::Remove(slot) => {
+            let instance = slot
+                .checked_sub(1)
+                .and_then(|index| track.effect_chain.get(index))
+                .ok_or("effect slot is out of range")?;
+            ("fx.remove", json!({"trackId":id,"instanceId":instance}))
+        }
+        Action::Undo | Action::Redo => unreachable!("history is handled before selection"),
+    })
+}

@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn completes_live_tracks_aliases_manifest_parameter_ids_and_typed_units() {
         let client = Client {
-            socket: PathBuf::new(),
+            transport: xyn_cli::SocketClient::new(PathBuf::new()),
             bindings: serde_json::from_value(json!({"plugins": {
                 "egg": {
                     "pluginId": "fixture:prism-eq",
