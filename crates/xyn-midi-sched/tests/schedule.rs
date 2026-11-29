@@ -148,9 +148,9 @@ fn block_sizes_preserve_absolute_offsets_and_same_sample_release_order() {
         expected,
         [
             (0, on(0, 60).message),
+            (100, cc(4, 10, 75).message),
             (100, off(4, 60).message),
             (100, on(4, 61).message),
-            (100, cc(4, 10, 75).message),
             (100, on(4, 62).message),
             (200, off(8, 61).message),
             (200, off(8, 62).message),
@@ -317,4 +317,19 @@ fn all_notes_off_breaks_pairing_across_seeks() {
     assert_eq!(out[1].message, cc(4, 123, 0).message);
     s.stop();
     assert_eq!(s.process_block(101, 1, &mut out).unwrap().written, 0);
+}
+
+#[test]
+fn same_sample_controller_precedes_its_release() {
+    let mut s = scheduler(vec![on(0, 60), on(4, 61), cc(4, 64, 127), off(4, 60)]);
+    let mut out = [ScheduledEvent::default(); 8];
+    assert_eq!(s.process_block(0, 101, &mut out).unwrap().written, 4);
+    assert_eq!(
+        [out[1], out[2], out[3]].map(|event| event.message),
+        [
+            cc(4, 64, 127).message,
+            off(4, 60).message,
+            on(4, 61).message
+        ]
+    );
 }

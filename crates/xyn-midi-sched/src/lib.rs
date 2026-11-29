@@ -329,9 +329,17 @@ impl Scheduler {
         }
         // An interval quantized to zero samples has no sounding note.
         timed.retain(|event| event.end_frame != Some(event.frame));
-        // Sort stably so releases precede starts at the same sample while
-        // original order within each class is preserved.
-        timed.sort_by_key(|event| (event.frame, !event.message.note_off()));
+        // Only starts ahead of a same-sample release need to move.
+        // Keep the relative order of controllers and releases.
+        for same_sample in timed.chunk_by_mut(|left, right| left.frame == right.frame) {
+            if let Some(last_off) = same_sample
+                .iter()
+                .rposition(|event| event.message.note_off())
+            {
+                same_sample[..=last_off]
+                    .sort_by_key(|event| matches!(event.message, Message::NoteOn { .. }));
+            }
+        }
         Ok(Self {
             tempo,
             events: timed,
