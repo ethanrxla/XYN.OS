@@ -89,12 +89,29 @@ impl Drop for LocalListener {
     }
 }
 
-/// Read and dispatch a bounded native request and return its response.
+/// O(frame size) control-thread framing, plus dispatch. Malformed frames get
+/// one structured response and the caller can keep accepting clients.
 pub fn serve_client<E: EngineControl>(
     mut stream: UnixStream,
     session: &mut Session<E>,
 ) -> io::Result<()> {
-    let frame = read_frame(&mut stream)?;
+    let frame = match read_frame(&mut stream) {
+        Ok(frame) => frame,
+        Err(err) => {
+            let code = match err.kind() {
+                io::ErrorKind::InvalidData => ErrorCode::ResourceLimit,
+                io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::TimedOut
+                | io::ErrorKind::WouldBlock => ErrorCode::InvalidArgument,
+                _ => return Err(err),
+            };
+            let response = session.failed(
+                String::new(),
+                error(code, "invalid or incomplete request frame"),
+            );
+            return write_frame(&mut stream, &response);
+        }
+    };
     let response = match decode_request(&frame) {
         Ok(request) => session.dispatch(request),
         Err(err) => {

@@ -75,3 +75,11 @@ Effect chain edits retain stable instance IDs and use zero-based processing slot
 - `EngineControl::transport` acknowledges play, stop, record, seek and tempo before the session reports the result. The preview uses integer tick positions and 20–400 BPM. Transport actions stay outside history, checkpoints and transactions.
 - Rust 1.99.1 formatting, Clippy and the locked build passed. All 30 locked tests passed, including refusal, unarmed recording, acknowledged seek position, revision and retry behavior, and undo skipping transport.
 - No new dependencies. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Production acknowledgment and audio capture remain unverified.
+
+### Chain 08 done
+
+- Branch `codex/c1-robustness`, stacked on 07 at `64caa38`. Implementation `c8ff2f5`. Updated Unix framing, MCP recovery, response error bounds, mock tests, Cargo manifest and lockfile, and the Control API contract.
+- Stable Rust proptest runs 96 sequences covering atomic rejection, cycle prevention, monotonic revisions and undo back to the initial model. The malformed suites cover seven Unix and nine MCP cases, including recovery after oversized input. The three robustness tests ran in 0.09 s in the final workspace suite.
+- Rust 1.99.1 formatting, Clippy with warnings denied and the locked build passed. The locked workspace suite passed 33 tests, with zero failures.
+- Added `proptest` 1.12.0 as a dev dependency with only its `std` feature enabled. Verified an MIT option in proptest and newly locked dependencies (autocfg, cfg-if, chacha20, core_detect, cpufeatures, getrandom, num-traits, r-efi, rand, rand_core, rand_xorshift, regex-syntax and unarray). No engine trait change in 08.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PRs. No native engine behavior or timing was tested. Paused before 09 for Ethan to set xhigh effort.

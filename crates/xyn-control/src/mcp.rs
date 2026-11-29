@@ -12,6 +12,8 @@ use xyn_protocol::{
 
 use crate::{project::MAX_LABEL_CHARS, unix};
 
+const MAX_RPC_ID_BYTES: usize = 128;
+
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -22,7 +24,9 @@ enum Phase {
     Ready,
 }
 
-/// Run a local MCP bridge. I/O, JSON processing and socket calls run on the control plane.
+/// Run a local MCP bridge. Each line takes O(bytes) input processing and at
+/// most MAX_MESSAGE_BYTES + 2 bytes of framing storage. Oversized lines are
+/// discarded through their delimiter to recover for the next message.
 pub fn serve(socket: &Path, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
     let mut phase = Phase::default();
     let epoch = SystemTime::now()
@@ -39,14 +43,19 @@ pub fn serve(socket: &Path, mut input: impl BufRead, mut output: impl Write) -> 
         if read == 0 {
             return Ok(());
         }
-        if line.last() == Some(&b'\n') {
+        let newline = line.last() == Some(&b'\n');
+        if newline {
             line.pop();
         }
         if line.len() > MAX_MESSAGE_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "MCP message exceeds size limit",
-            ));
+            if !newline {
+                input.skip_until(b'\n')?;
+            }
+            write_response(
+                &mut output,
+                &rpc_error(Value::Null, -32001, "MCP message exceeds size limit"),
+            )?;
+            continue;
         }
 
         let response = match serde_json::from_slice::<Value>(&line) {
@@ -60,11 +69,15 @@ pub fn serve(socket: &Path, mut input: impl BufRead, mut output: impl Write) -> 
             Err(_) => Some(rpc_error(Value::Null, -32700, "Parse error")),
         };
         if let Some(response) = response {
-            serde_json::to_writer(&mut output, &response).map_err(io::Error::other)?;
-            output.write_all(b"\n")?;
-            output.flush()?;
+            write_response(&mut output, &response)?;
         }
     }
+}
+
+fn write_response(output: &mut impl Write, response: &Value) -> io::Result<()> {
+    serde_json::to_writer(&mut *output, response).map_err(io::Error::other)?;
+    output.write_all(b"\n")?;
+    output.flush()
 }
 
 fn dispatch(
@@ -77,9 +90,10 @@ fn dispatch(
     let method = request["method"].as_str();
     if request["jsonrpc"] != "2.0"
         || method.is_none()
-        || id
-            .as_ref()
-            .is_some_and(|value| !value.is_string() && !value.is_i64() && !value.is_u64())
+        || id.as_ref().is_some_and(|value| match value.as_str() {
+            Some(id) => id.len() > MAX_RPC_ID_BYTES,
+            None => !value.is_i64() && !value.is_u64(),
+        })
     {
         return Some(rpc_error(Value::Null, -32600, "Invalid Request"));
     }
