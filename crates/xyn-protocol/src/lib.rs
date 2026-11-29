@@ -64,6 +64,9 @@ pub enum ErrorCode {
 pub struct Error {
     pub code: ErrorCode,
     pub message: String,
+    /// Closed sequence of track IDs when a mixer edge would create a cycle.
+    #[serde(default, rename = "cyclePath", skip_serializing_if = "Vec::is_empty")]
+    pub cycle_path: Vec<String>,
 }
 
 /// Server response to one request.
@@ -174,6 +177,7 @@ mod tests {
             error: Some(Error {
                 code: ErrorCode::RevisionConflict,
                 message: "stale".into(),
+                cycle_path: Vec::new(),
             }),
         };
         let json = serde_json::to_string(&resp).unwrap();

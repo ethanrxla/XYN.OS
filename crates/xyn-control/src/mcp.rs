@@ -266,9 +266,31 @@ fn tool(route: &str) -> Value {
                 "exceptInstanceIds": {"type": "array", "items": id}}),
             json!(["sourceTrackId", "newTrackId"]),
         ),
-        "track.create" => (
-            "Create an independent project track",
+        "bus.create" => (
+            "Create a mixer bus",
             json!({"trackId": id, "name": label}),
+            json!(["trackId", "name"]),
+        ),
+        "send.add" => (
+            "Send a track to a bus before or after its fader",
+            json!({"sendId": id, "sourceTrackId": id, "targetBusId": id,
+                "tap": {"enum":["preFader","postFader"]}, "gainDb": {"type":"number"}}),
+            json!(["sendId", "sourceTrackId", "targetBusId", "tap", "gainDb"]),
+        ),
+        "send.set" => (
+            "Update a send's bus, tap or gain",
+            json!({"sendId": id, "targetBusId": id, "tap": {"enum":["preFader","postFader"]},
+                "gainDb": {"type":"number"}}),
+            json!(["sendId"]),
+        ),
+        "send.remove" => (
+            "Remove a mixer send",
+            json!({"sendId": id}),
+            json!(["sendId"]),
+        ),
+        "track.create" => (
+            "Create an audio or instrument track",
+            json!({"trackId": id, "name": label, "kind": {"enum":["audio","instrument"]}}),
             json!(["trackId", "name"]),
         ),
         "track.set" => (

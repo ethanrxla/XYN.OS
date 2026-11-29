@@ -19,7 +19,7 @@ const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
 // A v1 payload at the original limit gains 25 bytes for "patterns":{},"clips":{}.
 // The native response metadata fits in the remaining reserve.
-const SNAPSHOT_ENVELOPE_RESERVE: usize = 4096 - 25;
+const SNAPSHOT_ENVELOPE_RESERVE: usize = 1024;
 
 /// Engine adapter called exclusively on the control thread.
 pub trait EngineControl {
@@ -58,6 +58,12 @@ pub trait EngineControl {
             ErrorCode::Unsupported,
             "engine project restore unavailable",
         ))
+    }
+
+    /// Return the currently applied instance latency in samples, off the audio thread.
+    /// Adapters with latency-producing plugins must report updated values after application.
+    fn plugin_latency_samples(&mut self, _instance: &PluginInstance) -> u32 {
+        0
     }
 
     /// Discover the IDs that `fx.setParam` accepts for this instance, off the audio thread.
@@ -199,6 +205,9 @@ impl<E: EngineControl> Session<E> {
             let (undo, redo) = self.history.depth();
             snapshot["undoDepth"] = undo.into();
             snapshot["redoDepth"] = redo.into();
+            snapshot["mixerLatency"] = self
+                .project
+                .mixer_latency(|instance| self.engine.plugin_latency_samples(instance));
             snapshot["transport"] = serde_json::json!(self.transport);
             return Ok(Some(snapshot));
         }
@@ -351,6 +360,10 @@ impl<E: EngineControl> Session<E> {
             if !matches!(
                 command,
                 Command::TrackCreate(_)
+                    | Command::BusCreate(_)
+                    | Command::SendAdd(_)
+                    | Command::SendSet(_)
+                    | Command::SendRemove(_)
                     | Command::TrackClone(_)
                     | Command::TrackRemove(_)
                     | Command::TrackSet(_)
@@ -413,12 +426,22 @@ fn file_error(err: io::Error, fallback: ErrorCode) -> Error {
 }
 
 fn indexed_error(index: usize, err: Error) -> Error {
-    error(err.code, format!("command[{index}]: {}", err.message))
+    Error {
+        message: format!("command[{index}]: {}", err.message),
+        ..err
+    }
 }
 
+/// Bounds the native snapshot for open and edits in O(model bytes + mixer latency costs).
 fn check_snapshot(staged: &Project) -> Result<(), Error> {
-    // Keep an accepted project small enough to retrieve as a single native response.
-    if serde_json::to_vec(&project_payload(staged)?).map_or(true, |bytes| {
+    // Reserve the metadata and mixer latency space before committing the model.
+    let mut payload = project_payload(staged)?;
+    // Reserve the worst wire width for every derived sample count. The engine can
+    // change a latency after the edit, so current timings cannot set this bound.
+    let mut latency = staged.mixer_latency(|_| 0);
+    reserve_latency_width(&mut latency);
+    payload["mixerLatency"] = latency;
+    if serde_json::to_vec(&payload).map_or(true, |bytes| {
         bytes.len() > MAX_MESSAGE_BYTES - SNAPSHOT_ENVELOPE_RESERVE
     }) {
         return Err(error(
@@ -427,6 +450,14 @@ fn check_snapshot(staged: &Project) -> Result<(), Error> {
         ));
     }
     Ok(())
+}
+
+fn reserve_latency_width(value: &mut Value) {
+    match value {
+        Value::Object(fields) => fields.values_mut().for_each(reserve_latency_width),
+        Value::Number(_) => *value = u64::MAX.into(),
+        _ => {}
+    }
 }
 
 // The frame writer serializes the Value in Response. Measure that same
@@ -569,11 +600,22 @@ mod tests {
         ));
         assert_eq!(open.status, Status::Applied, "{open:?}");
 
+        let arm = session.dispatch(request(
+            "arm",
+            "track.set",
+            json!({"trackId":TRACK,"arm":true}),
+        ));
+        assert_eq!(arm.status, Status::Applied, "{arm:?}");
+
         project["patterns"] = json!({});
         project["clips"] = json!({});
         let (snapshot, _) = native_snapshot(&mut session);
-        assert_eq!(snapshot.revision, 1);
-        assert_eq!(snapshot.result.unwrap()["tracks"], project["tracks"]);
+        assert_eq!(snapshot.revision, 2);
+        let migrated = snapshot.result.unwrap();
+        project["tracks"][TRACK]["kind"] = "audio".into();
+        project["tracks"][TRACK]["armed"] = true.into();
+        assert_eq!(migrated["tracks"][TRACK], project["tracks"][TRACK]);
+        assert_eq!(migrated["tracks"].as_object().unwrap().len(), 2);
         let save = session.dispatch(request(
             "save",
             "project.save",
@@ -582,7 +624,11 @@ mod tests {
         assert_eq!(save.status, Status::Applied, "{save:?}");
         let saved: Value =
             serde_json::from_slice(&std::fs::read(dir.0.join("saved.json")).unwrap()).unwrap();
-        assert_eq!(saved, json!({"schemaVersion":2,"project":project}));
+        assert_eq!(saved["schemaVersion"], 3);
+        assert_eq!(saved["project"]["tracks"], migrated["tracks"]);
+        for key in ["patterns", "clips", "routes"] {
+            assert_eq!(saved["project"][key], project[key]);
+        }
     }
 
     struct TestDirectory(std::path::PathBuf);

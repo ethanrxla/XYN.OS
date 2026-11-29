@@ -1,14 +1,13 @@
+mod mixer;
 mod timeline;
 
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
-use std::fmt;
-use std::marker::PhantomData;
+use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::{Deserialize, Serialize};
 use xyn_model::GainDb;
 use xyn_protocol::{
     Command, Error, ErrorCode, FxAdd, FxSetParam, InputPort, OutputPort, PluginInstance,
-    RouteConnect, TrackClone, TrackCreate, TrackSet,
+    RouteConnect, SendAdd, SourceTrackKind, TrackClone, TrackSet,
 };
 
 pub(crate) const MAX_LABEL_CHARS: usize = 128;
@@ -18,81 +17,58 @@ const MAX_EFFECTS_PER_TRACK: usize = 32;
 const MAX_ROUTES: usize = 512;
 pub(crate) const MAX_PARAMETERS_PER_EFFECT: usize = 128;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Project {
-    #[serde(deserialize_with = "unique_map")]
     tracks: BTreeMap<String, Track>,
-    #[serde(deserialize_with = "unique_map")]
     patterns: BTreeMap<String, timeline::Pattern>,
-    #[serde(deserialize_with = "unique_map")]
     clips: BTreeMap<String, timeline::Clip>,
-    #[serde(deserialize_with = "unique_map")]
     routes: BTreeMap<String, RouteConnect>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ProjectV1 {
-    #[serde(deserialize_with = "unique_map")]
-    tracks: BTreeMap<String, Track>,
-    #[serde(deserialize_with = "unique_map")]
-    routes: BTreeMap<String, RouteConnect>,
-}
-
-impl From<ProjectV1> for Project {
-    fn from(old: ProjectV1) -> Self {
-        Self {
-            tracks: old.tracks,
-            routes: old.routes,
-            ..Self::default()
-        }
-    }
-}
-
-/// Decode a checkpoint map in O(n log n) map operations, rejecting repeated keys.
-fn unique_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<String, V>, D::Error>
-where
-    D: Deserializer<'de>,
-    V: Deserialize<'de>,
-{
-    struct UniqueMap<V>(PhantomData<V>);
-
-    impl<'de, V: Deserialize<'de>> de::Visitor<'de> for UniqueMap<V> {
-        type Value = BTreeMap<String, V>;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("a map with unique keys")
-        }
-
-        fn visit_map<M: de::MapAccess<'de>>(self, mut input: M) -> Result<Self::Value, M::Error> {
-            let mut output = BTreeMap::new();
-            while let Some(key) = input.next_key::<String>()? {
-                match output.entry(key) {
-                    Entry::Vacant(slot) => {
-                        slot.insert(input.next_value()?);
-                    }
-                    Entry::Occupied(slot) => {
-                        return Err(de::Error::custom(format!("duplicate key {:?}", slot.key())));
-                    }
-                }
-            }
-            Ok(output)
-        }
-    }
-
-    deserializer.deserialize_map(UniqueMap(PhantomData))
+    sends: BTreeMap<String, SendAdd>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Track {
+    kind: TrackKind,
     name: String,
     armed: bool,
     gain_db: f32,
-    #[serde(deserialize_with = "unique_map")]
     effects: BTreeMap<String, Effect>,
     effect_chain: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum TrackKind {
+    Audio,
+    Instrument,
+    Bus,
+    Master,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self {
+            tracks: BTreeMap::from([(
+                mixer::DEFAULT_MASTER_ID.into(),
+                Track::new("Master", TrackKind::Master),
+            )]),
+            patterns: BTreeMap::new(),
+            clips: BTreeMap::new(),
+            routes: BTreeMap::new(),
+            sends: BTreeMap::new(),
+        }
+    }
+}
+
+impl From<SourceTrackKind> for TrackKind {
+    fn from(kind: SourceTrackKind) -> Self {
+        match kind {
+            SourceTrackKind::Audio => Self::Audio,
+            SourceTrackKind::Instrument => Self::Instrument,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,7 +76,6 @@ struct Track {
 struct Effect {
     plugin_id: String,
     bypass: bool,
-    #[serde(deserialize_with = "unique_map")]
     parameters: BTreeMap<String, f32>,
 }
 
@@ -108,6 +83,7 @@ pub(crate) fn error(code: ErrorCode, message: impl Into<String>) -> Error {
     Error {
         code,
         message: message.into(),
+        cycle_path: Vec::new(),
     }
 }
 
@@ -174,26 +150,30 @@ impl Project {
             | Command::TransportSeek(_)
             | Command::TransportSetTempo(_) => {}
             Command::TrackCreate(args) => {
-                validate_id(&args.track_id)?;
-                validate_label(&args.name)?;
-                if self.tracks.contains_key(&args.track_id) {
-                    return Err(invalid("track ID already exists"));
+                self.add_track(&args.track_id, &args.name, args.kind.into())?;
+            }
+            Command::BusCreate(args) => {
+                self.add_track(&args.track_id, &args.name, TrackKind::Bus)?
+            }
+            Command::SendAdd(args) => self.add_send(args)?,
+            Command::SendSet(args) => self.set_send(args)?,
+            Command::SendRemove(args) => {
+                if self.sends.remove(&args.send_id).is_none() {
+                    return Err(error(ErrorCode::NotFound, "send not found"));
                 }
-                require_space(self.tracks.len(), MAX_TRACKS)?;
-                self.tracks.insert(
-                    args.track_id.clone(),
-                    Track {
-                        name: args.name.clone(),
-                        armed: false,
-                        gain_db: GainDb::UNITY.db(),
-                        effects: BTreeMap::new(),
-                        effect_chain: Vec::new(),
-                    },
-                );
             }
             Command::TrackClone(args) => self.clone_track(args)?,
             Command::TrackRemove(args) => {
-                self.track_mut(&args.track_id)?;
+                if self.track_mut(&args.track_id)?.kind == TrackKind::Master {
+                    return Err(invalid("the master track cannot be removed"));
+                }
+                if self.sends.values().any(|send| {
+                    send.source_track_id == args.track_id || send.target_bus_id == args.track_id
+                }) {
+                    return Err(invalid(
+                        "remove incoming and outgoing sends before removing the track",
+                    ));
+                }
                 if self.routes.values().any(|route| destination_track(&route.destination) == args.track_id
                     || matches!(&route.source, OutputPort::Track { track_id, .. } if track_id == &args.track_id))
                 {
@@ -219,6 +199,9 @@ impl Project {
                         .db();
                 }
                 if let Some(armed) = args.arm {
+                    if armed && matches!(track.kind, TrackKind::Bus | TrackKind::Master) {
+                        return Err(invalid("only audio and instrument tracks can be armed"));
+                    }
                     track.armed = armed;
                 }
             }
@@ -324,6 +307,18 @@ impl Project {
         Ok(())
     }
 
+    /// Register a validated track in O(log tracks).
+    fn add_track(&mut self, id: &str, name: &str, kind: TrackKind) -> Result<(), Error> {
+        validate_id(id)?;
+        validate_label(name)?;
+        if self.tracks.contains_key(id) {
+            return Err(invalid("track ID already exists"));
+        }
+        require_space(self.tracks.len(), MAX_TRACKS + 1)?;
+        self.tracks.insert(id.into(), Track::new(name, kind));
+        Ok(())
+    }
+
     /// O(effects + routes) to select source data, plus the cost of adding each
     /// copied effect and validating each outgoing route on the staged project.
     fn clone_track(&mut self, args: &TrackClone) -> Result<(), Error> {
@@ -331,6 +326,10 @@ impl Project {
             .tracks
             .get(&args.source_track_id)
             .ok_or_else(|| error(ErrorCode::NotFound, "source track not found"))?;
+        if source.kind == TrackKind::Master {
+            return Err(invalid("the master track cannot be cloned"));
+        }
+        let kind = source.kind;
         let exclusions: BTreeSet<_> = args.except_instance_ids.iter().collect();
         if exclusions.len() != args.except_instance_ids.len()
             || exclusions
@@ -381,10 +380,7 @@ impl Project {
 
         let gain = source.gain_db;
         let name = args.name.as_ref().unwrap_or(&source.name).clone();
-        self.apply(&Command::TrackCreate(TrackCreate {
-            track_id: args.new_track_id.clone(),
-            name,
-        }))?;
+        self.add_track(&args.new_track_id, &name, kind)?;
         for (id, effect) in effects {
             self.apply(&Command::FxAdd(xyn_protocol::FxAdd {
                 track_id: args.new_track_id.clone(),
@@ -404,12 +400,19 @@ impl Project {
     /// Validate a checkpoint through the live edit rules, in O(model size + the
     /// sum of edit validation costs). Routes are checked after tracks and effects.
     pub(crate) fn validate_checkpoint(self) -> Result<Self, Error> {
+        if self
+            .tracks
+            .values()
+            .filter(|track| track.kind == TrackKind::Master)
+            .count()
+            != 1
+        {
+            return Err(invalid("project must contain exactly one master track"));
+        }
         let mut checked = Self::default();
+        checked.tracks.clear();
         for (track_id, track) in self.tracks {
-            checked.apply(&Command::TrackCreate(TrackCreate {
-                track_id: track_id.clone(),
-                name: track.name,
-            }))?;
+            checked.add_track(&track_id, &track.name, track.kind)?;
             checked.apply(&Command::TrackSet(TrackSet {
                 track_id: track_id.clone(),
                 arm: Some(track.armed),
@@ -450,6 +453,12 @@ impl Project {
                 return Err(invalid("route key does not match its ID"));
             }
             checked.apply(&Command::RouteConnect(route))?;
+        }
+        for (key, send) in self.sends {
+            if key != send.send_id {
+                return Err(invalid("send key does not match its ID"));
+            }
+            checked.add_send(&send)?;
         }
         checked.restore_timeline(self.patterns, self.clips)?;
         Ok(checked)
@@ -502,44 +511,25 @@ impl Project {
         match &route.source {
             OutputPort::Device { device_id, .. } => validate_label(device_id),
             OutputPort::Track { track_id, .. } => {
-                if !self.tracks.contains_key(track_id) {
-                    return Err(error(ErrorCode::NotFound, "source track not found"));
-                }
-                if self.reaches(destination, track_id) {
-                    return Err(invalid("route would introduce a track cycle"));
-                }
-                Ok(())
+                self.validate_source(track_id)?;
+                self.reject_cycle(track_id, destination, None)
             }
         }
-    }
-
-    fn reaches(&self, from: &str, target: &str) -> bool {
-        let mut edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for route in self.routes.values() {
-            if let OutputPort::Track { track_id, .. } = &route.source {
-                edges
-                    .entry(track_id)
-                    .or_default()
-                    .push(destination_track(&route.destination));
-            }
-        }
-        let mut pending = vec![from];
-        let mut visited = BTreeSet::new();
-        while let Some(track) = pending.pop() {
-            if track == target {
-                return true;
-            }
-            if visited.insert(track)
-                && let Some(next) = edges.get(track)
-            {
-                pending.extend(next);
-            }
-        }
-        false
     }
 }
 
 impl Track {
+    fn new(name: &str, kind: TrackKind) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+            armed: false,
+            gain_db: GainDb::UNITY.db(),
+            effects: BTreeMap::new(),
+            effect_chain: Vec::new(),
+        }
+    }
+
     fn effect_mut(&mut self, id: &str) -> Result<&mut Effect, Error> {
         self.effects
             .get_mut(id)
