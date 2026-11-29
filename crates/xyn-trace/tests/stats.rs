@@ -122,3 +122,65 @@ fn size_limit_matches_graph_parser() {
     );
     assert_eq!(stats::parse_top(&oversized).unwrap_err(), Error::TooLarge);
 }
+
+#[test]
+fn profiler_accepts_escaped_names_and_explains_invalid_json() {
+    let name = r#"Driver "A" \ monitor"#;
+    let graph = Graph::parse(
+        &serde_json::to_vec(&json!([
+            {"id":20,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":name}}}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let escaped =
+        stats::parse_profiler(include_bytes!("fixtures/profiler-escaped.json-stream")).unwrap();
+    let mut history = History::default();
+    history.record(&graph, &escaped[0]);
+    assert_eq!(history.readings(&NodeKey::named(name)).count(), 1);
+    let error = stats::parse_profiler(include_bytes!("fixtures/profiler-unescaped.json-stream"))
+        .unwrap_err();
+    assert!(error.to_string().contains("JSON-escape node names"));
+}
+
+#[test]
+fn profiler_ignores_timestamps_from_a_previous_activation() {
+    let samples =
+        stats::parse_profiler(include_bytes!("fixtures/profiler-triggered.json-stream")).unwrap();
+    let graph = graph(42, false);
+    let mut history = History::default();
+    history.record(&graph, &samples[0]);
+    let player = NodeKey::named("Playback Node");
+    let row = history.readings(&player).next_back().unwrap();
+    assert_eq!((row.wait_ns, row.busy_ns), (None, None));
+    let idle = NodeKey::named("Idle");
+    let row = history.readings(&idle).next_back().unwrap();
+    assert_eq!((row.wait_ns, row.busy_ns), (Some(100), None));
+}
+
+#[test]
+fn top_timing_uses_the_recording_decimal_separator() {
+    let input = std::str::from_utf8(include_bytes!("fixtures/top-batch.txt")).unwrap();
+    let comma = input.replace("2.5us", "2,5us").replace("0.2ms", "0,2ms");
+    let samples = stats::parse_top(comma.as_bytes()).unwrap();
+    let mut history = History::default();
+    history.record(&graph(42, false), &samples[0]);
+    let driver = NodeKey::named("Driver");
+    let row = history.readings(&driver).next_back().unwrap();
+    assert_eq!((row.wait_ns, row.busy_ns), (Some(2500), Some(200_000)));
+}
+
+#[test]
+fn profiler_keeps_driver_latency_separate_from_missing_clock_geometry() {
+    let samples = stats::parse_profiler(include_bytes!(
+        "fixtures/profiler-partial-clock.json-stream"
+    ))
+    .unwrap();
+    let mut history = History::default();
+    history.record(&graph(42, false), &samples[0]);
+    let driver = NodeKey::named("Driver");
+    let row = history.readings(&driver).next_back().unwrap();
+    assert_eq!(row.latency_seconds, Some(64.0 / 48_000.0));
+    assert_eq!((row.quantum_frames, row.sample_rate_hz), (None, None));
+    assert_eq!(row.cycle, Some(18));
+}

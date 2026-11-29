@@ -1,6 +1,9 @@
 //! Recorded PipeWire timing observations and counter deltas.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fmt,
+};
 
 use serde_json::Value;
 
@@ -20,8 +23,28 @@ pub enum Error {
     TooLarge,
     Utf8,
     Shape,
-    Json { line: usize, column: usize },
+    Json {
+        line: usize,
+        column: usize,
+        help: &'static str,
+    },
 }
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge => write!(f, "recorded stats exceed {MAX_DUMP_BYTES} bytes"),
+            Self::Utf8 => f.write_str("recorded stats are not UTF-8"),
+            Self::Shape => f.write_str("no supported batch or profiler samples found"),
+            Self::Json { line, column, help } => write!(
+                f,
+                "invalid profiler JSON at line {line}, column {column}. {help}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 #[derive(Debug, Clone, Default)]
 struct Raw {
@@ -190,7 +213,7 @@ fn input(bytes: &[u8]) -> Result<&str, Error> {
 }
 
 fn time_ns(text: &str) -> Option<u64> {
-    let length = text.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    let length = text.find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | ','))?;
     let (number, unit) = text.split_at(length);
     let factor = match unit {
         "ns" => 1.0,
@@ -199,7 +222,12 @@ fn time_ns(text: &str) -> Option<u64> {
         "s" => 1_000_000_000.0,
         _ => return None,
     };
-    let ns = number.parse::<f64>().ok()? * factor;
+    let value = if number.contains(',') {
+        number.replace(',', ".").parse::<f64>()
+    } else {
+        number.parse::<f64>()
+    };
+    let ns = value.ok()? * factor;
     (ns.is_finite() && ns >= 0.0 && ns < u64::MAX as f64).then(|| ns.round() as u64)
 }
 
@@ -295,32 +323,42 @@ fn profiler_row(
     let signal = value["signal"].as_u64().filter(|&v| v != 0);
     let awake = value["awake"].as_u64().filter(|&v| v != 0);
     let finish = value["finish"].as_u64().filter(|&v| v != 0);
-    let geometry = fraction(&value["latency"]);
-    let awake_in_cycle = matches!(value["status"].as_str(), Some("awake" | "finished"))
-        && signal
-            .zip(awake)
-            .zip(start)
-            .is_some_and(|((signal, awake), start)| {
-                signal >= start && awake >= signal && end.is_none_or(|end| signal < end)
-            });
+    let latency = fraction(&value["latency"]);
+    let driver_row = value["type"] == "driver";
+    let geometry = latency.filter(|_| !driver_row);
+    let status = value["status"].as_str();
+    let activation = signal
+        .zip(awake)
+        .filter(|&(signal, awake)| matches!(status, Some("awake" | "finished")) && awake >= signal);
+    let wait_ns = activation.map(|(signal, awake)| awake - signal);
+    let busy_ns = activation.zip(finish).and_then(|((_, awake), finish)| {
+        (status == Some("finished"))
+            .then(|| finish.checked_sub(awake))
+            .flatten()
+    });
+    let awake_in_cycle = activation
+        .zip(start)
+        .is_some_and(|((signal, _), start)| signal >= start && end.is_none_or(|end| signal < end));
     Some(Raw {
         name: name.to_owned(),
         driver,
         quantum: geometry.map(|(q, _)| q).filter(|&v| v != 0),
         rate: geometry.map(|(_, r)| r),
-        wait_ns: awake.zip(signal).and_then(|(a, s)| a.checked_sub(s)),
-        busy_ns: finish.zip(awake).and_then(|(f, a)| f.checked_sub(a)),
-        latency_seconds: geometry.and_then(|(q, r)| (q > 0).then(|| f64::from(q) / f64::from(r))),
+        wait_ns,
+        busy_ns,
+        latency_seconds: latency.and_then(|(q, r)| (q > 0).then(|| f64::from(q) / f64::from(r))),
         counter: value["xrun_count"]
             .as_u64()
             .filter(|&v| v < u64::from(u32::MAX)),
         awake_in_cycle,
-        driver_row: value["type"] == "driver",
+        driver_row,
     })
 }
 
 /// O(input bytes) time and space. Accepts a recorded --json stream or an array
-/// containing the same object sequence. A driver starts a sample.
+/// containing the same object sequence. A driver starts a sample. Some
+/// pw-profiler versions (including 1.6.11) print unescaped names. Such recordings
+/// can contain invalid JSON, which is rejected with capture guidance.
 pub fn parse_profiler(bytes: &[u8]) -> Result<Vec<Sample>, Error> {
     let body = input(bytes)?.trim();
     let wrapped;
@@ -333,6 +371,7 @@ pub fn parse_profiler(bytes: &[u8]) -> Result<Vec<Sample>, Error> {
     let objects: Vec<Value> = serde_json::from_str(body).map_err(|error| Error::Json {
         line: error.line(),
         column: error.column(),
+        help: "Re-record with a pw-profiler version or producer that can JSON-escape node names.",
     })?;
     let mut frames = Vec::<Sample>::new();
     let mut clock = None;

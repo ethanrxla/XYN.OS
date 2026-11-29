@@ -50,7 +50,12 @@ fn scanner() -> &'static Path {
     PATH.get_or_init(|| {
         // The executable lives next to the harness in Cargo's build output.
         let mut output = std::env::current_exe().unwrap();
-        output.set_extension("fake-scanner");
+        let filename = format!(
+            "{}-fake-scanner-{}",
+            output.file_name().unwrap().to_string_lossy(),
+            std::process::id()
+        );
+        output.set_file_name(filename);
         let directory = Directory::new();
         let source = directory.0.join("fake_scanner.rs");
         fs::write(&source, SOURCE).unwrap();
@@ -856,16 +861,26 @@ fn state_reserves_space_for_quarantine_ahead_of_large_good_manifests() {
 fn sandbox_accepts_normal_umask() {
     const CHILD: &str = "XYN_SCAN_UMASK_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let status = Command::new("sh")
+        let result = Command::new("sh")
             .args(["-c", "umask 022 && exec \"$@\"", "xyn-test"])
             .arg(std::env::current_exe().unwrap())
             .args(["--exact", "sandbox_accepts_normal_umask", "--nocapture"])
-            .env(CHILD, "1")
-            .status()
+            .env(CHILD, scanner())
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(
+            result.status.success(),
+            "{}
+{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
         return;
     }
+    assert_ne!(
+        scanner().as_os_str(),
+        std::env::var_os(CHILD).as_deref().unwrap()
+    );
     let dir = Directory::new();
     let path = dir.fixture("success");
     let supervisor = supervisor(Duration::from_secs(2));
@@ -891,4 +906,111 @@ fn sandbox_accepts_normal_umask() {
     .unwrap();
     supervisor.retry_verified(&staged, candidate.hash).unwrap();
     assert!(matches!(done(&supervisor, &staged), Status::Succeeded(_)));
+}
+
+#[test]
+fn launcher_exec_denial_is_not_a_plugin_exit_or_quarantine() {
+    let dir = Directory::new();
+    let non_executable = dir.fixture("not-executable");
+    let input = dir.fixture("success");
+    let denied =
+        Supervisor::new_with_sandbox(non_executable, Limits::default(), sandbox()).unwrap();
+    denied.scan(&input).unwrap();
+    let status = done(&denied, &input);
+    assert_eq!(denied.quarantine_reason(&input), None, "{status:?}");
+    assert_eq!(
+        status,
+        Status::LaunchFailed {
+            errno: libc::EACCES
+        }
+    );
+    for code in [126, 127] {
+        let path = dir.fixture(&format!("exit-{code}"));
+        let scanner = supervisor(Duration::from_secs(2));
+        scanner.scan(&path).unwrap();
+        assert_eq!(
+            done(&scanner, &path),
+            Status::Quarantined(Failure::BadExit { code })
+        );
+    }
+}
+
+#[test]
+fn reconcile_evicts_supervisor_results_for_removed_paths() {
+    let directory = Directory::new();
+    let path = directory.fixture("bad-exit");
+    let mut queue = review_queue();
+    queue.submit(path.clone(), hash(&path));
+    eventually(|| {
+        queue.poll(0);
+        queue.scan_result(&path)
+    });
+    queue.poll(0);
+    queue.reconcile(&[]);
+    assert!(queue.status(&path).is_none());
+    assert!(queue.scan_result(&path).is_none());
+}
+
+#[test]
+fn a_changed_input_does_not_use_the_only_child_launch_slot() {
+    use xyn_plugin_scan::queue::QueueStatus;
+    let dir = Directory::new();
+    let changed = dir.fixture("success");
+    let good = dir.0.join("next.clap");
+    fs::write(&good, b"success").unwrap();
+    let mut queue = review_queue();
+    queue.submit(changed.clone(), hash(&changed));
+    queue.submit(good.clone(), hash(&good));
+    fs::write(&changed, b"now different").unwrap();
+    eventually(|| {
+        queue.poll(0);
+        matches!(queue.status(&changed), Some(QueueStatus::Changed)).then_some(())
+    });
+    eventually(|| {
+        queue.poll(0);
+        matches!(queue.status(&good), Some(QueueStatus::Succeeded(_))).then_some(())
+    });
+}
+
+#[test]
+fn staging_reports_limits_and_io_instead_of_claiming_content_changed() {
+    let dir = Directory::new();
+    let path = dir.fixture("success");
+    let limit = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    limit.set_len((256 << 20) + 1).unwrap();
+    drop(limit);
+    let scan = supervisor(Duration::from_secs(2));
+    scan.retry_verified(&path, [0; 32]).unwrap();
+    assert_eq!(
+        done(&scan, &path),
+        Status::PreparationFailed(Failure::StagingLimit)
+    );
+    fs::remove_file(&path).unwrap();
+    scan.retry_verified(&path, [0; 32]).unwrap();
+    assert_eq!(
+        done(&scan, &path),
+        Status::PreparationFailed(Failure::StagingIo(std::io::ErrorKind::NotFound))
+    );
+}
+
+#[test]
+fn discovery_and_verified_queue_can_share_an_inspection_limit() {
+    use xyn_plugin_scan::{
+        discovery::{Limits, discover},
+        queue::QueueStatus,
+    };
+    let dir = Directory::new();
+    let path = dir.0.join("shared.clap");
+    fs::write(&path, b"success").unwrap();
+    let limits = Limits {
+        max_file_bytes: 7,
+        ..Limits::default()
+    };
+    let candidates = discover(std::slice::from_ref(&dir.0), limits).unwrap();
+    let mut queue = review_queue().with_inspection_limits(limits);
+    queue.submit(path.clone(), candidates[0].hash);
+    eventually(|| {
+        queue.poll(0);
+        matches!(queue.status(&path), Some(QueueStatus::Succeeded(_))).then_some(())
+    });
 }

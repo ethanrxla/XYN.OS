@@ -7,3 +7,6 @@ inside the Nix Rust build, which stages the Cargo workspace without this directo
 
 The handwritten `top-batch.txt` and `profiler.json-stream` fixtures use
 CC0-1.0 and follow the PipeWire batch and profiler JSON layouts.
+
+The profiler name, activation, and partial-clock regressions use
+handwritten CC0-1.0 samples.
