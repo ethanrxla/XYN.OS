@@ -62,3 +62,9 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - Pending: Claude runs `scripts/check` and opens the stacked draft PRs. Roll back by reverting the implementation. Block B complete. Paused before prompt 20.
 
 - Prompt 16c is merged through this branch. Fmt, Clippy, build and all 87 locked tests passed. Boundary tests use the 2 MiB checkpoint limit and the 2 MiB plus 1024 byte journal record limit. Pending: Claude runs `scripts/check`.
+
+### Chain 16d done
+
+- The journal fix is `e8d60b2`, the asset save fix is `844a943`, the automation clone fix is `966469a`, and the native response fix is `ba1a0c1`. Replay uses the compact checkpoint model budget and preserves size or format-incompatible tails. Save protects registered assets and unrelated files. Clones remap independent automation lanes. Native responses can carry all 4,128 latency entries.
+- The old replay limit failed schema 4 and 5 migration regressions. Before their fixes, save replaced the asset, clone omitted both retained lanes, and the MCP tool rejected the full latency map. The fixes passed Rust 1.99.1 fmt, Clippy with warnings denied, locked build and the locked workspace suites on journal (71), audio clips (76), automation (81) and hardening (94).
+- No dependency or licence changes. Pending: Claude runs `scripts/check`. To roll back, revert each relevant implementation on its branch while preserving checkpoint and journal backups. Stopped at the end of B2.
