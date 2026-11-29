@@ -21,7 +21,7 @@ Chain 2 in one line each:
 
 - 22: live event stream (`events.subscribe`) with replay, per-subscriber bounded queues and MCP notifications.
 - 23: per-connection capability scopes for agents, and `project.preview` dry-run with a diff.
-- 24: Devin's review fixes on chains 20 and 21. Claude fills in the findings; if there are none, skip it.
+- 24: five Devin review fixes on chains 20 and 21 (PRs #36 and #37): two script lowering bugs and three TUI bugs.
 - 25: piano-roll note edits with stable note IDs, 4096 notes per pattern, linked and independent pattern duplicates.
 - 26: session view model: scenes, slots and quantized launch plans (model and mock only).
 - 27: `.xyn` project bundle, named snapshots restored as a copy, missing-plugin placeholders, asset audit.
