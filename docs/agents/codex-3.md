@@ -52,3 +52,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - No new dependencies. Raw index updates are amortized constant time plus affected descendants. Exact stable-key diff notifications materialize only affected connected components, with component-size cost. Tests use CC0-1.0 logs and permutations of independent add events within pending capacity.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 10 — done
+
+- Branch codex/c3-device-policy. Implementation 43629ce.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked: 176 passed, 0 failed, 1 ignored.
+- No dependency changes. Hold output on unplug even while recording and defer disruptive configuration. Reconnection is keyed by serial or bus path plus vendor, product and profile. Observations are fixture based.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
