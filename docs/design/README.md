@@ -1,6 +1,6 @@
 # XynOS design system
 
-**Status:** Proposed, draft 3 (2026-11-29). Nothing here is implemented in a shell yet; the founder accepts or changes it. It refines the "dark neutral theme with color-coded tracks and readable meters" line in [03 DAW experience](../03-daw.md) and stays inside ADR 005 (Rust shell, Iced or egui undecided) and ADR 006 (KDE/Wayland base, one Music environment).
+**Status:** Proposed, draft 4 (2026-11-29). Nothing here is implemented in a shell yet; the founder accepts or changes it. It refines the "dark neutral theme with color-coded tracks and readable meters" line in [03 DAW experience](../03-daw.md) and stays inside ADR 005 (Rust shell, Iced or egui undecided) and ADR 006 (KDE/Wayland base, one Music environment).
 
 The look in one sentence: **the workflow and feel of FL Studio 12 for a trap producer, kept honest by Pro Tools metering.** Steel-blue slate, grey tool windows that read as hardware sitting on the arrangement, a channel rack of chunky buttons you want to press, a playlist you paint patterns onto, a clean piano roll, a light for "on" everywhere, and a seeds browser that is always open. Parts that look better as objects (step buttons, fader caps, knob bodies, lights, piano keys, transport buttons) are rendered in Blender; everything else is vector.
 
@@ -52,9 +52,9 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 
 ## Evidence for this draft
 
-- `python3 design/tools/build_tokens.py --check`: all 41 contrast rules, 7 darker-than checks and 24 track-colour label checks pass, and the generated files are current.
+- `python3 design/tools/build_tokens.py --check`: all 47 contrast rules, 11 darker-than checks and 24 track-colour label checks pass, and the generated files are current.
 - The six PNGs in `design/preview/` were rendered with headless Chromium from the committed HTML. The top bar of `layout.html` was measured in the browser and fits 1920 px with about 10 px to spare.
-- All eight Blender scripts ran to completion on Blender 5.3 (the `bpy` Python module) with **CPU** rendering. The six files in `design/assets/skin/` are their direct output at 3x and 192 samples. `knob_filmstrip.py` and `wallpaper.py` were re-run at small sizes only, to confirm they still work with the shared helpers.
+- All eight Blender scripts ran to completion on Blender 5.3 (the `bpy` Python module) with **CPU** rendering. The six files in `design/assets/skin/` are their direct output at 3x and 192 samples, re-rendered for draft 4 with the deeper lighting described in [05](05-asset-pipeline.md#how-the-sprites-are-lit). `knob_filmstrip.py` and `wallpaper.py` were re-run at small sizes only, to confirm they still work with the shared helpers.
 - **Not** done: nothing has run on the RTX 5070, in the Blender application, or inside the VM. The colour scheme has not been applied to Plasma. No sprite has been drawn by a real toolkit; the previews are HTML.
 
 ## Rules that come from AGENTS.md
@@ -76,6 +76,7 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 | The block on the right of the sketch | The mixer |
 | Mute | A light, as in FL Studio: lit is on, unlit is muted. The same light in the channel rack, the playlist and the mixer. No blue or orange mute button |
 | Solo | **Right-click the light** |
+| Depth of the renders | "The shades look more grey than black and the brown looks a bit washed"; he prefers the contours and shading of the vector drawing but the realism of the render. Draft 4: unlit steps, knob bodies and transport buttons are near black, the bronze is richer, and every rendered cap has a black outline, a light top edge and a dark lip |
 | Piano roll | Must be clean |
 | Tools | Draw, paint, delete, mute, slip, slice, select, zoom and audition, as in FL Studio |
 
@@ -85,6 +86,6 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 2. **Playing-step indicator.** Draft 2 underlined the step that is playing. FL Studio 12's rack shows nothing of the kind in the reference shots, so draft 3 removes it. It is easy to bring back.
 3. **What else belongs in the top bar.** It has seven knobs, pattern/song, transport, tempo and tap, position, pattern selector, snap, window toggles, recording options, a scope and peak meter, CPU, memory and xruns. Say what is missing or unwanted.
 4. **Record arm** stays as a small button with a red dot at the foot of each mixer strip. It is needed for recording vocals and guitar.
-5. **Steps are silver and gold** on slate and bronze groups. This is the "trap" palette. FL Studio 12 uses grey and red-brown groups with a pale blue lit step; ours is one token edit and one re-render away from any other pair.
+5. **Steps are silver and gold** on black slate and dark bronze groups. This is the "trap" palette. FL Studio 12 uses grey and red-brown groups with a pale blue lit step; ours is one token edit and one re-render away from any other pair. The **fader cap is satin metal**, the one light cap in the system, so a fader's position reads against its dark slot; a black cap was tried and was harder to read.
 6. **Label typeface.** Names on buttons, tags and strips use Barlow Semi Condensed, a narrow bold face in the spirit of FL Studio 12's labels. Its nixpkgs attribute still has to be checked before it is packaged.
 7. **Right-click on the light** used to open a menu in draft 2. With solo on right-click, the menu (rename, colour, route) moves to right-click on the name.

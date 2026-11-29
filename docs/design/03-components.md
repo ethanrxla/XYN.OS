@@ -26,7 +26,7 @@ The one on/off control for a channel, a playlist track and a mixer strip.
 ## Knob
 
 - **Anatomy:** value arc track (`bg.well`), value arc (amber), body, pointer line (`text.primary`), optional label under it (micro, uppercase) and mono readout.
-- **Body:** from 24 px up it is the rendered `knob_body@3x.png`, a dark satin knob with a soft shadow. The body has no pointer of its own, so one picture serves every value and every size; the pointer and the arc are vectors drawn on top and stay sharp. At 16 px the whole knob is vector, because a rendered body that small is only a blur.
+- **Body:** from 24 px up it is the rendered `knob_body@3x.png`, a black satin knob with a thin light rim, a black outline and a shadow below. The body has no pointer of its own, so one picture serves every value and every size; the pointer and the arc are vectors drawn on top and stay sharp. At 16 px the whole knob is vector, because a rendered body that small is only a blur.
 - **Sizes:** 16 for rack rows, strip pan and insert mix; 24 for the top bar and sends; 32 for plugin parameters; 48 for a hero control.
 - **Sweep:** 270°, minimum at 7 o'clock. **Bipolar** knobs (pan, pitch) draw the arc from 12 o'clock in violet so pan is never mistaken for level.
 - **Behaviour:** drag vertically, 200 px for full range; Shift for fine; double-click or Alt-click resets; scroll wheel steps 1%; Enter to type a value. The readout appears in the hint line while dragging.
@@ -54,9 +54,9 @@ The letters are the ones FL Studio users already have in their hands. The icons 
 
 The part the founder cares about most. It should feel like a button on a drum machine, not a cell in a table.
 
-- **Shape:** 14 × 24 rounded cap (radius 4) standing in a dark socket, with a small slot near the top. Buttons are 4 px apart and evenly spaced. Groups of four alternate between slate and bronze, so beats are counted by colour.
-- **Unlit:** `step.offA` or `offB`, dark slot. **Lit:** silver (`onA`) or gold (`onB`), and the slot turns white, so lit and unlit differ in shape as well as colour. **Soft** (velocity under 50%): `softA` or `softB`, dark slot.
-- **Rendered:** `steps@3x.png` holds the six states. Matte plastic, soft top highlight, soft shadow below.
+- **Shape:** 14 × 24 rounded cap (radius 4) standing in a black socket, with a small window near the top. Buttons are 4 px apart and evenly spaced. Groups of four alternate between black slate and dark bronze, so beats are counted by colour.
+- **Unlit:** `step.offA` or `offB`, near black, with the window a dim lens. **Lit:** silver (`onA`) or gold (`onB`), and the window turns white, so lit and unlit differ in shape as well as colour. **Soft** (velocity under 50%): `softA` or `softB`, with the window dark against the cap.
+- **Rendered:** `steps@3x.png` holds the six states. Satin plastic with a thin light edge along the top, a face that is slightly lighter above than below, a dark lip, a black outline exactly one pixel wide and a short hard shadow underneath. The founder asked for the contours of the vector drawing with the realism of the render; this is that.
 - **Pressed:** the cap sinks 1 px while the pointer is down, then lights.
 - **Behaviour:** click lights; right-click clears; drag paints or clears a run. Alt-drag sets velocity. The graph button in the rack title bar opens per-step velocity, pan and pitch lanes under the selected channel.
 - There is no playing-position marker in this draft; see [still open](README.md#still-open).
@@ -92,7 +92,7 @@ A grey tool window. **Slim** (36 wide, default), top to bottom: colour cap · st
 
 ## Fader and meter
 
-- **Fader cap:** rendered (`fader_cap@3x.png`), 18 × 28: a satin cap with two finger ridges and a white centre line, casting a soft shadow into the slot.
+- **Fader cap:** rendered (`fader_cap@3x.png`), 18 × 28: a satin metal cap with two finger ridges and a black index line across the middle, casting a shadow into the slot. It is the one light-coloured cap in the system, so the fader position can be read from across the room.
 - **Slot:** 4 px wide, in a sunk dark panel, with an amber fill from the bottom to the cap. 0 dB at 75% of travel, +6 at the top. Double-click resets; Shift for fine; the level field is editable.
 - **Meter:** two 4 px bars the height of the fader travel. Green below −12, yellow to −3, amber to 0. A 1 px peak line holds 1.5 s; a red clip block latches until clicked. The numeric peak is under the strip.
 - The output meter in the top bar is the same thing laid on its side, next to a scope.
@@ -120,7 +120,7 @@ Two rows.
 1. **Menu and hint row (24, dark):** logo, menus in the label face, the hint line in a sunk display, then the audio preset and device, then the project file name.
 2. **Transport row (40, grey):** seven knobs (Master, Monitor, Pitch, Swing, three macros) · a bay with the Pattern/Song switch and Play, Stop, Record · tempo display and Tap · position display with a bars or minutes switch · pattern selector and `+` · snap · window toggles (browser, playlist, piano roll, rack, mixer; lit when open) · recording options (metronome, count-in, wait for input, overdub, loop record) · output scope and peak meter · CPU, memory and xruns.
 
-- **Transport buttons** are rendered caps (`buttons@3x.png`: up, down, playing, recording) with a vector icon on top. Play is a green cap only while the engine reports playing; Record is a red cap only while it is recording.
+- **Transport buttons** are rendered caps (`buttons@3x.png`: up, down, playing, recording) with a vector icon on top. At rest the cap is black satin. Play is a green cap only while the engine reports playing; Record is a red cap only while it is recording.
 - **Displays** (tempo, position, pattern, meters) are sunk wells with mono digits. **Bays** are shallow sunk trays that group buttons.
 - An xrun count above zero turns yellow and stays until clicked.
 

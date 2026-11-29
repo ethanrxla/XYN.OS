@@ -15,12 +15,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import xyn_common as xyn  # noqa: E402
 
 PAD = 3
-# state: (colour token, height of the cap, emission)
+# state: (colour token, height of the cap, emission, gain on the colour, specular)
 STATES = {
-    "up": ("color.bg.control", 3.2, 0.0),
-    "down": ("color.bg.raised", 1.4, 0.0),
-    "play": ("color.state.play", 2.2, 0.25),
-    "record": ("color.state.record", 2.2, 0.25),
+    "up": ("color.cap.base", 3.6, 0.0, 0.8, 0.14),
+    "down": ("color.cap.pressed", 1.2, 0.0, 0.8, 0.08),
+    "play": ("color.state.play", 2.6, 0.12, 0.8, 0.5),
+    "record": ("color.state.record", 2.6, 0.12, 0.8, 0.5),
 }
 
 
@@ -35,9 +35,11 @@ def main():
     cell = size + 2 * PAD
     scene, centre = xyn.sprite_sheet(args, cell, cell, len(STATES), args.scale)
 
-    for i, (state, (token, depth, emission)) in enumerate(STATES.items()):
-        cap = xyn.rounded_box(state, size, size, depth, 5.0, rim=min(1.4, depth * 0.45), location=(centre(i), 0, 0))
-        cap.data.materials.append(xyn.material(state, xyn.colour(token), metallic=0.1, roughness=0.45, emission=emission))
+    for i, (state, (token, depth, emission, gain, specular)) in enumerate(STATES.items()):
+        xyn.socket(state + "Socket", size, size, 5.0, location=(centre(i), 0, 0))
+        cap = xyn.rounded_box(state, size, size, depth, 5.0, rim=min(1.8, depth * 0.5), location=(centre(i), 0, 0))
+        cap.data.materials.append(xyn.material(state, xyn.colour(token, gain=gain), roughness=0.4, emission=emission,
+                                               specular=specular, crown=0.45))
 
     out = xyn.render_to(scene, args.out / f"buttons@{args.scale}x.png", alpha_floor=0.05)
     xyn.write_meta(args.out / f"buttons@{args.scale}x.json", image=out.name, scale=args.scale, cell=cell,

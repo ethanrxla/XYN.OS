@@ -31,12 +31,13 @@ def main():
     r = size * BODY / 2
     scene, _ = xyn.sprite_sheet(args, size, size, 1, args.scale)
 
-    skirt = xyn.material("skirt", xyn.colour("color.bg.panel"), metallic=0.6, roughness=0.36)
-    top = xyn.material("top", xyn.colour("color.bg.base"), metallic=0.3, roughness=0.5)
-    bpy.ops.mesh.primitive_cone_add(vertices=128, radius1=r, radius2=r * 0.86, depth=5.0, location=(0, 0, 2.5))
-    xyn.smooth(bpy.context.object, bevel=0.9, segments=5).data.materials.append(skirt)
-    bpy.ops.mesh.primitive_cylinder_add(vertices=128, radius=r * 0.7, depth=0.8, location=(0, 0, 5.3))
-    xyn.smooth(bpy.context.object, bevel=0.35).data.materials.append(top)
+    xyn.round_socket("socket", r)
+    skirt = xyn.material("skirt", xyn.colour("color.cap.pressed"), roughness=0.3, specular=0.5)
+    top = xyn.material("top", xyn.colour("color.cap.base", gain=0.85), roughness=0.42, specular=0.16, crown=0.35)
+    bpy.ops.mesh.primitive_cone_add(vertices=128, radius1=r, radius2=r * 0.88, depth=6.0, location=(0, 0, 3.0))
+    xyn.smooth(bpy.context.object, bevel=1.1, segments=6).data.materials.append(skirt)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=128, radius=r * 0.74, depth=1.2, location=(0, 0, 6.4))
+    xyn.smooth(bpy.context.object, bevel=0.5, segments=4).data.materials.append(top)
 
     out = xyn.render_to(scene, args.out / f"knob_body@{args.scale}x.png", alpha_floor=0.05)
     xyn.write_meta(args.out / f"knob_body@{args.scale}x.json", image=out.name, scale=args.scale, size=size,

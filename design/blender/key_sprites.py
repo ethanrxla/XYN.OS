@@ -28,12 +28,12 @@ def main():
 
     width, row = xyn.px("size.pianoRoll.keys"), xyn.px("size.pianoRoll.row")
     octave = 12 * row
-    scene, _ = xyn.sprite_sheet(args, width, octave, 1, args.scale, ambient=0.35, sun=2.0)
+    scene, _ = xyn.sprite_sheet(args, width, octave, 1, args.scale, ambient=0.14, key=2.7, edge=1.6)
 
     bed = xyn.rounded_box("bed", width + 40, octave + 40, 0.2, 0.5)
-    bed.data.materials.append(xyn.material("bed", xyn.colour("color.border.strong"), roughness=0.8))
+    bed.data.materials.append(xyn.black("bed"))
     white = xyn.material("white", xyn.colour("color.key.white"), roughness=0.35)
-    black = xyn.material("black", xyn.colour("color.key.black"), roughness=0.3)
+    black = xyn.material("black", xyn.colour("color.key.black", gain=0.8), roughness=0.3, specular=0.16)
 
     # White keys: C D E share the lower five rows, F G A B the upper seven.
     edges = [i * 5 * row / 3 for i in range(3)] + [5 * row + i * 7 * row / 4 for i in range(5)]

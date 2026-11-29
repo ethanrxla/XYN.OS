@@ -61,11 +61,20 @@ CONTRAST_RULES = [
     ("color.step.onB", "color.step.offB", 4.5),
     ("color.step.softA", "color.step.offA", 2.0),
     ("color.step.softB", "color.step.offB", 2.0),
-    # Unlit steps sit a little below the tool window grey; their dark outline does the rest.
-    ("color.step.offA", "color.bg.chassis", 1.25),
-    ("color.step.offB", "color.bg.chassis", 1.25),
+    # Unlit steps are near black on the tool window grey.
+    ("color.step.offA", "color.bg.chassis", 1.5),
+    ("color.step.offB", "color.bg.chassis", 1.5),
+    # The slot is a small window: lighter than an unlit cap, darker than a soft one, white when lit.
     ("color.step.slot", "color.step.offA", 1.5),
     ("color.step.slot", "color.step.offB", 1.5),
+    ("color.step.slot", "color.step.softA", 1.5),
+    ("color.step.slot", "color.step.softB", 1.5),
+    # Black caps (knobs, transport buttons) on the tool window grey, the metal fader cap on its dark slot,
+    # and what is drawn on them.
+    ("color.cap.base", "color.bg.chassis", 1.5),
+    ("color.cap.metal", "color.bg.panel", 3.0),
+    ("color.cap.index", "color.cap.metal", 4.5),
+    ("color.text.primary", "color.cap.base", 7.0),
     # Grid lines are darker than the lanes they divide.
     ("color.grid.bar", "color.grid.lane", 1.5),
     ("color.key.label", "color.key.white", 7.0),
@@ -79,8 +88,12 @@ DARKER_RULES = [
     ("color.border.strong", "color.bg.control"),
     ("color.step.offA", "color.bg.chassis"),
     ("color.step.offB", "color.bg.chassis"),
-    ("color.step.slot", "color.step.offA"),
-    ("color.step.slot", "color.step.offB"),
+    ("color.step.offA", "color.step.slot"),
+    ("color.step.offB", "color.step.slot"),
+    ("color.step.slot", "color.step.softA"),
+    ("color.step.slot", "color.step.softB"),
+    ("color.cap.base", "color.bg.chassis"),
+    ("color.cap.pressed", "color.cap.base"),
     ("color.grid.bar", "color.grid.lane"),
 ]
 

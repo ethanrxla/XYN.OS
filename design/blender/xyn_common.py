@@ -37,15 +37,15 @@ def token(path: str) -> str:
     return node["$value"]
 
 
-def colour(path: str, alpha: float = 1.0):
-    """Token hex colour as the linear RGBA tuple Blender shaders expect."""
+def colour(path: str, alpha: float = 1.0, gain: float = 1.0):
+    """Token hex colour as the linear RGBA tuple Blender shaders expect. gain scales the light it reflects."""
     h = token(path).lstrip("#")
 
     def linear(v):
         v /= 255
         return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
 
-    return tuple(linear(int(h[i : i + 2], 16)) for i in (0, 2, 4)) + (alpha,)
+    return tuple(linear(int(h[i : i + 2], 16)) * gain for i in (0, 2, 4)) + (alpha,)
 
 
 def reset_scene(width: int, height: int, samples: int, transparent: bool, force_cpu: bool = False):
@@ -98,19 +98,52 @@ def world_light(scene, strength: float, rgba=(1, 1, 1, 1)):
     background.inputs["Strength"].default_value = strength
 
 
-def material(name: str, rgba, metallic=0.0, roughness=0.5, emission=0.0, specular=0.5):
-    """specular below 0.5 keeps a dark surface close to its token colour instead of greying it with reflections."""
+def material(name: str, rgba, metallic=0.0, roughness=0.5, emission=0.0, specular=0.5, crown=0.0, coat=0.0):
+    """specular below 0.5 keeps a dark surface close to its token colour instead of greying it with reflections.
+
+    crown tilts the shading normal by up to that many degrees towards the top and bottom of the screen, per
+    logical pixel from the object's centre, so a flat face is a little lighter above and darker below. It only
+    changes the shading; the outline of the part stays exact. coat adds a thin glossy layer for a harder edge light.
+    """
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
-    bsdf = mat.node_tree.nodes["Principled BSDF"]
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    bsdf = nodes["Principled BSDF"]
     bsdf.inputs["Base Color"].default_value = rgba
     bsdf.inputs["Metallic"].default_value = metallic
     bsdf.inputs["Roughness"].default_value = roughness
     bsdf.inputs["Specular IOR Level"].default_value = specular
+    if coat:
+        bsdf.inputs["Coat Weight"].default_value = coat
+        bsdf.inputs["Coat Roughness"].default_value = 0.12
     if emission:
         bsdf.inputs["Emission Color"].default_value = rgba
         bsdf.inputs["Emission Strength"].default_value = emission
+    if crown:
+        coords = nodes.new("ShaderNodeTexCoord")
+        split = nodes.new("ShaderNodeSeparateXYZ")
+        tilt = nodes.new("ShaderNodeMath")
+        tilt.operation = "MULTIPLY"
+        tilt.inputs[1].default_value = math.tan(math.radians(crown))
+        lean = nodes.new("ShaderNodeCombineXYZ")
+        geometry = nodes.new("ShaderNodeNewGeometry")
+        add = nodes.new("ShaderNodeVectorMath")
+        add.operation = "ADD"
+        unit = nodes.new("ShaderNodeVectorMath")
+        unit.operation = "NORMALIZE"
+        links.new(coords.outputs["Object"], split.inputs[0])
+        links.new(split.outputs["Y"], tilt.inputs[0])
+        links.new(tilt.outputs[0], lean.inputs["Y"])
+        links.new(geometry.outputs["Normal"], add.inputs[0])
+        links.new(lean.outputs[0], add.inputs[1])
+        links.new(add.outputs[0], unit.inputs[0])
+        links.new(unit.outputs[0], bsdf.inputs["Normal"])
     return mat
+
+
+def black(name: str = "black"):
+    """Flat black that takes no light: sockets, gaps and slots, so an outline stays black instead of going grey."""
+    return material(name, (0.004, 0.005, 0.006, 1.0), roughness=1.0, specular=0.0)
 
 
 def smooth(obj, bevel: float = 0.0, segments: int = 4):
@@ -137,13 +170,14 @@ def area_light(name, location, energy, size, rgba=(1, 1, 1, 1)):
     return obj
 
 
-def sun_light(name, direction, strength, softness_degrees=25.0):
+def sun_light(name, direction, strength, softness_degrees=25.0, shadow=True):
     """Parallel light, so every cell of a sprite sheet is lit the same. `direction` is where the light travels."""
     from mathutils import Vector
 
     data = bpy.data.lights.new(name, "SUN")
     data.energy = strength
     data.angle = math.radians(softness_degrees)
+    data.use_shadow = shadow
     obj = bpy.data.objects.new(name, data)
     bpy.context.scene.collection.objects.link(obj)
     obj.rotation_euler = Vector(direction).to_track_quat("-Z", "Y").to_euler()
@@ -206,18 +240,41 @@ def rounded_box(name, width, height, depth, radius, rim=0.0, location=(0, 0, 0),
     return smooth(obj, bevel=rim, segments=5)
 
 
-def sprite_sheet(args, cell_w, cell_h, count, scale, ambient=0.3, sun=2.2):
+def socket(name, width, height, radius, location=(0, 0, 0)):
+    """Black ring one logical pixel wide around a part. It stays a crisp outline when the sprite is drawn at 1x."""
+    ring = rounded_box(name, width + 2, height + 2, 0.2, radius + 1, location=location)
+    ring.data.materials.append(black(name))
+    return ring
+
+
+def round_socket(name, radius, location=(0, 0, 0)):
+    """The same ring for a round part."""
+    bpy.ops.mesh.primitive_cylinder_add(vertices=96, radius=radius + 1, depth=0.2,
+                                        location=(location[0], location[1], location[2] + 0.1))
+    ring = bpy.context.object
+    ring.name = name
+    ring.data.materials.append(black(name))
+    return ring
+
+
+def sprite_sheet(args, cell_w, cell_h, count, scale, ambient=0.10, key=2.9, edge=2.4, softness=8.0):
     """Top-down scene for `count` cells in a row. One Blender unit is one logical pixel.
 
-    Light comes from the top of the screen, so highlights sit on upper edges and shadows fall below,
-    the same on every sprite. Returns (scene, centre) where centre(i) is the x of cell i.
+    Three lights, all parallel so every cell is lit the same:
+      key   from the top of the screen and above. Faces show their token colour, shadows fall below the part.
+      edge  almost level with the panel, from the top of the screen. It only catches upper bevels, which gives
+            each part a thin light edge. It casts no shadow, so nothing smears across the cell.
+      ambient is low, so lower lips and the gaps between parts stay dark instead of filling in with grey.
+    Returns (scene, centre) where centre(i) is the x of cell i.
     """
     sheet_w = cell_w * count
     scene = reset_scene(round(sheet_w * scale), round(cell_h * scale), args.samples, transparent=True, force_cpu=args.cpu)
     world_light(scene, ambient)
     top_camera(scene, ortho_scale=max(sheet_w, cell_h)).location = (0, 0, 200)
     shadow_catcher(size=max(sheet_w, cell_h) * 20)
-    sun_light("Key", (0.0, -0.55, -1.0), sun)
+    sun_light("Key", (0.0, -0.55, -1.0), key, softness)
+    if edge:
+        sun_light("Edge", (0.0, -1.0, -0.15), edge, softness, shadow=False)
     return scene, lambda i: (i + 0.5) * cell_w - sheet_w / 2
 
 

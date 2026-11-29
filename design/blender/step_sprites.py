@@ -15,6 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import xyn_common as xyn  # noqa: E402
 
 PAD = 3
+# The lights add to a face seen from above; these bring the middle of each cap back to its token.
+DARK_GAIN = 0.80
+LIT_GAIN = 0.93
 STATES = ["offA", "onA", "softA", "offB", "onB", "softB"]
 
 
@@ -29,20 +32,22 @@ def main():
     cell_w, cell_h = w + 2 * PAD, h + 2 * PAD
     scene, centre = xyn.sprite_sheet(args, cell_w, cell_h, len(STATES), args.scale)
 
-    socket_mat = xyn.material("socket", xyn.colour("color.border.strong"), roughness=0.7)
-    slot_off = xyn.material("slot", xyn.colour("color.step.slot"), roughness=0.6)
-    slot_lit = xyn.material("slotLit", xyn.colour("color.step.slotLit"), emission=1.0)
+    socket_mat = xyn.black("socket")
+    slot_off = xyn.material("slot", xyn.colour("color.step.slot"), roughness=0.3, specular=0.2)
+    slot_lit = xyn.material("slotLit", xyn.colour("color.step.slotLit"), emission=1.2)
     for i, state in enumerate(STATES):
         lit = not state.startswith("off")
-        # A dark socket under the cap gives it a crisp outline on the grey tool window.
-        socket = xyn.rounded_box(state + "Socket", w + 1.4, h + 1.4, 0.3, radius + 0.7, location=(centre(i), 0, 0))
-        socket.data.materials.append(socket_mat)
-        cap = xyn.rounded_box(state, w, h, 3.4, radius, rim=1.3, location=(centre(i), 0, 0))
+        # A black ring exactly one logical pixel wide stays a crisp outline when the sprite is drawn at 1x.
+        xyn.socket(state + "Socket", w, h, radius, location=(centre(i), 0, 0))
+        cap = xyn.rounded_box(state, w, h, 4.0, radius, rim=1.7, location=(centre(i), 0, 0))
         cap.data.materials.append(
-            xyn.material(state, xyn.colour(f"color.step.{state}"), roughness=0.5, emission=0.06 if lit else 0.0,
-                         specular=0.5 if lit else 0.15)
+            xyn.material(state, xyn.colour(f"color.step.{state}", gain=LIT_GAIN if lit else DARK_GAIN),
+                         roughness=0.38, specular=0.5 if lit else 0.14, emission=0.05 if lit else 0.0, crown=0.6)
         )
-        slot = xyn.rounded_box(state + "Slot", w - 8, 2.0, 0.15, 0.9, location=(centre(i), h / 2 - 5.0, 3.35))
+        # The slot sits in a black recess, so it reads as a small window on a light cap as well as a dark one.
+        recess = xyn.rounded_box(state + "Recess", w - 7, 3.0, 0.06, 1.3, location=(centre(i), h / 2 - 5.0, 3.95))
+        recess.data.materials.append(socket_mat)
+        slot = xyn.rounded_box(state + "Slot", w - 8, 2.0, 0.12, 0.9, location=(centre(i), h / 2 - 5.0, 3.97))
         slot.data.materials.append(slot_lit if state.startswith("on") else slot_off)
 
     out = xyn.render_to(scene, args.out / f"steps@{args.scale}x.png", alpha_floor=0.05)

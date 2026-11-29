@@ -12,7 +12,7 @@ So the rule is: **rendered where it shows, vector where it must stay sharp.**
 |---|---|---|---|
 | Step buttons | The heart of the rack; depth is the whole point | Text, numbers | Must be live and sharp at every size |
 | Fader caps | A cap with ridges and a shadow reads as hardware | Icons | Thin lines blur when rendered and scaled |
-| Knob bodies | Satin body and soft shadow | Knob pointer and value arc | They move; vectors rotate for free |
+| Knob bodies | Black satin body with a light rim and a shadow | Knob pointer and value arc | They move; vectors rotate for free |
 | Lights | A domed lens looks lit, a flat dot does not | Meters, scope | They change sixty times a second |
 | Piano keys | Black keys that cast a shadow on white ones | Grids, clips, notes, waveforms | Data, not decoration |
 | Transport buttons | The three most-pressed buttons on screen | Channel buttons, track tags | Any width, any of twelve colours, any name |
@@ -25,7 +25,7 @@ Every sprite above was produced by a script in `design/blender` and is used by t
 
 A rendered control costs something: it has to be rendered again when its size or colour changes. That is why each one also has a **vector fallback** built from the same tokens (shown in [`components.png`](../../design/preview/components.png) and at the foot of [`rack.png`](../../design/preview/rack.png)). The fallback is what the shell draws if a sprite is missing, and what the terminal view is based on.
 
-The 5070 is far more than these jobs need. Each sprite is a few hundred pixels across, and a 4K wallpaper fits easily in 12 GB of video memory. No render time for that card is quoted here because none has been measured on it. On a four-core cloud CPU each of the six sprites took between 2 and 8 seconds at 3x and 192 samples.
+The 5070 is far more than these jobs need. Each sprite is a few hundred pixels across, and a 4K wallpaper fits easily in 12 GB of video memory. No render time for that card is quoted here because none has been measured on it. On a four-core cloud CPU each of the six sprites took between 1.4 and 7.7 seconds to render at 3x and 192 samples.
 
 ## Where it runs
 
@@ -47,21 +47,36 @@ node design/preview/shot.js    # redraw the mockups with the new sprites
 
 | Script | Output | What it is |
 |---|---|---|
-| `step_sprites.py` | `steps@3x.png` | Six cells: unlit, lit and soft for the slate group, then for the bronze group. A rounded cap in a dark socket with a slot that is white on the lit cells. 3 px of margin per cell for the shadow |
-| `fader_cap.py` | `fader_cap@3x.png` | One cap, 18 × 28, two finger ridges and a white centre line. 5 px of margin |
-| `knob_body.py` | `knob_body@3x.png` | One knob body with no pointer, in a 48 px cell. The interface draws pointer and arc on top, so one image serves every value; it is scaled down for the 32 and 24 px knobs |
+| `step_sprites.py` | `steps@3x.png` | Six cells: unlit, lit and soft for the slate group, then for the bronze group. A rounded cap in a black socket with a small window that is white on the lit cells. 3 px of margin per cell for the shadow |
+| `fader_cap.py` | `fader_cap@3x.png` | One satin metal cap, 18 × 28, two finger ridges and a black index line. 5 px of margin |
+| `knob_body.py` | `knob_body@3x.png` | One black knob body with no pointer, in a 48 px cell. The interface draws pointer and arc on top, so one image serves every value; it is scaled down for the 32 and 24 px knobs |
 | `led_sprites.py` | `leds@3x.png` | Four cells: off, on, solo, record. A domed lens in a dark bezel. 3 px of margin |
 | `key_sprites.py` | `keys@3x.png` | One octave of the piano-roll keyboard, C at the bottom, 72 wide and twelve rows tall. It tiles vertically and its black keys sit exactly on the grid's black rows |
 | `button_sprites.py` | `buttons@3x.png` | Four cells of the 28 px transport cap: up, down, playing (green), recording (red). 3 px of margin |
 | `knob_filmstrip.py` | `knob_<size>.png` | A fully rendered knob with its own pointer, 64 frames stacked top to bottom. For plugin faceplates, where the knob is the artwork |
 | `wallpaper.py` | `xyn_wallpaper_<w>x<h>.png` | An original step-sequencer landscape. `--seed` changes the pattern. Dark on purpose so panels read on top of it |
-| `xyn_common.py` | | Shared helpers: token colours and sizes, GPU selection, the rounded-slab mesh, the sprite-sheet scene and its light, shadow clean-up |
+| `xyn_common.py` | | Shared helpers: token colours and sizes, GPU selection, the rounded-slab mesh, the black socket ring, the sprite-sheet scene and its lights, shadow clean-up |
 
 Each sprite has a JSON file beside it with the cell size, the margin and the order of the states.
 
 ### How the sprites are lit
 
-One light rig for all of them, in `sprite_sheet()`: a camera looking straight down, one soft parallel light coming from the top of the screen, and a little even fill. Parallel light means every cell in a sheet is lit identically and every sprite on screen agrees about where the light is: highlights on upper edges, shadows falling below. The view transform is "Standard", so a flat face comes out very close to its token colour (lit steps within a few units per channel; dark faces a little lighter because of the highlight).
+One light rig for all of them, in `sprite_sheet()`, with a camera looking straight down. All the lights are parallel, so every cell in a sheet is lit identically and every sprite on screen agrees about where the light is.
+
+| Light | Where it comes from | What it does |
+|---|---|---|
+| Key | The top of the screen and above | Faces show their token colour; a short, fairly hard shadow falls below each part |
+| Edge | The top of the screen, almost level with the panel | Catches only the upper bevels, which draws a thin light edge along the top of every cap. It casts no shadow |
+| Fill | Everywhere, weak (a tenth of the key) | Kept low on purpose, so lower lips and the gaps between parts stay dark instead of filling in with grey |
+
+Four more things carry the depth the founder asked for (2026-11-29: "more grey than black", "can we try to show more depth/ definition"):
+
+- **A black socket.** Every cap stands on a ring of flat black exactly one logical pixel wide (`socket()`), so it keeps a crisp black outline when the sprite is drawn at 1x. The first renders used a 0.7 px ring, which blurred to grey.
+- **A crowned face.** `material(crown=…)` leans the shading a little towards the top and bottom of the screen, so a flat face is lighter above and darker below. It changes the shading only; the outline stays exact.
+- **Low gloss on dark faces.** Reflections are what turned black caps grey, so dark faces reflect little and take their definition from the edge light instead.
+- **Face gain.** The lights add to a face seen from above. Each script multiplies its colour by a gain (about 0.8 for dark faces, 0.93 for lit ones, 0.7 for the metal) so the middle of a cap lands back on its token.
+
+The view transform is "Standard". Measured on the committed sheets, the middle of each step face is within 14 units per channel of its token; dark faces sit on the light side because of the sheen.
 
 The shadow catcher leaves a faint haze over the empty part of a sprite. `render_to(..., alpha_floor=0.05)` removes it, so sprites can sit on any background.
 
@@ -75,10 +90,10 @@ Both Iced and egui can draw a sub-rectangle of a texture; the exact call depends
 
 ### Taking it further on the 5070
 
-These models are deliberately simple: a slab, a bevel, one light. They prove the pipeline and set the proportions. With the card you can afford to push the art without touching the interface code, as long as the cell sizes in the JSON stay the same:
+These models are deliberately simple: a slab, a bevel, three lights. They prove the pipeline and set the proportions. With the card you can afford to push the art without touching the interface code, as long as the cell sizes in the JSON stay the same:
 
-- Real materials: brushed aluminium on the fader cap, soft-touch rubber on the step caps, a translucent lens with a visible emitter on the lights.
-- A slightly curved top on the step caps and transport buttons, so the highlight rolls.
+- Real materials: a brushed grain on the metal fader cap, soft-touch rubber on the step caps, a translucent lens with a visible emitter on the lights.
+- A truly curved top on the step caps and transport buttons, modelled instead of shaded, so the highlight rolls as the eye moves.
 - A pressed cell for each step state, rendered with the cap actually lower in its socket, instead of moving the picture.
 - 4x sprites for very dense displays.
 - Shading maps for coloured buttons: render a channel button in neutral grey once, then let the interface tint it with any of the twelve track colours. Not done yet; channel buttons are vector for now.

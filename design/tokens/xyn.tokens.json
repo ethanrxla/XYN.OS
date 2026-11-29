@@ -237,31 +237,49 @@
         "$value": "#784157"
       }
     },
+    "cap": {
+      "$description": "Caps you grab or press. Knob bodies and transport buttons are black satin; fader caps are satin metal. The light edge on them is rendered, not a colour.",
+      "base": {
+        "$value": "#1C2228"
+      },
+      "pressed": {
+        "$value": "#11161A",
+        "$description": "The same cap while it is held down."
+      },
+      "metal": {
+        "$value": "#9CA7AF",
+        "$description": "Satin metal fader cap. Light, so the fader position reads at a glance against the dark slot."
+      },
+      "index": {
+        "$value": "#0C1014",
+        "$description": "The engraved index line across a fader cap."
+      }
+    },
     "step": {
-      "$description": "Step buttons. Groups of four alternate between slate (A) and bronze (B); lit steps are silver and gold. Each button has a small slot near the top that lights with it.",
+      "$description": "Step buttons. Groups of four alternate between black slate (A) and dark bronze (B); lit steps are silver and gold. Each button has a small window near the top that lights with it.",
       "offA": {
-        "$value": "#333D46"
+        "$value": "#1C2228"
       },
       "offB": {
-        "$value": "#4B3B30"
+        "$value": "#40230E"
       },
       "onA": {
         "$value": "#DDE6EB"
       },
       "onB": {
-        "$value": "#F4CC92"
+        "$value": "#F5BC5A"
       },
       "softA": {
-        "$value": "#8B979E",
+        "$value": "#7E8B94",
         "$description": "Low-velocity lit step, slate group."
       },
       "softB": {
-        "$value": "#AC8F68",
+        "$value": "#A6713A",
         "$description": "Low-velocity lit step, bronze group."
       },
       "slot": {
-        "$value": "#0B0F13",
-        "$description": "The slot near the top of an unlit step button."
+        "$value": "#46525E",
+        "$description": "The small window near the top of a step button while the step is not fully lit. Lighter than an unlit cap, darker than a soft one."
       },
       "slotLit": {
         "$value": "#FFFFFF",
@@ -274,7 +292,7 @@
         "$value": "#C9D2D7"
       },
       "black": {
-        "$value": "#161C21"
+        "$value": "#0E1216"
       },
       "label": {
         "$value": "#1A1206"

@@ -58,7 +58,7 @@ function knob(size, value, label, opts = {}) {
   const val = Math.abs(ang - from) < 0.5 ? "" : `<path d="${arc(c, c, r, Math.min(from, ang), Math.max(from, ang))}" stroke="${col}" stroke-width="${sw}" fill="none" stroke-linecap="round"/>`;
   return `<span class="knob"><svg width="${size}" height="${size}">
     <path d="${arc(c, c, r, -135, 135)}" stroke="${v("color-bg-well")}" stroke-width="${sw}" fill="none" stroke-linecap="round"/>${val}
-    ${skin ? `<image href="../assets/skin/knob_body@3x.png" width="${size}" height="${size}"/>` : `<circle cx="${c}" cy="${c}" r="${body}" fill="${v("color-bg-raised")}" stroke="${v("color-border-strong")}"/>`}
+    ${skin ? `<image href="../assets/skin/knob_body@3x.png" width="${size}" height="${size}"/>` : `<circle cx="${c}" cy="${c}" r="${body}" fill="${v("color-cap-base")}" stroke="${v("color-border-strong")}"/>`}
     <line x1="${qx}" y1="${qy}" x2="${px}" y2="${py}" stroke="${v("color-text-primary")}" stroke-width="${Math.max(1.3, size / 16)}" stroke-linecap="round"/>
   </svg>${label ? `<span class="micro" style="font-size:9px">${label}</span>` : ""}${opts.readout ? `<span class="mono" style="font-size:10px">${opts.readout}</span>` : ""}</span>`;
 }

@@ -29,7 +29,7 @@ def main():
     cell = d + 2 * PAD
     scene, centre = xyn.sprite_sheet(args, cell, cell, len(STATES), args.scale)
 
-    bezel = xyn.material("bezel", xyn.colour("color.border.strong"), metallic=0.4, roughness=0.5)
+    bezel = xyn.material("bezel", xyn.colour("color.cap.pressed"), roughness=0.32, specular=0.5)
     for i, (state, token) in enumerate(STATES.items()):
         bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=d / 2, depth=0.8, location=(centre(i), 0, 0.4))
         xyn.smooth(bpy.context.object, bevel=0.3).data.materials.append(bezel)
@@ -37,8 +37,8 @@ def main():
         lens = xyn.smooth(bpy.context.object)
         lens.scale = (1, 1, 0.5)
         lens.data.materials.append(
-            xyn.material(state, xyn.colour(token), roughness=0.25, emission=1.1) if token
-            else xyn.material(state, xyn.colour("color.bg.well"), roughness=0.2)
+            xyn.material(state, xyn.colour(token), roughness=0.2, emission=1.0, coat=0.6) if token
+            else xyn.material(state, xyn.colour("color.bg.well"), roughness=0.16, coat=0.6)
         )
 
     out = xyn.render_to(scene, args.out / f"leds@{args.scale}x.png", alpha_floor=0.05)

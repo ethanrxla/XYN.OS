@@ -55,10 +55,23 @@ There is no mute colour. Mute is the light going out.
 
 | Token | Hex | Use |
 |---|---|---|
-| `color.step.offA` / `offB` | `#333D46` / `#4B3B30` | Unlit: slate group, bronze group |
-| `color.step.onA` / `onB` | `#DDE6EB` / `#F4CC92` | Lit: silver, gold (8.8:1 and 7.1:1 against unlit) |
-| `color.step.softA` / `softB` | `#8B979E` / `#AC8F68` | Lit at low velocity |
-| `color.step.slot` / `slotLit` | `#0B0F13` / `#FFFFFF` | The slot near the top of the cap: dark when unlit, white when lit |
+| `color.step.offA` / `offB` | `#1C2228` / `#40230E` | Unlit: black slate group, dark bronze group |
+| `color.step.onA` / `onB` | `#DDE6EB` / `#F5BC5A` | Lit: silver, gold (12.7:1 and 8.4:1 against unlit) |
+| `color.step.softA` / `softB` | `#7E8B94` / `#A6713A` | Lit at low velocity |
+| `color.step.slot` / `slotLit` | `#46525E` / `#FFFFFF` | The small window near the top of the cap. Unlit it is a dim lens: lighter than an unlit cap, darker than a soft one. Lit it is white |
+
+The unlit colours were deepened on 2026-11-29 after the founder found the first renders "more grey than black" and the brown "a bit washed". The generator now requires an unlit step to stand at least 1.5:1 below the tool-window grey.
+
+### Caps
+
+Things you grab or press that are rendered as objects.
+
+| Token | Hex | Use |
+|---|---|---|
+| `color.cap.base` | `#1C2228` | Black satin: knob bodies and transport buttons. Also the body of the vector knob |
+| `color.cap.pressed` | `#11161A` | The same cap held down; the skirt of a knob; the bezel of a light |
+| `color.cap.metal` | `#9CA7AF` | Satin metal fader cap. Light on purpose, so a fader's position reads at a glance against its dark slot (5.2:1) |
+| `color.cap.index` | `#0C1014` | The engraved line across a fader cap |
 
 ### Grid and keys
 
@@ -69,7 +82,7 @@ Grid lines are **darker** than the lane they divide, as in FL Studio 12, so an e
 | `color.grid.lane` / `laneAlt` | `#2A3742` / `#25313B` | Lane; black-key rows in the piano roll |
 | `color.grid.barAlt` | `#2F3D49` | Lighter shading on every second block of four bars |
 | `color.grid.sub` / `beat` / `bar` | `#212C35` / `#1E2830` / `#0E1418` | Snap line, beat line, bar line |
-| `color.key.white` / `black` / `lit` | `#C9D2D7` / `#161C21` / `#FFC78F` | Piano keys; a key whose note is sounding |
+| `color.key.white` / `black` / `lit` | `#C9D2D7` / `#0E1216` / `#FFC78F` | Piano keys; a key whose note is sounding |
 
 ### Track colours
 
