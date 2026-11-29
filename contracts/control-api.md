@@ -255,3 +255,8 @@ step interpolation, and interpolates normalized values for linear curves. Evalua
 O(log points). `render` evaluates a caller-supplied tick for each block into an equally sized
 buffer in O(blocks log points), with O(1) scratch space and no allocation, locks or syscalls.
 An engine adapter can use this function with its scheduled block ticks.
+
+Track clone copies gain automation and remaps plugin lanes to the new
+instance IDs. It skips excluded effects. The copied points are independent.
+The staged clone uses normal lane validation and capacity checks. A failure
+leaves the original project intact.

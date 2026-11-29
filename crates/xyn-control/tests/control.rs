@@ -2915,3 +2915,80 @@ fn replay_near_old_snapshot_limit(schema: u64, gains: &[i32]) {
 fn schema_four_gain_edit_survives_schema_five_growth() {
     replay_near_old_snapshot_limit(4, &[-9]);
 }
+
+#[test]
+fn schema_five_acknowledged_edits_survive_schema_six_growth() {
+    replay_near_old_snapshot_limit(5, &[-9, -12]);
+}
+
+#[test]
+fn cloning_copies_lanes_with_independent_targets_and_skips_exclusions() {
+    let mut session = Session::new(MockEngine::default());
+    let gain = |track| json!({"kind":"trackGain","trackId":track});
+    let param = |track, instance| json!({"kind":"pluginParameter","trackId":track,"instanceId":instance,"parameterId":"threshold"});
+    let points = |target, value| json!({"target":target,"curve":"linear","points":[{"tick":0,"value":0.0},{"tick":960,"value":value}]});
+    let edits = [
+        ("track.create", json!({"trackId":DRUMS,"name":"Drums"})),
+        (
+            "fx.add",
+            json!({"trackId":DRUMS,"instanceId":SNARE,"pluginId":"fixture"}),
+        ),
+        (
+            "fx.add",
+            json!({"trackId":DRUMS,"instanceId":ROUTE_C,"pluginId":"excluded"}),
+        ),
+        ("automation.setPoints", points(gain(DRUMS), 0.75)),
+        ("automation.setPoints", points(param(DRUMS, SNARE), 0.5)),
+        ("automation.setPoints", points(param(DRUMS, ROUTE_C), 1.0)),
+    ];
+    for (i, (route, args)) in edits.into_iter().enumerate() {
+        applied(
+            invoke(&mut session, &format!("setup-{i}"), route, args),
+            i as u64 + 1,
+        );
+    }
+    let before = paged_model(&mut session)["automationLanes"].clone();
+    applied(
+        invoke(
+            &mut session,
+            "clone",
+            "track.clone",
+            json!({
+                "sourceTrackId":DRUMS,"newTrackId":BASS,"instanceIds":{(SNARE):BASS_FX},"exceptInstanceIds":[ROUTE_C]
+            }),
+        ),
+        7,
+    );
+    let cloned = paged_model(&mut session)["automationLanes"].clone();
+    let clone_gain = format!("gain:{BASS}");
+    let clone_param = format!("fx:{BASS_FX}:threshold");
+    assert_eq!(cloned.as_object().unwrap().len(), 5);
+    assert_eq!(cloned[&clone_gain]["target"], gain(BASS));
+    assert_eq!(cloned[&clone_param]["target"], param(BASS, BASS_FX));
+    assert_eq!(
+        cloned[&clone_param]["points"],
+        before[format!("fx:{SNARE}:threshold")]["points"]
+    );
+    applied(
+        invoke(
+            &mut session,
+            "independent",
+            "automation.setPoints",
+            points(gain(BASS), 0.2),
+        ),
+        8,
+    );
+    assert_eq!(
+        paged_model(&mut session)["automationLanes"][format!("gain:{DRUMS}")],
+        before[format!("gain:{DRUMS}")]
+    );
+    applied(
+        invoke(&mut session, "undo-edit", "project.undo", json!({})),
+        9,
+    );
+    applied(
+        invoke(&mut session, "undo-clone", "project.undo", json!({})),
+        10,
+    );
+    assert_eq!(paged_model(&mut session)["automationLanes"], before);
+}
