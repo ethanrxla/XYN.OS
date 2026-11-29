@@ -100,3 +100,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - Reused proptest 1.12.0 and allocation-counter 0.8.1 (both MIT OR Apache-2.0). Eight new tests cover measured small-input allocations and hard size rejection. The Trace property test caught a deliberate panic, which was removed before the full suite. Set PROPTEST_CASES for longer runs.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 07 — done
+
+- Branch codex/c3-contracts. Implementation 5340331.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked: 197 passed, 0 failed, 1 ignored.
+- No dependency changes. Reviewed the contracts against 182 distinct public item names across the crates. Documented consent, limits and costs, deferred adapter decisions, fixture-only validation and the longer PROPTEST_CASES run.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
