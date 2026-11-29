@@ -93,6 +93,7 @@ pub enum Error {
     Metadata(&'static str),
     PendingLimit,
     RecordLimit,
+    StorageCapacity,
     ClockReversed,
 }
 
@@ -114,6 +115,7 @@ struct Observation {
 pub struct Registry {
     limits: Limits,
     builds: BTreeMap<BuildHash, Arc<BuildRecord>>,
+    encoded_bytes: usize,
     // (tick, hash) gives a deterministic tie-break for simultaneous registrations.
     by_class: BTreeMap<String, BTreeSet<(u64, BuildHash)>>,
     versions: BTreeMap<(String, String), BTreeSet<BuildHash>>,
@@ -126,6 +128,7 @@ impl Registry {
         Self {
             limits,
             builds: BTreeMap::new(),
+            encoded_bytes: store::EMPTY_BYTES,
             by_class: BTreeMap::new(),
             versions: BTreeMap::new(),
             observations: BTreeMap::new(),
@@ -201,12 +204,18 @@ impl Registry {
             }
             return Ok(Registration::Pending);
         }
+        self.observations.remove(path);
         let record = build_record(&contents, moduleinfo, metadata, tick)?;
         if self.builds.len() >= self.limits.max_records {
             return Err(Error::RecordLimit);
         }
-        self.observations.remove(path);
-        Ok(Registration::Registered(self.insert(record)))
+        let encoded_bytes = store::record_bytes(&record);
+        if self.encoded_bytes + encoded_bytes + usize::from(!self.builds.is_empty())
+            > store::MAX_BYTES
+        {
+            return Err(Error::StorageCapacity);
+        }
+        Ok(Registration::Registered(self.insert(record, encoded_bytes)))
     }
 
     /// Poll the caller's drop directory. Stage builds elsewhere and publish by
@@ -252,7 +261,8 @@ impl Registry {
         Ok(())
     }
 
-    fn insert(&mut self, record: BuildRecord) -> Arc<BuildRecord> {
+    fn insert(&mut self, record: BuildRecord, encoded_bytes: usize) -> Arc<BuildRecord> {
+        self.encoded_bytes += encoded_bytes + usize::from(!self.builds.is_empty());
         let record = Arc::new(record);
         for uid in &record.class_uids {
             self.by_class

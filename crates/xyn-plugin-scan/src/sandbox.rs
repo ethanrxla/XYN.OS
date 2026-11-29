@@ -2,14 +2,14 @@
 //! launcher, which configures its own process and then replaces itself with the scanner.
 
 use std::{
-    fs,
-    io::{self, Write},
+    fs::{self, File},
+    io::{self, Read, Write},
     os::{
         fd::{IntoRawFd, OwnedFd, RawFd},
-        unix::{fs::MetadataExt, process::CommandExt},
+        unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
     },
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::{Child, Command, ExitCode, Stdio},
 };
 
 use landlock::{
@@ -22,10 +22,43 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{discovery::open_directory, valid_path};
+use crate::{Failure, discovery::open_directory, valid_path};
 
 pub(crate) const PREFIX: &[u8] = b"xyn-sandbox-v1 ";
 pub(crate) const MAX_REPORT_BYTES: usize = 768;
+
+// Carry a private launcher channel as fd 0. The launcher transfers it to a
+// CLOEXEC descriptor, then gives the scanner ordinary null stdin.
+pub(crate) fn spawn(mut command: Command) -> Result<(Child, UnixStream), Failure> {
+    let start_error = |error: io::Error| Failure::StartChild(error.kind());
+    let (reader, writer) = UnixStream::pair().map_err(start_error)?;
+    reader.set_nonblocking(true).map_err(start_error)?;
+    let child = command
+        .stdin(Stdio::from(OwnedFd::from(writer)))
+        .spawn()
+        .map_err(start_error)?;
+    Ok((child, reader))
+}
+
+// Only the trusted launcher can write to this channel. Read after exit, when
+// both successful exec and launcher termination have closed all writers.
+pub(crate) fn exec_error(mut reader: &UnixStream) -> Result<(), Failure> {
+    let mut errno = [0; 4];
+    loop {
+        match reader.read(&mut errno[..1]) {
+            Ok(0) => return Ok(()),
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(Failure::ProcessIo(error.kind())),
+        }
+    }
+    reader
+        .read_exact(&mut errno[1..])
+        .map_err(|error| Failure::ProcessIo(error.kind()))?;
+    Err(Failure::Exec {
+        errno: i32::from_ne_bytes(errno),
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceLimits {
@@ -220,8 +253,6 @@ impl Launch {
     }
 
     fn confine(&self, report: &mut Report) -> Result<(), Stage> {
-        close_inherited().map_err(|_| Stage::Descriptors)?;
-        report.descriptors_closed = true;
         rustix::thread::set_no_new_privs(true).map_err(|_| Stage::NoNewPrivileges)?;
         report.no_new_privileges = true;
         set_cap(Resource::Core, 0).map_err(|_| Stage::CoreDumps)?;
@@ -427,8 +458,14 @@ pub fn launcher_main() -> ExitCode {
     };
     let launch = Launch::read().and_then(|launch| {
         report.private_working_directory = true;
+        close_inherited().map_err(|_| Stage::Descriptors)?;
+        report.descriptors_closed = true;
+        let control = rustix::io::fcntl_dupfd_cloexec(io::stdin(), 3)
+            .map(File::from)
+            .map_err(|_| Stage::Descriptors)?;
+        let null = File::open("/dev/null").map_err(|_| Stage::Descriptors)?;
         launch.confine(&mut report)?;
-        Ok(launch)
+        Ok((launch, control, null))
     });
     if let Err(stage) = &launch {
         report.setup_error = Some(*stage);
@@ -436,19 +473,18 @@ pub fn launcher_main() -> ExitCode {
     if send_report(&report).is_err() {
         return ExitCode::from(125);
     }
-    let Ok(launch) = launch else {
+    let Ok((launch, mut control, null)) = launch else {
         return ExitCode::from(125);
     };
     let error = Command::new(launch.scanner)
         .arg(launch.plugin)
+        .stdin(Stdio::from(null))
         .env_clear()
         .env("LANG", "C")
         .env("LC_ALL", "C")
         .env("TMPDIR", ".")
         .exec();
-    if error.kind() == io::ErrorKind::NotFound {
-        ExitCode::from(127)
-    } else {
-        ExitCode::from(126)
-    }
+    let errno = error.raw_os_error().unwrap_or(libc::EIO);
+    let _ = control.write_all(&errno.to_ne_bytes());
+    ExitCode::from(126)
 }

@@ -101,8 +101,12 @@ pub enum Failure {
     BadExit { code: i32 },
     OutputOverflow { stream: Output, limit: usize },
     BadManifest,
+    Exec { errno: i32 },
     SandboxSetup,
     Changed,
+    StagingLimit,
+    StagingInvalid,
+    StagingIo(#[serde(with = "state::error_kind")] io::ErrorKind),
     StartChild(#[serde(with = "state::error_kind")] io::ErrorKind),
     ProcessIo(#[serde(with = "state::error_kind")] io::ErrorKind),
 }
@@ -115,6 +119,8 @@ pub enum Status {
     Cancelled,
     Changed,
     Quarantined(Failure),
+    LaunchFailed { errno: i32 },
+    PreparationFailed(Failure),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -131,6 +137,8 @@ pub enum StartError {
     Busy,
     Quarantined(Failure),
     WorkerStart(io::ErrorKind),
+    Stage(Failure),
+    Exec { errno: i32 },
 }
 
 /// A completed scan with the sandbox state actually observed by the supervisor.
@@ -138,6 +146,8 @@ pub enum StartError {
 pub struct Completion {
     pub status: Status,
     pub sandbox: sandbox::Report,
+    /// Whether the supervisor created a launcher child.
+    pub launched: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -145,7 +155,7 @@ struct Active {
     path: PathBuf,
     cancelled: Arc<AtomicBool>,
     pid: Arc<AtomicU32>,
-    expected: Option<discovery::ContentHash>,
+    expected: Option<(discovery::ContentHash, discovery::Limits)>,
 }
 
 #[derive(Debug, Default)]
@@ -224,14 +234,25 @@ impl Supervisor {
         plugin: &Path,
         hash: discovery::ContentHash,
     ) -> Result<(), StartError> {
-        self.start(plugin, true, Some(hash))
+        self.retry_verified_with_limits(plugin, hash, discovery::Limits::default())
+    }
+
+    /// O(path length). Schedule the worker with the inspection limits used
+    /// when discovering the expected artifact.
+    pub fn retry_verified_with_limits(
+        &self,
+        plugin: &Path,
+        expected: discovery::ContentHash,
+        limits: discovery::Limits,
+    ) -> Result<(), StartError> {
+        self.start(plugin, true, Some((expected, limits)))
     }
 
     fn start(
         &self,
         plugin: &Path,
         retry: bool,
-        expected: Option<discovery::ContentHash>,
+        expected: Option<(discovery::ContentHash, discovery::Limits)>,
     ) -> Result<(), StartError> {
         if !valid_path(plugin) {
             return Err(StartError::PluginPath);
@@ -269,6 +290,7 @@ impl Supervisor {
                     outcome,
                     attempt.cancelled.load(Ordering::Acquire),
                     report,
+                    attempt.pid.load(Ordering::Acquire) != 0,
                 );
             })
             .map_err(|error| StartError::WorkerStart(error.kind()))?;
@@ -297,6 +319,30 @@ impl Supervisor {
     /// O(log recorded paths). The most recent completed attempt, including its report.
     pub fn result(&self, plugin: &Path) -> Option<Completion> {
         self.state.lock().unwrap().outcomes.get(plugin).cloned()
+    }
+
+    pub(crate) fn forget(&self, plugin: &Path) {
+        let mut state = self.state.lock().unwrap();
+        if state
+            .active
+            .as_ref()
+            .is_none_or(|active| active.path != plugin)
+        {
+            state.outcomes.remove(plugin);
+            state.quarantine.remove(plugin);
+        }
+    }
+
+    pub(crate) fn launched(&self, plugin: &Path) -> bool {
+        let state = self.state.lock().unwrap();
+        if let Some(active) = state.active.as_ref().filter(|active| active.path == plugin) {
+            active.pid.load(Ordering::Acquire) != 0
+        } else {
+            state
+                .outcomes
+                .get(plugin)
+                .is_some_and(|completion| completion.launched)
+        }
     }
 
     /// O(path length). A diagnostic snapshot of the running child ID.
@@ -341,6 +387,7 @@ fn publish(
     outcome: Result<Option<Manifest>, Failure>,
     cancelled: bool,
     sandbox: sandbox::Report,
+    launched: bool,
 ) {
     let status = if cancelled {
         Status::Cancelled
@@ -352,13 +399,24 @@ fn publish(
             }
             Ok(None) => Status::Cancelled,
             Err(Failure::Changed) => Status::Changed,
+            Err(Failure::Exec { errno }) => Status::LaunchFailed { errno },
+            Err(
+                failure @ (Failure::StagingLimit | Failure::StagingInvalid | Failure::StagingIo(_)),
+            ) => Status::PreparationFailed(failure),
             Err(failure) => {
                 state.quarantine.insert(path.clone(), failure.clone());
                 Status::Quarantined(failure)
             }
         }
     };
-    state.outcomes.insert(path, Completion { status, sandbox });
+    state.outcomes.insert(
+        path,
+        Completion {
+            status,
+            sandbox,
+            launched,
+        },
+    );
     state.active = None;
 }
 
@@ -419,6 +477,19 @@ fn nonblocking(pipe: &impl AsFd) -> Result<(), Failure> {
     apply().map_err(|error| Failure::ProcessIo(io::Error::from(error).kind()))
 }
 
+fn staging_failure(error: discovery::Error) -> Failure {
+    match error {
+        discovery::Error::Changed(_) | discovery::Error::IncompleteBundle(_) => Failure::Changed,
+        discovery::Error::Depth(_) | discovery::Error::Entries | discovery::Error::TooLarge(_) => {
+            Failure::StagingLimit
+        }
+        discovery::Error::Io { error, .. } => Failure::StagingIo(error.kind()),
+        discovery::Error::InvalidModuleInfo(_) | discovery::Error::UnsafeEntry(_) => {
+            Failure::StagingInvalid
+        }
+    }
+}
+
 fn private_tempdir() -> Result<tempfile::TempDir, Failure> {
     tempfile::Builder::new()
         .prefix("xyn-scan-")
@@ -448,10 +519,10 @@ fn run(
     let work = private_tempdir()?;
     let staged = attempt
         .expected
-        .map(|expected| {
+        .map(|(expected, inspection)| {
             let dir = private_tempdir()?;
             let (path, hash) =
-                discovery::stage(&attempt.path, dir.path()).map_err(|_| Failure::Changed)?;
+                discovery::stage(&attempt.path, dir.path(), inspection).map_err(staging_failure)?;
             if hash != expected {
                 return Err(Failure::Changed);
             }
@@ -467,14 +538,12 @@ fn run(
     if Instant::now() >= deadline {
         return Err(Failure::Timeout);
     }
-    let child = policy
-        .command(&scanner, path, work.path())
-        .stdin(Stdio::null())
+    let mut command = policy.command(&scanner, path, work.path());
+    command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(|error| Failure::StartChild(error.kind()))?;
+        .process_group(0);
+    let (child, exec_channel) = sandbox::spawn(command)?;
     attempt.pid.store(child.id(), Ordering::Release);
     let mut child = RunningChild(child, false);
     let mut stdout = child.0.stdout.take().expect("stdout piped");
@@ -548,6 +617,7 @@ fn run(
             if header_len.is_none() {
                 return Err(Failure::SandboxSetup);
             }
+            sandbox::exec_error(&exec_channel)?;
             if let Some(signal) = status.signal() {
                 return Err(Failure::Crash { signal });
             }
