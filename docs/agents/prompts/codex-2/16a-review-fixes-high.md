@@ -1,4 +1,4 @@
-Effort: high (block B, prompts 16a, 17, 18 and 19)
+Effort: high (block B, prompts 16a, 16b, 17, 18 and 19)
 
 # 16a: Devin review fixes for prompt 15 (PR #10)
 
