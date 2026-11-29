@@ -1,5 +1,6 @@
 //! Read-only PipeWire graph snapshots. Numeric IDs are used only to resolve a single dump.
 
+pub mod device;
 pub mod events;
 pub mod patch;
 mod topology;

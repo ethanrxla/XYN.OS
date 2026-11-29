@@ -193,6 +193,15 @@ impl Registry {
             .map(|r| &r.value)
     }
 
+    /// Expected O(1). Stable identity of an active node.
+    pub fn node_key(&self, id: u32) -> Option<&NodeKey> {
+        self.records
+            .get(&id)
+            .filter(|record| record.missing == 0)?
+            .identity
+            .as_ref()
+    }
+
     pub fn objects(&self) -> impl Iterator<Item = (u32, &Value)> {
         self.records
             .iter()

@@ -1,0 +1,133 @@
+use serde_json::{Value, json};
+use xyn_trace::{
+    device::{Decision, DeviceKey, DevicePolicy, DisruptiveChange, HardwareId, Reason, Transport},
+    events::{Event, Registry},
+};
+
+fn device(id: u32, serial: Option<&str>, bus: &str) -> Event {
+    Event::Add(
+        json!({"id":id,"type":"PipeWire:Interface:Device","info":{"props":{
+            "device.name":"fixture-interface","device.serial":serial,"device.bus-path":bus,
+            "device.vendor.id":"synthetic","device.product.id":"stereo","device.profile.name":"duplex"
+        }}}),
+    )
+}
+
+fn setup() -> Registry {
+    let mut live = Registry::new(8);
+    live.apply(device(50, Some("unit-A"), "usb:A")).unwrap();
+    let mut rows: Vec<Value> =
+        serde_json::from_slice(include_bytes!("fixtures/engine.json")).unwrap();
+    rows[1]["info"]["props"]["device.id"] = json!(50);
+    for row in rows {
+        live.apply(Event::Add(row)).unwrap();
+    }
+    live
+}
+
+fn key(hardware: HardwareId) -> DeviceKey {
+    DeviceKey {
+        hardware,
+        vendor: Some("synthetic".into()),
+        product: Some("stereo".into()),
+        profile: Some("duplex".into()),
+    }
+}
+
+fn observe(policy: &mut DevicePolicy, live: &Registry, transport: Transport) -> Vec<Decision> {
+    policy.observe(live, &live.snapshot().unwrap(), transport)
+}
+
+#[test]
+fn unplug_holds_output_even_during_recording_and_defers_disruption() {
+    for transport in [Transport::Playing, Transport::Recording] {
+        let mut live = setup();
+        let mut policy = DevicePolicy::default();
+        assert!(observe(&mut policy, &live, transport).is_empty());
+        live.apply(Event::Remove(50)).unwrap();
+        let decisions = observe(&mut policy, &live, transport);
+        assert!(
+            matches!(&decisions[0], Decision::HoldOutput { outputs, streams, .. } if outputs.len()==1 && streams.len()==2)
+        );
+        assert_eq!(
+            decisions.len(),
+            if transport == Transport::Recording {
+                2
+            } else {
+                1
+            }
+        );
+        if transport == Transport::Recording {
+            assert!(matches!(
+                decisions[1],
+                Decision::Deferred {
+                    change: DisruptiveChange::ReconfigureRoutes,
+                    reason: Reason::Recording,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn same_device_returns_with_opt_in_restore_or_consent_and_flapping_is_idempotent() {
+    for auto in [false, true] {
+        let mut live = setup();
+        let mut policy = DevicePolicy::default();
+        policy.set_auto_restore(key(HardwareId::Serial("unit-A".into())), auto);
+        observe(&mut policy, &live, Transport::Playing);
+        live.apply(Event::Remove(50)).unwrap();
+        observe(&mut policy, &live, Transport::Playing);
+        live.apply(Event::Remove(46)).unwrap();
+        for id in [51, 52] {
+            live.apply(device(id, Some("unit-A"), "usb:moved")).unwrap();
+            let decisions = observe(&mut policy, &live, Transport::Playing);
+            assert!(
+                matches!(decisions.as_slice(), [Decision::Restore { routes, .. }] if auto && routes.len()==1)
+                    || matches!(decisions.as_slice(), [Decision::ConsentRequired { routes, device, previous }] if !auto && routes.len()==1 && device==previous)
+            );
+            assert!(observe(&mut policy, &live, Transport::Playing).is_empty());
+            live.apply(Event::Remove(id)).unwrap();
+            observe(&mut policy, &live, Transport::Playing);
+        }
+    }
+}
+
+#[test]
+fn look_alikes_on_other_buses_never_inherit_auto_restore() {
+    let mut live = setup();
+    let mut policy = DevicePolicy::default();
+    policy.set_auto_restore(key(HardwareId::Serial("unit-A".into())), true);
+    observe(&mut policy, &live, Transport::Idle);
+    live.apply(Event::Remove(50)).unwrap();
+    observe(&mut policy, &live, Transport::Idle);
+    for (id, bus) in [(51, "usb:B"), (52, "usb:C")] {
+        live.apply(device(id, None, bus)).unwrap();
+        assert!(
+            matches!(observe(&mut policy, &live, Transport::Idle).as_slice(),
+            [Decision::ConsentRequired { device, previous, routes }] if device.hardware == HardwareId::BusPath(bus.into())
+                && previous.hardware == HardwareId::Serial("unit-A".into()) && routes.len() == 1)
+        );
+    }
+    let original = key(HardwareId::Serial("unit-A".into()));
+    assert!(matches!(
+        DevicePolicy::configure(
+            original.clone(),
+            DisruptiveChange::SampleRate(44100),
+            Transport::Recording
+        ),
+        Decision::Deferred {
+            reason: Reason::Recording,
+            ..
+        }
+    ));
+    assert!(matches!(
+        DevicePolicy::configure(
+            original,
+            DisruptiveChange::BufferFrames(256),
+            Transport::Playing
+        ),
+        Decision::Configure { .. }
+    ));
+}
