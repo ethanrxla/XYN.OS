@@ -81,6 +81,8 @@ def main():
     parser.add_argument("--size", type=int, default=96, help="frame edge in pixels (render 2x or 3x the token size)")
     parser.add_argument("--frames", type=int, default=int(xyn.token("audio.knob.filmstripFrames")))
     args = xyn.script_args(parser)
+    if args.frames < 1 or args.size < 1:
+        parser.error("--frames and --size must be at least 1")
 
     sweep = float(xyn.token("audio.knob.sweepDegrees"))
     start = float(xyn.token("audio.knob.startDegrees"))
@@ -96,7 +98,7 @@ def main():
     frames = []
     with tempfile.TemporaryDirectory() as tmp:
         for i in range(args.frames):
-            value = i / (args.frames - 1)
+            value = i / max(args.frames - 1, 1)  # a one-frame strip shows the minimum
             # Positive screen rotation is clockwise, which is negative Z when seen from above.
             pivot.rotation_euler = (0, 0, -math.radians(start + sweep * value))
             frames.append(xyn.render_to(scene, Path(tmp) / f"{i:04d}.png"))
