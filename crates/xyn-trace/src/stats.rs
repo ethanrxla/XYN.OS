@@ -319,20 +319,26 @@ fn profiler_row(
     let awake = value["awake"].as_u64().filter(|&v| v != 0);
     let finish = value["finish"].as_u64().filter(|&v| v != 0);
     let geometry = fraction(&value["latency"]);
-    let awake_in_cycle = matches!(value["status"].as_str(), Some("awake" | "finished"))
-        && signal
-            .zip(awake)
-            .zip(start)
-            .is_some_and(|((signal, awake), start)| {
-                signal >= start && awake >= signal && end.is_none_or(|end| signal < end)
-            });
+    let status = value["status"].as_str();
+    let activation = signal
+        .zip(awake)
+        .filter(|&(signal, awake)| matches!(status, Some("awake" | "finished")) && awake >= signal);
+    let wait_ns = activation.map(|(signal, awake)| awake - signal);
+    let busy_ns = activation.zip(finish).and_then(|((_, awake), finish)| {
+        (status == Some("finished"))
+            .then(|| finish.checked_sub(awake))
+            .flatten()
+    });
+    let awake_in_cycle = activation
+        .zip(start)
+        .is_some_and(|((signal, _), start)| signal >= start && end.is_none_or(|end| signal < end));
     Some(Raw {
         name: name.to_owned(),
         driver,
         quantum: geometry.map(|(q, _)| q).filter(|&v| v != 0),
         rate: geometry.map(|(_, r)| r),
-        wait_ns: awake.zip(signal).and_then(|(a, s)| a.checked_sub(s)),
-        busy_ns: finish.zip(awake).and_then(|(f, a)| f.checked_sub(a)),
+        wait_ns,
+        busy_ns,
         latency_seconds: geometry.and_then(|(q, r)| (q > 0).then(|| f64::from(q) / f64::from(r))),
         counter: value["xrun_count"]
             .as_u64()

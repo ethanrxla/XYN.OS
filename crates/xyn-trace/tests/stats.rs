@@ -142,3 +142,18 @@ fn profiler_accepts_escaped_names_and_explains_invalid_json() {
         .unwrap_err();
     assert!(error.to_string().contains("JSON-escape node names"));
 }
+
+#[test]
+fn profiler_ignores_timestamps_from_a_previous_activation() {
+    let samples =
+        stats::parse_profiler(include_bytes!("fixtures/profiler-triggered.json-stream")).unwrap();
+    let graph = graph(42, false);
+    let mut history = History::default();
+    history.record(&graph, &samples[0]);
+    let player = NodeKey::named("Playback Node");
+    let row = history.readings(&player).next_back().unwrap();
+    assert_eq!((row.wait_ns, row.busy_ns), (None, None));
+    let idle = NodeKey::named("Idle");
+    let row = history.readings(&idle).next_back().unwrap();
+    assert_eq!((row.wait_ns, row.busy_ns), (Some(100), None));
+}
