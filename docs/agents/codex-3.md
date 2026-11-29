@@ -164,3 +164,12 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - No dependency changes. Handwritten CC0-1.0 batch and profiler fixtures cover joining after renumbering, ambiguity, missing fields, resets, skipped cycles and 64-sample history wrap. Cycle attribution requires adjacent recorded profiler cycles for the same driver. No live PipeWire session was used.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 20a — done
+
+- Scanner umask fix 2c69631 on codex/c3-scan-sandbox and merged forward to codex/c3-review-fixes (staging 685fe28), codex/c3-lab-measure, codex/c3-validator (validator staging 8bafec6) and codex/c3-trace-stats. The isolated regression reproduced SandboxSetup(Paths) under umask 022 before the fix.
+- Branch codex/c3-recall-consent. Revocation 89f24f3 and expiry withdrawal 8c20a1c answer the remaining #45 review items.
+- Rust 1.99.1. cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings and cargo test --workspace --locked passed under umask 022. The workspace ran 238 passing tests with 0 failures and 1 ignored. The scanner umask test additionally ran its isolated child check.
+- No dependency changes. Managed WAVs use atomic no-clobber publication so withdrawal cannot overwrite a prior export. Consent is rechecked after publication and directory sync. The fake fixtures do not exercise a production filesystem or live capture.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PRs for review.
+- Roll back by reverting the notes and consent commits newest first. Revert the scanner fix and its staging follow-ups on the affected branches if needed.
