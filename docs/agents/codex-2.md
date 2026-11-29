@@ -44,3 +44,9 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - Branch `codex/c2-automation`, implementation `eeee039`. Added reversible track and plugin automation, manifest display conversion, normalized journal data and allocation-free evaluation into a caller-provided block buffer. Schema 6 migrates schema 5 with empty lanes.
 - Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 68 locked tests passed. Tests cover endpoints and step/linear interpolation, zero allocation, normalized manifest values, plugin removal, undo and checkpoint reopen. No dependencies or licence changes.
 - Pending: Claude runs `scripts/check` and opens the stacked draft PR. Engine playback is unverified. Revert the implementation and use a schema 5 backup with its sidecars to roll back.
+
+### Chain 19 done
+
+- Branch `codex/c2-hardening`, implementation `15cacde`. Added pre-deserialization JSON limits, journal record bounds, a bounded lexer, fixed-seed properties, boundary tests and a regression corpus. Full direct tempo and automation point arrays use a separate 16 KiB mutation limit. Other mutations and transactions retain their 8192-byte cap.
+- Four input properties run 96 cases each. Rust 1.99.1 fmt, Clippy with warnings denied, locked build and all 83 locked workspace tests passed with zero ignored. The eight control robustness tests also passed from an isolated copy containing only the Rust inputs selected by `rust.nix`. Reused the already locked MIT-licensed proptest as an XynScript dev dependency. No new package or licence changes.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PRs. Roll back by reverting the implementation. Block B complete. Paused before prompt 20.
