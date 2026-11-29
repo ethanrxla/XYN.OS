@@ -30,6 +30,7 @@ pub enum QueueStatus {
     Succeeded(Arc<Manifest>),
     Quarantined { attempts: u32, reason: Failure },
     Cancelled,
+    Changed,
     StartFailed(StartError),
 }
 
@@ -82,7 +83,7 @@ impl ScanQueue {
             return Submit::Busy;
         }
         if let Some(job) = self.jobs.get(&path) {
-            if job.hash == hash {
+            if job.hash == hash && !matches!(job.status, QueueStatus::Changed) {
                 return if matches!(job.status, QueueStatus::Quarantined { .. }) {
                     Submit::Quarantined
                 } else {
@@ -164,7 +165,7 @@ impl ScanQueue {
                 continue;
             }
             self.starts += 1;
-            match self.supervisor.retry(&path) {
+            match self.supervisor.retry_verified(&path, job.hash) {
                 Ok(()) => {
                     job.status = QueueStatus::Running {
                         attempts: attempts + 1,
@@ -180,36 +181,76 @@ impl ScanQueue {
     /// Snapshot persisted job state in O(jobs + manifest bytes). Store remaining
     /// delay so a different process can restore against its own monotonic clock.
     pub fn snapshot(&self) -> Snapshot {
-        let entries = self
-            .jobs
-            .iter()
-            .filter_map(|(path, job)| {
-                let state = match &job.status {
-                    QueueStatus::Waiting { attempts, ready_at } => SavedStatus::Waiting {
-                        attempts: *attempts,
-                        remaining_ms: ready_at.saturating_sub(self.now),
-                    },
-                    QueueStatus::Running { attempts } => SavedStatus::Waiting {
-                        attempts: *attempts,
-                        remaining_ms: 0,
-                    },
-                    QueueStatus::Succeeded(manifest) => {
-                        SavedStatus::KnownGood((**manifest).clone())
+        let mut entries = Vec::new();
+        let mut finished_running = None;
+        if let Some(path) = &self.running {
+            let job = &self.jobs[path];
+            let QueueStatus::Running { attempts } = job.status else {
+                unreachable!()
+            };
+            match self.supervisor.status(path) {
+                Some(Status::Running | Status::Cancelling) | None => {
+                    if let Some(entry) = self.saved(path, job, &job.status) {
+                        entries.push(entry);
                     }
-                    QueueStatus::Quarantined { attempts, reason } => SavedStatus::Quarantined {
-                        attempts: *attempts,
-                        reason: reason.clone(),
-                    },
-                    QueueStatus::Cancelled | QueueStatus::StartFailed(_) => return None,
-                };
-                Some(Entry {
-                    path: path.clone(),
-                    hash: job.hash,
-                    state,
+                }
+                Some(status) => {
+                    finished_running = self.saved(path, job, &self.settle(attempts, status))
+                }
+            }
+        }
+        entries.extend(self.waiting.iter().filter_map(|path| {
+            let job = &self.jobs[path];
+            self.saved(path, job, &job.status)
+        }));
+        entries.extend(finished_running);
+        entries.extend(
+            self.jobs
+                .iter()
+                .filter(|(path, job)| {
+                    !matches!(
+                        job.status,
+                        QueueStatus::Waiting { .. } | QueueStatus::Running { .. }
+                    ) && self.running.as_ref() != Some(*path)
                 })
-            })
-            .collect();
+                .filter_map(|(path, job)| self.saved(path, job, &job.status)),
+        );
         Snapshot { entries }
+    }
+
+    fn saved(&self, path: &Path, job: &Job, status: &QueueStatus) -> Option<Entry> {
+        let state = match status {
+            QueueStatus::Waiting { attempts, ready_at } => SavedStatus::Waiting {
+                attempts: *attempts,
+                remaining_ms: ready_at.saturating_sub(self.now),
+            },
+            QueueStatus::Running { attempts } => SavedStatus::Waiting {
+                attempts: *attempts,
+                remaining_ms: 0,
+            },
+            QueueStatus::Succeeded(manifest) => SavedStatus::KnownGood((**manifest).clone()),
+            QueueStatus::Quarantined { attempts, reason } => SavedStatus::Quarantined {
+                attempts: *attempts,
+                reason: reason.clone(),
+            },
+            QueueStatus::Cancelled | QueueStatus::Changed | QueueStatus::StartFailed(_) => {
+                return None;
+            }
+        };
+        Some(Entry {
+            path: path.into(),
+            hash: job.hash,
+            state,
+        })
+    }
+
+    /// O((discovered paths + jobs) log paths). Drop missing non-running jobs.
+    pub fn reconcile(&mut self, candidates: &[crate::discovery::Candidate]) {
+        let paths: std::collections::BTreeSet<_> =
+            candidates.iter().map(|candidate| &candidate.path).collect();
+        self.jobs
+            .retain(|path, _| self.running.as_ref() == Some(path) || paths.contains(path));
+        self.waiting.retain(|path| self.jobs.contains_key(path));
     }
 
     /// Restore an empty queue in O(jobs log jobs + manifest bytes).
@@ -246,13 +287,21 @@ impl ScanQueue {
     }
 
     fn complete(&mut self, path: PathBuf) {
-        let job = self.jobs.get_mut(&path).expect("running job");
-        let QueueStatus::Running { attempts } = job.status else {
-            unreachable!("running status");
+        let QueueStatus::Running { attempts } = self.jobs[&path].status else {
+            unreachable!()
         };
-        job.status = match self.supervisor.status(&path).expect("known scan") {
+        let status = self.settle(attempts, self.supervisor.status(&path).expect("known scan"));
+        if matches!(status, QueueStatus::Waiting { .. }) {
+            self.waiting.push_back(path.clone());
+        }
+        self.jobs.get_mut(&path).unwrap().status = status;
+    }
+
+    fn settle(&self, attempts: u32, status: Status) -> QueueStatus {
+        match status {
             Status::Succeeded(manifest) => QueueStatus::Succeeded(manifest),
             Status::Cancelled => QueueStatus::Cancelled,
+            Status::Changed => QueueStatus::Changed,
             Status::Quarantined(reason) => {
                 if attempts < self.limits.max_attempts
                     && matches!(reason, Failure::Crash { .. } | Failure::Timeout)
@@ -262,7 +311,6 @@ impl ScanQueue {
                         .initial_backoff_ms
                         .saturating_mul(1_u64.checked_shl(attempts - 1).unwrap_or(u64::MAX))
                         .min(self.limits.max_backoff_ms);
-                    self.waiting.push_back(path);
                     QueueStatus::Waiting {
                         attempts,
                         ready_at: self.now.saturating_add(wait),
@@ -272,6 +320,6 @@ impl ScanQueue {
                 }
             }
             Status::Running | Status::Cancelling => unreachable!("completed scan"),
-        };
+        }
     }
 }

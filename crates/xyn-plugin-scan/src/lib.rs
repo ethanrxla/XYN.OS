@@ -99,6 +99,7 @@ pub enum Failure {
     OutputOverflow { stream: Output, limit: usize },
     BadManifest,
     SandboxSetup,
+    Changed,
     StartChild(#[serde(with = "state::error_kind")] io::ErrorKind),
     ProcessIo(#[serde(with = "state::error_kind")] io::ErrorKind),
 }
@@ -109,6 +110,7 @@ pub enum Status {
     Cancelling,
     Succeeded(Arc<Manifest>),
     Cancelled,
+    Changed,
     Quarantined(Failure),
 }
 
@@ -140,6 +142,7 @@ struct Active {
     path: PathBuf,
     cancelled: Arc<AtomicBool>,
     pid: Arc<AtomicU32>,
+    expected: Option<discovery::ContentHash>,
 }
 
 #[derive(Debug, Default)]
@@ -204,15 +207,29 @@ impl Supervisor {
 
     /// O(log recorded paths) plus spawning a worker thread. No child I/O on the caller.
     pub fn scan(&self, plugin: &Path) -> Result<(), StartError> {
-        self.start(plugin, false)
+        self.start(plugin, false, None)
     }
 
     /// O(log recorded paths) plus spawning a worker. Explicitly permits a quarantined path.
     pub fn retry(&self, plugin: &Path) -> Result<(), StartError> {
-        self.start(plugin, true)
+        self.start(plugin, true, None)
     }
 
-    fn start(&self, plugin: &Path, retry: bool) -> Result<(), StartError> {
+    /// Start a scan only for the pinned content identity. Hashing and staging run off-thread.
+    pub fn retry_verified(
+        &self,
+        plugin: &Path,
+        hash: discovery::ContentHash,
+    ) -> Result<(), StartError> {
+        self.start(plugin, true, Some(hash))
+    }
+
+    fn start(
+        &self,
+        plugin: &Path,
+        retry: bool,
+        expected: Option<discovery::ContentHash>,
+    ) -> Result<(), StartError> {
         if !valid_path(plugin) {
             return Err(StartError::PluginPath);
         }
@@ -230,6 +247,7 @@ impl Supervisor {
             path: plugin.to_owned(),
             cancelled: Arc::default(),
             pid: Arc::default(),
+            expected,
         };
         let attempt = active.clone();
         let shared = self.state.clone();
@@ -330,6 +348,7 @@ fn publish(
                 Status::Succeeded(Arc::new(manifest))
             }
             Ok(None) => Status::Cancelled,
+            Err(Failure::Changed) => Status::Changed,
             Err(failure) => {
                 state.quarantine.insert(path.clone(), failure.clone());
                 Status::Quarantined(failure)
@@ -419,8 +438,29 @@ fn run(
         .prefix("xyn-scan-")
         .tempdir()
         .map_err(|error| Failure::StartChild(error.kind()))?;
+    let staged = attempt
+        .expected
+        .map(|expected| {
+            let dir = tempfile::tempdir().map_err(|e| Failure::StartChild(e.kind()))?;
+            let (path, hash) =
+                discovery::stage(&attempt.path, dir.path()).map_err(|_| Failure::Changed)?;
+            if hash != expected {
+                return Err(Failure::Changed);
+            }
+            Ok((dir, path))
+        })
+        .transpose()?;
+    let path = staged
+        .as_ref()
+        .map_or(attempt.path.as_path(), |(_, path)| path);
+    if attempt.cancelled.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    if Instant::now() >= deadline {
+        return Err(Failure::Timeout);
+    }
     let child = policy
-        .command(&scanner, &attempt.path, work.path())
+        .command(&scanner, path, work.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -598,6 +638,7 @@ mod publication_tests {
                     path: path.clone(),
                     cancelled: cancelled.clone(),
                     pid: Arc::default(),
+                    expected: None,
                 });
                 if let Some(reason) = &prior {
                     state.quarantine.insert(path.clone(), reason.clone());

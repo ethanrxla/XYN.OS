@@ -75,6 +75,11 @@ fn sandbox() -> Config {
     config
 }
 
+fn hash(path: &Path) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(Sha256::digest(fs::read(path).unwrap())).into()
+}
+
 fn supervisor(timeout: Duration) -> Supervisor {
     Supervisor::new_with_sandbox(
         scanner().to_owned(),
@@ -378,7 +383,8 @@ fn queue_uses_injected_backoff_and_requires_new_hash_after_quarantine() {
             batch_attempt_budget: 5,
         },
     );
-    assert_eq!(queue.submit(path.clone(), [1; 32]), Submit::Accepted);
+    let first = hash(&path);
+    assert_eq!(queue.submit(path.clone(), first), Submit::Accepted);
     for (now, attempt, ready) in [(100, 1, 150), (150, 2, 250), (250, 3, 0)] {
         queue.poll(now);
         assert_eq!(
@@ -408,8 +414,8 @@ fn queue_uses_injected_backoff_and_requires_new_hash_after_quarantine() {
         })
     ));
     fs::write(&path, "success").unwrap();
-    assert_eq!(queue.submit(path.clone(), [1; 32]), Submit::Quarantined);
-    assert_eq!(queue.submit(path.clone(), [2; 32]), Submit::Accepted);
+    assert_eq!(queue.submit(path.clone(), first), Submit::Quarantined);
+    assert_eq!(queue.submit(path.clone(), hash(&path)), Submit::Accepted);
     eventually(|| {
         queue.poll(300);
         matches!(queue.status(&path), Some(QueueStatus::Succeeded(_))).then_some(())
@@ -432,10 +438,11 @@ fn queue_submit_is_responsive_during_hang_and_attempt_budget_bounds_batch() {
             batch_attempt_budget: 1,
         },
     );
-    assert_eq!(queue.submit(path.clone(), [1; 32]), Submit::Accepted);
+    let first = hash(&path);
+    assert_eq!(queue.submit(path.clone(), first), Submit::Accepted);
     queue.poll(0);
     eventually(|| queue.child_pid(&path));
-    assert_eq!(queue.submit(next.clone(), [2; 32]), Submit::Accepted);
+    assert_eq!(queue.submit(next.clone(), hash(&next)), Submit::Accepted);
     assert_eq!(
         queue.status(&path),
         Some(&QueueStatus::Running { attempts: 1 })
@@ -481,8 +488,8 @@ fn persisted_queue_restores_backoff_known_good_and_hash_keyed_quarantine() {
     let crash = dir.fixture("crash");
     let malformed = dir.fixture("garbage");
     let okay = dir.fixture("success");
-    for (path, hash) in [(&crash, [1; 32]), (&malformed, [2; 32]), (&okay, [3; 32])] {
-        assert_eq!(queue.submit(path.clone(), hash), Submit::Accepted);
+    for path in [&crash, &malformed, &okay] {
+        assert_eq!(queue.submit(path.clone(), hash(path)), Submit::Accepted);
     }
     eventually(|| {
         queue.poll(30);
@@ -512,12 +519,12 @@ fn persisted_queue_restores_backoff_known_good_and_hash_keyed_quarantine() {
         Some(QueueStatus::Succeeded(_))
     ));
     assert_eq!(
-        restored.submit(malformed.clone(), [2; 32]),
+        restored.submit(malformed.clone(), hash(&malformed)),
         Submit::Quarantined
     );
     fs::write(&malformed, "success").unwrap();
     assert_eq!(
-        restored.submit(malformed.clone(), [4; 32]),
+        restored.submit(malformed.clone(), hash(&malformed)),
         Submit::Accepted
     );
     eventually(|| {
@@ -674,4 +681,173 @@ fn a_missing_launcher_never_runs_the_scanner_unconfined() {
     let report = supervisor.result(&input).unwrap().sandbox;
     assert_eq!(report.filesystem, Enforcement::Unverified);
     assert!(!report.no_new_privileges);
+}
+
+fn review_queue() -> xyn_plugin_scan::queue::ScanQueue {
+    xyn_plugin_scan::queue::ScanQueue::new(
+        supervisor(Duration::from_secs(5)),
+        xyn_plugin_scan::queue::Limits {
+            max_jobs: 2,
+            max_attempts: 1,
+            initial_backoff_ms: 1,
+            max_backoff_ms: 4,
+            batch_attempt_budget: 1,
+        },
+    )
+}
+
+#[test]
+fn verified_dispatch_refuses_replaced_module_without_caching() {
+    use xyn_plugin_scan::queue::{QueueStatus, Submit};
+    let dir = Directory::new();
+    let path = dir.fixture("success");
+    let mut queue = review_queue();
+    assert_eq!(queue.submit(path.clone(), hash(&path)), Submit::Accepted);
+    let replacement = dir.fixture("garbage");
+    fs::rename(&replacement, &path).unwrap();
+    eventually(|| {
+        queue.poll(0);
+        matches!(queue.status(&path), Some(QueueStatus::Changed)).then_some(())
+    });
+    assert!(queue.snapshot().entries.is_empty());
+    assert!(queue.child_pid(&path).is_none());
+    assert_eq!(queue.submit(path.clone(), hash(&path)), Submit::Accepted);
+}
+
+#[test]
+fn symlinked_moduleinfo_is_skipped_without_losing_other_candidates() {
+    use std::os::unix::fs::symlink;
+    use xyn_plugin_scan::discovery::{Limits, discover};
+    let dir = Directory::new();
+    let contents = dir.0.join("Fixture.vst3/Contents");
+    fs::create_dir_all(contents.join("x86_64-linux")).unwrap();
+    fs::write(contents.join("x86_64-linux/fake.so"), b"test module").unwrap();
+    fs::write(dir.0.join("Demo.clap"), b"test module").unwrap();
+    symlink("/dev/null", contents.join("moduleinfo.json")).unwrap();
+    let candidates = discover(
+        std::slice::from_ref(&dir.0),
+        Limits {
+            max_depth: 8,
+            max_entries: 32,
+            max_file_bytes: 1024,
+            max_moduleinfo_bytes: 1024,
+        },
+    )
+    .unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(
+        candidates
+            .iter()
+            .all(|candidate| candidate.moduleinfo.is_none())
+    );
+}
+
+#[test]
+fn restored_queue_keeps_fifo_and_reconciles_missing_paths() {
+    use xyn_plugin_scan::{
+        discovery::Candidate,
+        queue::{QueueStatus, Submit},
+    };
+    let dir = Directory::new();
+    let z = dir.0.join("z.clap");
+    let a = dir.0.join("a.clap");
+    for path in [&z, &a] {
+        fs::write(path, b"success").unwrap();
+    }
+    let mut first = review_queue();
+    first.submit(z.clone(), hash(&z));
+    first.submit(a.clone(), hash(&a));
+    let mut queue = review_queue();
+    queue.restore(first.snapshot(), 0).unwrap();
+    queue.poll(0);
+    assert!(matches!(
+        queue.status(&z),
+        Some(QueueStatus::Running { .. })
+    ));
+    let new = dir.0.join("new.clap");
+    fs::rename(&a, &new).unwrap();
+    assert_eq!(queue.submit(new.clone(), hash(&new)), Submit::Full);
+    queue.reconcile(&[Candidate {
+        path: new.clone(),
+        bundle: None,
+        format: Format::Clap,
+        hash: hash(&new),
+        moduleinfo: None,
+    }]);
+    assert!(queue.status(&z).is_some());
+    assert!(queue.status(&a).is_none());
+    assert_eq!(queue.submit(new.clone(), hash(&new)), Submit::Accepted);
+    eventually(|| {
+        queue.poll(0);
+        matches!(queue.status(&z), Some(QueueStatus::Succeeded(_))).then_some(())
+    });
+}
+
+#[test]
+fn snapshot_harvests_child_success_even_before_polling() {
+    use xyn_plugin_scan::queue::QueueStatus;
+    let dir = Directory::new();
+    let path = dir.fixture("success");
+    let mut queue = review_queue();
+    queue.submit(path.clone(), hash(&path));
+    queue.poll(0);
+    eventually(|| queue.scan_result(&path));
+    assert!(matches!(
+        queue.status(&path),
+        Some(QueueStatus::Running { attempts: 1 })
+    ));
+    let mut restored = review_queue();
+    restored.restore(queue.snapshot(), 0).unwrap();
+    assert!(matches!(
+        restored.status(&path),
+        Some(QueueStatus::Succeeded(_))
+    ));
+}
+
+#[test]
+fn state_reserves_space_for_quarantine_ahead_of_large_good_manifests() {
+    use xyn_plugin_scan::{
+        Manifest, Parameter,
+        state::{Entry, SavedStatus, Snapshot},
+    };
+    let dir = Directory::new();
+    let manifest = Manifest {
+        vendor: "Synthetic".into(),
+        name: "Many params".into(),
+        format: Format::Vst3,
+        uid: "fixture.big".into(),
+        version: "1".into(),
+        parameters: (0..400)
+            .map(|i| Parameter {
+                id: i.to_string(),
+                name: "x".repeat(3000),
+                min: 0.,
+                max: 1.,
+                default: 0.5,
+            })
+            .collect(),
+    };
+    let quarantine = Entry {
+        path: dir.0.join("bad.clap"),
+        hash: [2; 32],
+        state: SavedStatus::Quarantined {
+            attempts: 1,
+            reason: Failure::Timeout,
+        },
+    };
+    let snapshot = Snapshot {
+        entries: vec![
+            Entry {
+                path: dir.0.join("good.clap"),
+                hash: [1; 32],
+                state: SavedStatus::KnownGood(manifest),
+            },
+            quarantine,
+        ],
+    };
+    snapshot.save(&dir.0).unwrap();
+    assert_eq!(
+        Snapshot::load(&dir.0).unwrap().snapshot.entries,
+        &snapshot.entries[1..]
+    );
 }

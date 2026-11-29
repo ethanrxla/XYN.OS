@@ -87,12 +87,6 @@ struct Document {
     entries: Vec<Entry>,
 }
 
-#[derive(Serialize)]
-struct DocumentRef<'a> {
-    version: u32,
-    entries: &'a [Entry],
-}
-
 impl Snapshot {
     /// O(input bytes + entries log entries), bounded by MAX_STATE_BYTES.
     pub fn decode(bytes: &[u8]) -> Result<Self, Invalid> {
@@ -189,22 +183,40 @@ impl Snapshot {
         before_rename: impl FnOnce() -> io::Result<()>,
     ) -> Result<(), Error> {
         self.validate().map_err(Error::Invalid)?;
-        let mut bytes = Bounded(Vec::new());
-        if let Err(error) = serde_json::to_writer(
-            &mut bytes,
-            &DocumentRef {
-                version: VERSION,
-                entries: &self.entries,
-            },
-        ) {
-            return Err(
-                if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
-                    Error::Invalid(Invalid::TooLarge)
-                } else {
-                    Error::Io(io::Error::other(error))
-                },
-            );
+        let mut bytes = Bounded(format!("{{\"version\":{VERSION},\"entries\":[").into_bytes());
+        let mut sep = false;
+        for optional in [false, true] {
+            for entry in self
+                .entries
+                .iter()
+                .filter(|entry| matches!(entry.state, SavedStatus::KnownGood(_)) == optional)
+            {
+                let remaining =
+                    MAX_STATE_BYTES.saturating_sub(bytes.0.len() + usize::from(sep) + 2);
+                let mut candidate = Bounded(Vec::new());
+                match serde_json::to_writer(&mut candidate, entry) {
+                    Ok(()) if candidate.0.len() <= remaining => {
+                        if sep {
+                            bytes.0.push(b',');
+                        }
+                        sep = true;
+                        bytes.0.extend_from_slice(&candidate.0);
+                    }
+                    Ok(()) => {
+                        if !optional {
+                            return Err(Error::Invalid(Invalid::TooLarge));
+                        }
+                    }
+                    Err(error) if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) => {
+                        if !optional {
+                            return Err(Error::Invalid(Invalid::TooLarge));
+                        }
+                    }
+                    Err(error) => return Err(Error::Io(io::Error::other(error))),
+                }
+            }
         }
+        bytes.0.extend_from_slice(b"]}");
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let (temp, mut file) = loop {
             let temp = directory.join(format!(

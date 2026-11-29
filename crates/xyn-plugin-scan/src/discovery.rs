@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     ffi::OsStr,
     fs::File,
-    io::{self, Read},
+    io::{self, Read, Write},
     os::{
         fd::{AsFd, OwnedFd},
         unix::ffi::OsStrExt,
@@ -187,7 +187,7 @@ impl Walker {
             } else {
                 let fd = stream.fd().map_err(|e| io_error(&path, e))?;
                 let module = read_regular(fd, name, &path)?;
-                let (hash, _) = hash_file(module, &path, self.limits.max_file_bytes)?;
+                let (hash, _) = hash_file(module, &path, self.limits.max_file_bytes, None)?;
                 let combined = Sha256::digest(hash).into();
                 (combined, None)
             };
@@ -226,7 +226,12 @@ pub fn open_directory(path: &Path) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-fn hash_file(mut file: File, path: &Path, limit: u64) -> Result<(ContentHash, u64), Error> {
+fn hash_file(
+    mut file: File,
+    path: &Path,
+    limit: u64,
+    mut copy: Option<&mut File>,
+) -> Result<(ContentHash, u64), Error> {
     let first = file.metadata().map_err(|e| io_error(path, e))?;
     if first.len() > limit {
         return Err(Error::TooLarge(path.to_owned()));
@@ -244,6 +249,10 @@ fn hash_file(mut file: File, path: &Path, limit: u64) -> Result<(ContentHash, u6
             .filter(|&size| size <= limit)
             .ok_or_else(|| Error::TooLarge(path.to_owned()))?;
         digest.update(&buffer[..read]);
+        if let Some(copy) = copy.as_mut() {
+            copy.write_all(&buffer[..read])
+                .map_err(|e| io_error(path, e))?;
+        }
     }
     let last = file.metadata().map_err(|e| io_error(path, e))?;
     if size != first.len() || size != last.len() || first.modified().ok() != last.modified().ok() {
@@ -263,6 +272,11 @@ pub struct BundleContents {
 /// The digest covers all regular files and directory names in deterministic relative-path
 /// order. Symlinks and special files are refused to prevent partial identities.
 pub fn inspect_vst3(path: &Path, limits: Limits) -> Result<BundleContents, Error> {
+    inspect(path, limits, None)
+}
+
+// A private staging copy is populated from the same bytes read for hashing.
+fn inspect(path: &Path, limits: Limits, stage: Option<&Path>) -> Result<BundleContents, Error> {
     let root = open_directory(path).map_err(|e| io_error(path, e))?;
     let mut stack = vec![(
         PathBuf::new(),
@@ -298,8 +312,14 @@ pub fn inspect_vst3(path: &Path, limits: Limits) -> Result<BundleContents, Error
         let kind = rustix::fs::statat(fd, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
             .map(|stat| FileType::from_raw_mode(stat.st_mode))
             .map_err(|e| io_error(&full, e))?;
+        if kind == FileType::Symlink && relative == Path::new("Contents/moduleinfo.json") {
+            continue;
+        }
         match kind {
             FileType::Directory => {
+                if let Some(stage) = stage {
+                    std::fs::create_dir(stage.join(&relative)).map_err(|e| io_error(&full, e))?;
+                }
                 let child =
                     openat(fd, name, DIR_FLAGS, Mode::empty()).map_err(|e| io_error(&full, e))?;
                 tree.push((relative.clone(), None));
@@ -310,11 +330,32 @@ pub fn inspect_vst3(path: &Path, limits: Limits) -> Result<BundleContents, Error
                 ));
             }
             FileType::RegularFile => {
-                let mut file = read_regular(fd, name, &full)?;
+                let mut file = match read_regular(fd, name, &full) {
+                    Err(Error::Io { error, .. })
+                        if relative == Path::new("Contents/moduleinfo.json")
+                            && error.raw_os_error()
+                                == Some(rustix::io::Errno::LOOP.raw_os_error()) =>
+                    {
+                        continue;
+                    }
+                    result => result?,
+                };
+                let mut copy = stage
+                    .map(|stage| {
+                        File::create_new(stage.join(&relative)).map_err(|e| io_error(&full, e))
+                    })
+                    .transpose()?;
+                let limit = if stage.is_some() {
+                    limits
+                        .max_file_bytes
+                        .min((512u64 << 20).saturating_sub(total_bytes))
+                } else {
+                    limits.max_file_bytes
+                };
                 let (digest, size) = if relative == Path::new("Contents/moduleinfo.json") {
-                    let limit = limits.max_moduleinfo_bytes.min(limits.max_file_bytes);
+                    let limit = limits.max_moduleinfo_bytes.min(limit);
                     let mut bytes = Vec::new();
-                    file.by_ref()
+                    Read::by_ref(&mut file)
                         .take(limit.saturating_add(1))
                         .read_to_end(&mut bytes)
                         .map_err(|e| io_error(&full, e))?;
@@ -324,9 +365,12 @@ pub fn inspect_vst3(path: &Path, limits: Limits) -> Result<BundleContents, Error
                             ModuleInfoError::TooLarge => Error::TooLarge(full.clone()),
                         },
                     )?);
+                    if let Some(copy) = copy.as_mut() {
+                        copy.write_all(&bytes).map_err(|e| io_error(&full, e))?;
+                    }
                     (Sha256::digest(&bytes).into(), bytes.len() as u64)
                 } else {
-                    hash_file(file, &full, limits.max_file_bytes)?
+                    hash_file(file, &full, limit, copy.as_mut())?
                 };
                 total_bytes = total_bytes
                     .checked_add(size)
@@ -392,4 +436,51 @@ pub fn decode_moduleinfo(bytes: &[u8], limit: u64) -> Result<Value, ModuleInfoEr
         .is_object()
         .then_some(value)
         .ok_or(ModuleInfoError::Invalid)
+}
+
+/// Prepare a bounded private artifact from the exact descriptors used for hashing.
+/// O(bytes + entries log entries). The launcher sees the staged bundle read-only.
+pub(crate) fn stage(path: &Path, destination: &Path) -> Result<(PathBuf, ContentHash), Error> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::UnsafeEntry(path.into()))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| Error::UnsafeEntry(path.into()))?;
+    if let Some(bundle) = path
+        .ancestors()
+        .find(|p| p.extension() == Some(OsStr::new("vst3")))
+    {
+        let staged = destination.join(
+            bundle
+                .file_name()
+                .ok_or_else(|| Error::UnsafeEntry(path.into()))?,
+        );
+        std::fs::create_dir(&staged).map_err(|e| io_error(path, e))?;
+        let contents = inspect(
+            bundle,
+            Limits {
+                max_depth: 16,
+                max_entries: 4096,
+                max_file_bytes: 256 << 20,
+                max_moduleinfo_bytes: 1 << 20,
+            },
+            Some(&staged),
+        )?;
+        let relative = path
+            .strip_prefix(bundle)
+            .map_err(|_| Error::UnsafeEntry(path.into()))?;
+        let target = staged.join(relative);
+        if !target.exists() {
+            return Err(Error::Changed(path.into()));
+        }
+        Ok((target, contents.hash))
+    } else {
+        let dir = open_directory(parent).map_err(|e| io_error(path, e))?;
+        let file = read_regular(&dir, name, path)?;
+        let target = destination.join(name);
+        let mut stream = File::create_new(&target).map_err(|e| io_error(path, e))?;
+        let (hash, _) = hash_file(file, path, 256 << 20, Some(&mut stream))?;
+        Ok((target, Sha256::digest(hash).into()))
+    }
 }

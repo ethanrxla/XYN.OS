@@ -120,3 +120,11 @@ It reported Landlock unavailable, so actual filesystem-denial assertions
 require a Linux runner with Landlock support. Real VST3, CLAP and LV2
 loading, launcher packaging, trust of bundle updates between discovery
 and scan, and the Control API for scanner status remain open.
+
+Verified queue dispatch stages the exact module and bundle bytes read for
+hashing in a private artifact directory. The sandbox scans that staged input.
+If the fingerprint differs from the submitted hash, the queue reports Changed
+and saves no result for the stale identity. Discovery skips symlinked
+moduleinfo files. Reconcile removes missing non-running entries. Queue snapshots
+retain pending order, consult completed children before saving, and spend the
+state file budget on waiting and quarantined entries before known-good caches.
