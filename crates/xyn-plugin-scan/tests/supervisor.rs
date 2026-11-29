@@ -50,7 +50,12 @@ fn scanner() -> &'static Path {
     PATH.get_or_init(|| {
         // The executable lives next to the harness in Cargo's build output.
         let mut output = std::env::current_exe().unwrap();
-        output.set_extension(format!("fake-scanner-{}", std::process::id()));
+        let filename = format!(
+            "{}-fake-scanner-{}",
+            output.file_name().unwrap().to_string_lossy(),
+            std::process::id()
+        );
+        output.set_file_name(filename);
         let directory = Directory::new();
         let source = directory.0.join("fake_scanner.rs");
         fs::write(&source, SOURCE).unwrap();
