@@ -31,6 +31,6 @@ Prompt 09 asked for three review fixes before its own work, and they aren't in t
 15. #48, large manifests block quarantine saves. `Bounded` fails the whole save at 1 MiB (`state.rs:236-243`), and one manifest can be up to 1 MiB. Serialize quarantine and waiting first under a reserved budget, then add KnownGood manifests only while space remains (they rebuild). Test: over 1 MiB of manifests plus one quarantine entry; the quarantine survives save and load.
 16. #48, restart reorders the queue. The snapshot walks the `BTreeMap` (173-175). Write Waiting and Running in waiting-deque order, then terminal entries. Test: submit z, then a, budget 1, round trip, and z dispatches first.
 
-Two more #45 findings (revoke waiting on the audit lock during a rename, and a grant expiring between the guard check and the rename) change the consent rules and wait for Ethan. Don't change them here.
+Two more #45 findings (revoke waiting on the audit lock during a rename, and a grant expiring between the guard check and the rename) waited for Ethan; they are now prompt 20a (block G2).
 
 Done when each item has a regression test that fails before the fix and passes after.
