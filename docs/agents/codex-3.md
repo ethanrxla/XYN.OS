@@ -181,3 +181,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - Reused sha2 0.10.9 (MIT OR Apache-2.0) for exact PCM24 WAV hashing. No new locked external package. Synthetic blocks exercise wrapped viewport gaps, block snapping and exact trim, grant and generation rechecks, and sampler metadata. The caller supplies the project-relative asset path.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 22 — done
+
+- Branch codex/c3-patch-destinations. Implementation bef2c15.
+- Rust 1.99.1. cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings and cargo test --workspace --locked passed under umask 022. The workspace ran 243 passing tests with 0 failures and 1 ignored. The generated planner-agreement test also passed with PROPTEST_CASES=4096.
+- No dependency changes. One graph traversal checks existing cycles and computes destination reachability for the dragged source, keeping ambiguous members separate. The query exposes the planner's consent and route checks and classifies existing edges as already linked.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
