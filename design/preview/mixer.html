@@ -5,8 +5,14 @@
 body { width: 880px; padding: 20px 24px; background-color: var(--xyn-color-grid-lane);
   background-image: repeating-linear-gradient(to right, var(--xyn-color-grid-bar) 0 1px, transparent 1px 80px), repeating-linear-gradient(to bottom, transparent 0 35px, var(--xyn-color-grid-beat) 35px 36px); }
 h2 { font: 600 13px var(--xyn-font-family-label); letter-spacing: .02em; color: var(--xyn-color-text-secondary); margin: 0 0 8px; }
-.win { width: max-content; box-shadow: var(--xyn-shadow-floating); }
+.win { width: max-content; margin-bottom: 22px; box-shadow: var(--xyn-shadow-floating); }
 </style></head><body class="skin">
-<h2>Mixer with Blender-rendered fader caps and lights. Perc is muted, 808 is selected</h2><div class="win hw" id="m"></div>
+<h2>808 (7) is selected. It plays into the master, so the master's receive key is lit. Perc (6) is muted</h2><div class="win hw" id="m"></div>
+<h2>Vox (10) is selected. Its two sends light the keys on Reverb and Delay, each with its level knob, and its panel lists them</h2><div class="win hw" id="m2"></div>
 <script src="preview.js"></script>
-<script>document.getElementById("m").innerHTML = mixer();</script></body></html>
+<script>
+document.getElementById("m").innerHTML = mixer();
+// The same project with another track selected.
+const pick = (num) => TRACKS.map((t) => ({ ...t, flags: (t.flags || "").replace("x", "") + (t.num === num ? "x" : "") }));
+document.getElementById("m2").innerHTML = mixer(pick("10"));
+</script></body></html>

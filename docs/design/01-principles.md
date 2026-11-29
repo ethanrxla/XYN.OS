@@ -18,7 +18,7 @@ Workflow and working habits only. See the imitation rule in the [README](README.
 ## Rules
 
 1. **Sound first, chrome last.** The brightest things on screen are audio facts: lit steps, notes, clips, meters, the playhead. Panels, borders and labels stay quiet.
-2. **One project, many views.** Rack, playlist, piano roll and mixer show the same tracks with the same colour and name. Muting Perc dims it in all of them at once.
+2. **One project, many views.** Rack, playlist, piano roll and mixer show the same tracks with the same number, colour and name, in the same order ([08](08-tracks.md)). Muting Perc dims it in all of them at once.
 3. **Controls are things you press.** A step button is a rounded cap sitting in a dark socket. A channel button has a light top edge and a dark lip. A fader cap has ridges for a finger. A value sits in a sunk display. Pressing moves the cap down one pixel and darkens it; releasing brings it back. This is the "video game feel", and it is the reason those parts are rendered as objects.
 4. **Matte, not glossy.** Soft bevels and soft shadows, as in FL Studio 12. Nothing glows except the small lights, and nothing is chrome.
 5. **Hardware sits on the arrangement.** The top bar, channel rack and mixer have a lighter grey body. The playlist and piano roll are the darker blue-grey underneath. You can tell a tool window from the arrangement without reading a title.

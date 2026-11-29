@@ -33,7 +33,7 @@ Steel-blue slate. The arrangement is dark; the tool windows that sit on it are a
 | `color.text.primary` | `#E9EEF1` | Names, values (11.6:1 on panel, 7.1:1 on the tool-window grey) |
 | `color.text.secondary` | `#BEC8CE` | Labels, tree items, hints (8.0:1 on panel, 4.9:1 on the grey) |
 | `color.text.muted` | `#95A2AA` | Units, placeholders, muted names (5.2:1 on panel, 3.2:1 on the grey). Never the only carrier of information, and not for labels on the grey |
-| `color.text.onAccent` | `#1A1206` | Text on amber, on track colours and on notes |
+| `color.text.onAccent` | `#1A1206` | Text on amber, on track colours, on notes and on the violet of a selected strip's number |
 
 A raised control is `bevel.light` on top, `bevel.dark` below (`size.bevel.lip`, 2 px) and a `border.strong` outline. A sunk one is the well colour with a dark inner shadow at the top. Only floating windows cast a shadow onto what is behind them.
 
@@ -125,9 +125,12 @@ New channels take the next colour in this order. The `Dim` colour is the face of
 | Step button | 14 × 24, 4 apart, evenly spaced; groups of four differ by colour only |
 | Channel rack row / channel button | 30 high / 140 × 22 |
 | Light | 8 across |
-| Playlist picker / track tag | 132 wide / 112 wide |
+| Playlist picker | 132 wide |
+| Playlist track header: tag / inserts / sends / I/O | 140 / 160 / 80 / 76 wide |
+| Insert slot, send and I/O field | 16 high |
 | Playlist track row mini / small / medium / large | 20 / 36 / 56 / 96 high |
 | Mixer strip slim / wide | 36 / 76 wide |
+| Mixer folder band / number row / gap between docks / track panel | 3 high / 15 high / 4 wide / 196 wide |
 | Fader travel / cap | 120 / 18 × 28 |
 | Meter bar | 4 wide, 1 gap between L and R |
 | Tool button | 24 × 20 |

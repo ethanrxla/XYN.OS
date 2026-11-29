@@ -131,9 +131,17 @@
   --xyn-size-track-row-small: 36px;
   --xyn-size-track-row-medium: 56px;
   --xyn-size-track-row-large: 96px;
-  --xyn-size-track-header: 112px;
+  --xyn-size-track-header-tag: 140px;
+  --xyn-size-track-header-inserts: 160px;
+  --xyn-size-track-header-sends: 80px;
+  --xyn-size-track-header-io: 76px;
+  --xyn-size-track-slot: 16px;
   --xyn-size-mixer-strip-slim: 36px;
   --xyn-size-mixer-strip-wide: 76px;
+  --xyn-size-mixer-strip-band: 3px;
+  --xyn-size-mixer-strip-number: 15px;
+  --xyn-size-mixer-dock-gap: 4px;
+  --xyn-size-mixer-panel: 196px;
   --xyn-size-fader-travel: 120px;
   --xyn-size-fader-cap-width: 18px;
   --xyn-size-fader-cap-height: 28px;

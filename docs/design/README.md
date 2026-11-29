@@ -1,6 +1,6 @@
 # XynOS design system
 
-**Status:** Proposed, draft 4 (2026-11-29), with a first draft of the logo. Nothing here is implemented in a shell yet; the founder accepts or changes it. It refines the "dark neutral theme with color-coded tracks and readable meters" line in [03 DAW experience](../03-daw.md) and stays inside ADR 005 (Rust shell, Iced or egui undecided) and ADR 006 (KDE/Wayland base, one Music environment).
+**Status:** Proposed, draft 4 (2026-11-29), with a first draft of the logo and a first draft of tracks: plug-in slots on every playlist row and a mixer redrawn to match. Nothing here is implemented in a shell yet; the founder accepts or changes it. It refines the "dark neutral theme with color-coded tracks and readable meters" line in [03 DAW experience](../03-daw.md) and stays inside ADR 005 (Rust shell, Iced or egui undecided) and ADR 006 (KDE/Wayland base, one Music environment).
 
 The look in one sentence: **the workflow and feel of FL Studio 12 for a trap producer, kept honest by Pro Tools metering.** Steel-blue slate, grey tool windows that read as hardware sitting on the arrangement, a channel rack of chunky buttons you want to press, a playlist you paint patterns onto, a clean piano roll, a light for "on" everywhere, and a seeds browser that is always open. Parts that look better as objects (step buttons, fader caps, knob bodies, lights, piano keys, transport buttons) are rendered in Blender; everything else is vector.
 
@@ -23,6 +23,7 @@ The look in one sentence: **the workflow and feel of FL Studio 12 for a trap pro
 | [05 Asset pipeline](05-asset-pipeline.md) | What is rendered in Blender and what stays vector, how to run it on the RTX 5070, and where Figma and image models fit |
 | [06 Piano roll](06-piano-roll.md) | Keys, grid, notes, ghost notes, slides, velocity lane |
 | [07 Brand](07-brand.md) | The Xyn.OS logo: what is the founder's artwork, how the .OS was drawn, the files and how to use them |
+| [08 Tracks](08-tracks.md) | One track in the playlist, the rack and the mixer: numbering, a bus as a folder, insert and send slots on every playlist row, the mixer's docks, receive keys and track panel, and what the engine cannot hold yet |
 
 ## Files
 
@@ -32,7 +33,8 @@ The look in one sentence: **the workflow and feel of FL Studio 12 for a trap pro
 | `design/tokens/xyn.tokens.css` | Generated CSS variables (used by the previews) |
 | `design/kde/XynDark.colors` | Generated KDE Plasma colour scheme |
 | `design/tools/build_tokens.py` | Generator and contrast checker. `--check` fails on stale output or a broken contrast rule |
-| `design/preview/*.html`, `*.png` | Static mockups drawn from the tokens and the sprites: `layout`, `rack`, `mixer`, `pianoroll`, `components`, `skin`, and the logo sheet `brand`. `node design/preview/shot.js` re-renders the PNGs |
+| `design/preview/*.html`, `*.png` | Static mockups drawn from the tokens and the sprites: `layout`, `rack`, `mixer`, `tracks`, `pianoroll`, `components`, `skin`, and the logo sheet `brand`. `node design/preview/shot.js` re-renders the PNGs |
+| `design/preview/check.js` | Opens the rendered mockups and fails if the playlist, the rack and the mixer disagree about a track, if a name is cut off, or if a floating window hides a track row |
 | `design/preview/fonts/` | Barlow Semi Condensed (SIL OFL 1.1) for the previews, with its licence |
 | `design/blender/*.py` | Blender scripts: step buttons, fader cap, knob body, lights, piano keys, transport buttons, knob filmstrip, wallpaper |
 | `design/assets/skin/` | The rendered sprites and a JSON description of each. Committed, so the OS build never needs Blender |
@@ -56,15 +58,16 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 
 ## Evidence for this draft
 
-- `python3 design/tools/build_tokens.py --check`: all 47 contrast rules, 11 darker-than checks and 24 track-colour label checks pass, and the generated files are current.
-- The seven PNGs in `design/preview/` were rendered with headless Chromium from the committed HTML. The top bar of `layout.html` was measured in the browser and fits 1920 px with about 10 px to spare.
+- `python3 design/tools/build_tokens.py --check`: all 48 contrast rules, 11 darker-than checks and 24 track-colour label checks pass, and the generated files are current.
+- `node design/preview/check.js`: all 20 checks pass. What they cover, and how the check was shown to be able to fail, is in [08](08-tracks.md#evidence).
+- The eight PNGs in `design/preview/` were rendered with headless Chromium from the committed HTML. The top bar of `layout.html` was measured in the browser and fits 1920 px with about 10 px to spare.
 - All eight Blender scripts ran to completion on Blender 5.3 (the `bpy` Python module) with **CPU** rendering. The six files in `design/assets/skin/` are their direct output at 3x and 192 samples, re-rendered for draft 4 with the deeper lighting described in [05](05-asset-pipeline.md#how-the-sprites-are-lit). `knob_filmstrip.py` and `wallpaper.py` were re-run at small sizes only, to confirm they still work with the shared helpers.
 - `python3 design/tools/build_brand.py --check` passes. How closely the traced logo matches the founder's artwork is measured in [07](07-brand.md#evidence).
 - **Not** done: nothing has run on the RTX 5070, in the Blender application, or inside the VM. The colour scheme has not been applied to Plasma. No sprite has been drawn by a real toolkit; the previews are HTML.
 
 ## Rules that come from AGENTS.md
 
-- **FL Studio's workflow and feel, not its pixels.** The rack, playlist, tools, mute lights and shortcuts work the way an FL Studio 12 user expects, and the controls have the same button-like build. The founder's FL Studio 12 screenshots were studied for structure, proportions and how light or dark each area is. The colours, icons, typeface and artwork are our own: no value in the tokens is copied from FL Studio, every sprite is modelled from scratch in `design/blender`, and the icons are original line drawings. No proprietary DAW source, assets, icons, fonts or pixel-for-pixel layouts, and no feeding DAW screenshots to image models to clone a look. Reference screenshots stay out of the repository.
+- **FL Studio's workflow and feel, not its pixels.** The rack, playlist, tools, mute lights and shortcuts work the way an FL Studio 12 user expects, and the controls have the same button-like build. The founder's FL Studio 12 screenshots were studied for structure, proportions and how light or dark each area is; the three FL Studio mixer pictures he sent later were used for structure and behaviour only, and [08](08-tracks.md#from-the-three-fl-studio-mixer-references) lists what was taken from them and what was not. The colours, icons, typeface and artwork are our own: no value in the tokens is copied from FL Studio, every sprite is modelled from scratch in `design/blender`, and the icons are original line drawings. No proprietary DAW source, assets, icons, fonts or pixel-for-pixel layouts, and no feeding DAW screenshots to image models to clone a look. Reference screenshots stay out of the repository.
 - Music only. No theme "modes"; one dark theme for v1. A light theme is not planned.
 - State is never colour alone. Lit versus unlit, a ring for solo, a glyph for record, a lit slot on a lit step.
 - The UI shows playing or recording only after the engine confirms it.
@@ -96,3 +99,5 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 6. **Label typeface.** Names on buttons, tags and strips use Barlow Semi Condensed, a narrow bold face in the spirit of FL Studio 12's labels. Its nixpkgs attribute still has to be checked before it is packaged.
 7. **Right-click on the light** used to open a menu in draft 2. With solo on right-click, the menu (rename, colour, route) moves to right-click on the name.
 8. **The logo** has three open points of its own: its licence, the original typeface and how the name is spelled in text. They are listed in [07](07-brand.md#still-open).
+9. **Tracks and the mixer.** The founder asked whether the playlist's tracks line up with the mixer and where a plug-in goes on a track, then sent three FL Studio mixer pictures. [08](08-tracks.md) is the proposal that answers him. He has not accepted it yet, and it has five open points of its own, the first being which of FL Studio's extra strip controls he wants.
+10. **Window names.** The SoundCraft review (PR 34) points out that "Channel rack" and "Playlist" are FL Studio's names and suggests Xyn names in the interface. The mockups still say Channel rack and Playlist. The names are the founder's to choose.

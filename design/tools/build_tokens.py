@@ -38,6 +38,8 @@ CONTRAST_RULES = [
     ("color.text.onAccent", "color.state.solo", 7.0),
     ("color.text.onAccent", "color.state.record", 4.5),
     ("color.text.onAccent", "color.state.play", 4.5),
+    # The selected mixer strip's number is dark text on violet.
+    ("color.text.onAccent", "color.select.base", 7.0),
     # Non-text indicators need 3:1 against what they sit on.
     ("color.accent.base", "color.bg.panel", 3.0),
     ("color.accent.base", "color.bg.control", 3.0),

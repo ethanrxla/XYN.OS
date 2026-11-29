@@ -2,8 +2,8 @@
 const { chromium } = require("playwright");
 const path = require("path");
 const { pathToFileURL } = require("url");
-// [file, width, height, scale, fullPage]. layout is the 1080p reference frame, so it stays at 1x; rack and mixer are close-ups at 2x.
-const PAGES = [["layout", 1920, 1080, 1, false], ["pianoroll", 1440, 810, 1, false], ["components", 1280, 900, 1, true], ["rack", 640, 300, 2, true], ["mixer", 880, 300, 2, true], ["skin", 1000, 300, 1, true], ["brand", 1280, 900, 1, true]];
+// [file, width, height, scale, fullPage]. layout is the 1080p reference frame, so it stays at 1x; rack, mixer and tracks are close-ups at 2x.
+const PAGES = [["layout", 1920, 1080, 1, false], ["pianoroll", 1440, 810, 1, false], ["components", 1280, 900, 1, true], ["rack", 640, 300, 2, true], ["mixer", 880, 300, 2, true], ["skin", 1000, 300, 1, true], ["brand", 1280, 900, 1, true], ["tracks", 1180, 600, 2, true]];
 (async () => {
   const only = process.argv.slice(2);
   const unknown = only.filter((name) => !PAGES.some(([file]) => file === name));

@@ -27,7 +27,7 @@ The one on/off control for a channel, a playlist track and a mixer strip.
 
 - **Anatomy:** value arc track (`bg.well`), value arc (amber), body, pointer line (`text.primary`), optional label under it (micro, uppercase) and mono readout.
 - **Body:** from 24 px up it is the rendered `knob_body@3x.png`, a black satin knob with a thin light rim, a black outline and a shadow below. The body has no pointer of its own, so one picture serves every value and every size; the pointer and the arc are vectors drawn on top and stay sharp. At 16 px the whole knob is vector, because a rendered body that small is only a blur.
-- **Sizes:** 16 for rack rows, strip pan and insert mix; 24 for the top bar and sends; 32 for plugin parameters; 48 for a hero control.
+- **Sizes:** 16 for rack rows and for insert mix and send level in the mixer; 24 for the top bar and strip pan; 32 for plugin parameters; 48 for a hero control.
 - **Sweep:** 270°, minimum at 7 o'clock. **Bipolar** knobs (pan, pitch) draw the arc from 12 o'clock in violet so pan is never mistaken for level.
 - **Behaviour:** drag vertically, 200 px for full range; Shift for fine; double-click or Alt-click resets; scroll wheel steps 1%; Enter to type a value. The readout appears in the hint line while dragging.
 - A fully rendered knob with its own pointer (a 64-frame filmstrip) is still available from `knob_filmstrip.py` for plugin faceplates.
@@ -67,11 +67,11 @@ The part the founder cares about most. It should feel like a button on a drum ma
 
 A grey tool window. Each row is 30 high:
 
-`light · pan · level · mixer track · channel button · select slot · sixteen steps or a note preview`
+`light · pan · level · track number · channel button · select slot · sixteen steps or a note preview`
 
 - **Light:** see Mute light.
 - **Pan and level:** 16 px knobs; pan is bipolar.
-- **Mixer track:** the strip this channel feeds, in a small sunk display. Scroll or type to re-route.
+- **Track number:** in a small sunk display. It is the number of the same track's playlist row and mixer strip, because a channel, its row and its strip are one track ([08](08-tracks.md)). There is nothing to route.
 - **Channel button:** 140 × 22, raised, filled with the channel's dim colour, name centred in the label face. A channel with no colour yet is `bg.control` grey. Click opens the instrument; drag reorders; right-click offers piano roll, rename, colour and routing.
 - **Select slot:** a thin sunk slot that fills violet when the channel is selected. The selected channel's button also takes a violet outline.
 - **Steps or preview:** a channel with only steps shows the buttons. A channel with piano-roll notes shows a miniature of those notes in a sunk display; clicking it opens the piano roll.
@@ -83,27 +83,32 @@ A grey tool window. Each row is 30 high:
 
 ![Mixer close-up](../../design/preview/mixer.png)
 
-A grey tool window. **Slim** (36 wide, default), top to bottom: colour cap · strip number · name written vertically in the label face · light · pan knob · a sunk slot holding the fader and a stereo meter · numeric level · record-arm button · routing arrow (amber when the strip feeds the master).
+A grey tool window. The strips are the playlist's tracks in the playlist's order. The whole mixer, its docks, the receive keys and the track panel are specified in [08 Tracks](08-tracks.md#the-mixer); this is the strip as a part.
 
-- The selected strip is a lighter grey with a violet outline, and the panel to the right of the strips shows **its** rack: input, eight insert slots each with a light and a mix knob, a small EQ, output and latency.
-- The master is the first strip and looks like the others.
-- **Wide** (76 wide) is the console view for tracking and mixdown: three insert slots at the top of every strip and a name plate in the track colour at the foot. Same light, same fader.
-- **Record arm:** a small raised button with a dark red dot; armed, the whole button is red.
+**Slim** (36 wide, default), top to bottom: folder band · number · colour cap · name written upward in the label face · light · pan knob (24, rendered) · a sunk slot holding the fader and a stereo meter · level in dB · record-arm button · output key · receive key.
+
+- The selected strip is a lighter grey with a violet outline, its number is dark on violet, and the panel to the right of the strips shows **its** input, inserts, sends, EQ, output and latency.
+- Every strip has the same rows at the same heights. A row a strip has no use for (arm on a bus, receive on a track) is left empty, so each row reads straight across the mixer.
+- **Record arm:** a small raised button with a dark red dot; armed, the whole button is red. Audio and instrument tracks only.
+- **Output key:** a small sunk display with the number of the strip this one plays to.
+- **Receive key:** a sunk socket on a bus, a return and the master; a raised amber key where the selected track plays in; with a 16 px level knob beside it where it does so through a send.
+- **Wide** (76 wide) is the console view for tracking and mixdown: four insert slots and two sends on the strip, as the same keys the playlist uses, and a name plate in the track colour at the foot. Same light, same fader.
 
 ## Fader and meter
 
 - **Fader cap:** rendered (`fader_cap@3x.png`), 18 × 28: a satin metal cap with two finger ridges and a black index line across the middle, casting a shadow into the slot. It is the one light-coloured cap in the system, so the fader position reads at a glance.
 - **Slot:** 4 px wide, in a sunk dark panel, with an amber fill from the bottom to the cap. 0 dB at 75% of travel, +6 at the top. Double-click resets; Shift for fine; the level field is editable.
-- **Meter:** two 4 px bars the height of the fader travel. Green below −12, yellow to −3, amber to 0. A 1 px peak line holds 1.5 s; a red clip block latches until clicked. The numeric peak is under the strip.
+- **Meter:** two 4 px bars the height of the fader travel, 0 dB full scale at the top and 60 below at the foot. Green below −12, yellow to −3, amber to 0. A 1 px peak line holds 1.5 s; a red clip block latches until clicked. The number under a strip is its fader level; the selected meter in the mixer's left dock carries the scale and shows the selected strip's peak as a number.
 - The output meter in the top bar is the same thing laid on its side, next to a scope.
 
 ## Playlist
 
 - **Picker** (132 wide): everything you can paint, grouped as Patterns, Audio and Automation, each row with its colour and an icon for its kind. The selected row is what Draw and Paint place.
-- **Track tag** (112 wide, the full height of the row): filled with the track's dim colour, name at the top left in the label face, light at the bottom right. Unused tracks are grey and numbered. Rows are 36 high by default.
+- **Track header** (380 wide by default, the full height of the row): a tag filled with the track's dim colour, holding its number, name, light, arm and monitor, then the track's INSERTS and SENDS as slots, and I/O when switched on. It is specified in [08 Tracks](08-tracks.md#the-playlist-track-header). Rows are 36 high by default. There are no unused rows: under the last track is the place where a new one starts.
 - **Ruler:** bar numbers, a violet bar for the loop range, and coloured section markers (Intro, Hook, Verse).
 - **Grid:** dark bar lines, fainter beat lines, alternate four-bar blocks slightly lighter.
 - **Clip:** name bar in the full track colour with dark text; body in the dim colour, slightly see-through so the grid shows; notes, hits, waveform or automation curve drawn in the full colour. Selected: 2 px light outline. Muted: grey name bar and body.
+- **Part:** one track's share of a pattern that plays several tracks. The pattern's block, with its name, is on the folder row; each part under it has no name bar, only a line in its track colour along the top. A proposal; see [08](08-tracks.md#patterns-that-play-several-tracks).
 - **Playhead:** a 1 px amber line through ruler and lanes.
 
 ## Browser
@@ -132,4 +137,4 @@ Two rows.
 
 ## Not designed yet
 
-Automation editing, Session grid, Patch graph, Lab and Recall views, the instrument and sampler window, the plugin picker, and dialogs. They should be built from the parts above; each needs its own pass.
+Automation editing, Session grid, Patch graph, Lab and Recall views, the instrument and sampler window, the plugin picker, sidechain routing, plain folders, and dialogs. They should be built from the parts above; each needs its own pass.

@@ -11,12 +11,12 @@ Mockup: [`design/preview/layout.png`](../../design/preview/layout.png) (1920 × 
 │                                    │ rec options │ scope + meter │ CPU MEM   │
 ├───────────┬──────────────────────────────────────────────────────────────────┤
 │ tabs      │ PLAYLIST  title bar: tools, snap                                 │
-│ search    │ picker │ track tags │ ruler: bars, loop, sections                │
-│ SEEDS     │ 132    │ 112        │ lanes and clips                            │
+│ search    │ picker │ track head │ ruler: bars, loop, sections                │
+│ SEEDS     │ 132    │ 380        │ lanes and clips                            │
 │ tree      │        │            │                                            │
 │ 240       │        │   ┌─ CHANNEL RACK ───────┐                              │
 │           │        │   │ light pan vol # name │ steps     ┌─ MIXER ───────┐  │
-│           │        │   └──────────────────────┘           │ strips │ rack │  │
+│           │        │   └──────────────────────┘           │ strips │panel │  │
 │ info      │        │                                      └───────────────┘  │
 ├───────────┴──────────────────────────────────────────────────────────────────┤
 │ engine · saved · sample rate · latency                     Recall · warnings │ 22  status bar
@@ -30,9 +30,9 @@ Mockup: [`design/preview/layout.png`](../../design/preview/layout.png) (1920 × 
 |---|---|---|---|
 | Top bar | 64 high, full width. Dark menu row over a grey transport row | See [Top bar](03-components.md#top-bar) | The yellow circles ("knobs") on the left and the yellow boxes on the right |
 | Browser | 240 wide, resizable 180 to 400, collapsible | Tabs, search, tree, info panel | The blue "seeds" column |
-| Playlist | Fills the rest, docked, dark | Title bar with tools; picker; track tags (112 wide, 36 high); ruler; lanes | The red frame labelled "playlist" |
+| Playlist | Fills the rest, docked, dark | Title bar with tools, column switches and row height; picker; track headers (380 wide: tag 140, inserts 160, sends 80; 36 high; I/O adds 76); ruler; lanes. See [08 Tracks](08-tracks.md) | The red frame labelled "playlist" |
 | Channel rack | Floating, grey, about 553 wide, 30 px per channel | Rows of step buttons or note previews for the current pattern | The red box labelled "channel rack" |
-| Mixer | Floating at the lower right, grey, 36 px per strip plus a 196 px rack for the selected strip | Strips, insert rack, EQ | The red block on the right (confirmed as the mixer) |
+| Mixer | Floating at the lower right, grey, 818 × 374 in the mockup: 36 px per strip, a 4 px gap between docks and a 196 px panel for the selected track | Selected meter and master, the tracks in playlist order, the returns, the track panel. See [08 Tracks](08-tracks.md#the-mixer) | The red block on the right (confirmed as the mixer) |
 | Piano roll | Floating or maximised over the playlist | See [06 Piano roll](06-piano-roll.md) | Not in the sketch |
 | Status bar | 22 high | Engine state, save state, sample rate, latency, Recall, warnings | Not in the sketch; required by [03 DAW](../03-daw.md) |
 
@@ -50,7 +50,7 @@ Mockup: [`design/preview/layout.png`](../../design/preview/layout.png) (1920 × 
 | Screen | Behaviour |
 |---|---|
 | 1920 × 1080 (reference) | As in the mockup |
-| 1366 × 768 (minimum) | Browser collapses to its tab strip; rack and mixer dock to the bottom as tabs; top bar drops macros first, then scope, then recording options |
+| 1366 × 768 (minimum) | Browser collapses to its tab strip; rack and mixer dock to the bottom as tabs; the playlist opens with INSERTS only; top bar drops macros first, then scope, then recording options |
 | 2560 × 1440 and up | More lanes and strips; nothing scales up |
 | HiDPI | Everything multiplies by the display scale. Vector parts stay sharp; sprites are rendered at 3x, which covers scales up to 300%. Render a 4x set if a display ever needs more |
 

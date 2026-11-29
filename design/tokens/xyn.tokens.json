@@ -63,7 +63,7 @@
       },
       "onAccent": {
         "$value": "#1A1206",
-        "$description": "Text on amber, on meters and on track colours."
+        "$description": "Text on amber, on meters, on track colours and on the violet of a selected mixer strip's number."
       }
     },
     "accent": {
@@ -483,7 +483,7 @@
     "knob": {
       "tiny": {
         "$value": "16px",
-        "$description": "Channel rack pan and level, insert mix."
+        "$description": "Channel rack pan and level; insert mix and send level in the mixer."
       },
       "small": {
         "$value": "24px"
@@ -528,17 +528,53 @@
       }
     },
     "trackHeader": {
-      "$value": "112px",
-      "$description": "Track tag: name top left, mute light bottom right, filled with the track colour."
+      "tag": {
+        "$value": "140px",
+        "$description": "Track tag in the playlist: number, name, mute light, arm and monitor, level. Filled with the track colour. As wide as a channel button."
+      },
+      "inserts": {
+        "$value": "160px",
+        "$description": "INSERTS column of the playlist track header: two slots across."
+      },
+      "sends": {
+        "$value": "80px",
+        "$description": "SENDS column: one send per line."
+      },
+      "io": {
+        "$value": "76px",
+        "$description": "I/O column: the track's source over its output."
+      }
+    },
+    "trackSlot": {
+      "$value": "16px",
+      "$description": "Height of an insert slot, a send and an I/O field, in a playlist track header and on a wide mixer strip. Two fit in a small row, three in a medium row, five in a large row."
     },
     "mixerStrip": {
       "slim": {
         "$value": "36px",
-        "$description": "Default: name, LED, pan, fader, meter."
+        "$description": "Default strip: number, name, light, pan, fader and meters, level, arm, output, receive."
       },
       "wide": {
         "$value": "76px",
-        "$description": "Console view with insert slots on the strip."
+        "$description": "Console view: the track's inserts and sends are on the strip."
+      },
+      "band": {
+        "$value": "3px",
+        "$description": "Folder bracket along the top of the strips: the bus colour, over the bus and every strip that feeds it."
+      },
+      "number": {
+        "$value": "15px",
+        "$description": "The row of track numbers along the top of the mixer."
+      }
+    },
+    "mixer": {
+      "dockGap": {
+        "$value": "4px",
+        "$description": "Gap between the docks of the mixer: master on the left, tracks in the middle, returns on the right."
+      },
+      "panel": {
+        "$value": "196px",
+        "$description": "The selected track's panel beside the strips: input, inserts, sends, EQ, output, latency."
       }
     },
     "fader": {
