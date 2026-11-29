@@ -141,3 +141,52 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 
 - Branch `codex/c2-bundle`, implementation `6e395d2`. Added portable bundle save-as, revision-tagged environment metadata, private journal and writer lock, named snapshots, missing-plugin placeholders and paged asset audit. Schema 10 preserves opaque plugin state references and opens older bare checkpoints. Save-as leaves the working project open. Audit locates moved assets among regular siblings.
 - Formatting, Clippy with warnings denied, locked build and 173 locked workspace tests passed. The separate ffmpeg fixture test passed. The Linux pseudo-terminal smoke test passed three times. No dependency or licence changes. Pending: Claude runs `scripts/check`. Roll back by reverting the implementation and retaining a schema 9 checkpoint with its sidecars. Stopped at the end of block E.
+
+### Chain 27a done
+
+All 22 numbered findings reproduced and are covered by mock-engine or MCP
+regressions. The checkpoint and journal fixtures hit the exact 2 MiB limits
+of schemas 7 and 8 before migration. An incomplete journal stays intact when
+an in-place save is refused.
+
+| Item | Branch | Commit | Fix |
+| --- | --- | --- | --- |
+| 1 | `codex/c2-events` | `794a404` | Report a native event read failure to the MCP client |
+| 2 | `codex/c2-events` | `d97f00e` | Replace the MCP filter when all native subscription slots are occupied |
+| 3 | `codex/c2-events` | `672e3a3` | Put a deadline on MCP stdout writes so EOF can end the bridge |
+| 4 | `codex/c2-events` | `51c352f` | Keep overflow resync ordered with the project-open boundary |
+| 5 | `codex/c2-agent-scopes` | `2ddb2a5` | Check journal capacity during transaction preview |
+| 6 | `codex/c2-agent-scopes` | `704085e` | Return a typed forecast for a missing commands array |
+| 7 | `codex/c2-agent-scopes` | `bd11478` | Limit scope negotiation to eight frames and one connection deadline |
+| 8 | `codex/c2-agent-scopes` | `d82168d` | Cap aggregate preview asset hashing at 16 MiB |
+| 9 | `codex/c2-note-edits` | `a4aa437` | Allow fixed-width note IDs and guard a partially recovered journal |
+| 10 | `codex/c2-note-edits` | `69cfbd9` | Use unique default names for independent pattern copies |
+| 11 | `codex/c2-note-edits` | `2225a8a` | Declare the conditional note query and duplication fields in MCP |
+| 12 | `codex/c2-note-edits` | `84c0366` | Parse member calls on a track named notes |
+| 13 | `codex/c2-scenes` | `0900dad` | Reserve space for the fixed scene fields in the checkpoint budget |
+| 14 | `codex/c2-scenes` | `c2386b2` | Discard launch state for removed tracks through edits and undo/redo |
+| 15 | `codex/c2-scenes` | `0d5f0df` | Capture the audio source and trim bounds acknowledged at launch |
+| 16 | `codex/c2-scenes` | `d7e2e8c` | Round audio capture inward where patterns meet at fractional samples |
+| 17 | `codex/c2-scenes` | `867615f` | Preserve source fade anchors through capture and journal replay |
+| 18 | `codex/c2-bundle` | `7c2c6e1` | Require the active bundle writer before an in-place save |
+| 19 | `codex/c2-bundle` | `385a71b` | Open regular .xyn files as bare checkpoints and refuse symlink aliases |
+| 20 | `codex/c2-bundle` | `7795f55` | Register root-relative assets inside an open bundle and replay their scope |
+| 21 | `codex/c2-bundle` | `4cd644d` | Preserve original XynScript sample selectors across bundle exports |
+| 22 | `codex/c2-bundle` | `290987a` | Cap audit hashing at 16 MiB per page and report unverified assets |
+
+Rust 1.99.1 passed `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked --offline -- -D warnings`,
+`cargo test --workspace --locked --offline` and
+`cargo build --workspace --locked --offline` on events (161 tests),
+agent scopes (170), note edits (178), scenes (186) and bundle (194).
+Each run skipped the opt-in ffmpeg fixture, which passed separately on
+bundle. The Linux pseudo-terminal check passed for quit, Ctrl-C, resize and
+connection failure. No dependency or licence changes.
+
+Schema 11 preserves legacy bundle asset scope. A legacy bundle whose
+original selector was already discarded can still be addressed by the stored
+path or SHA-256. Roll back with Git reverts on the affected branches and
+retain pre-migration checkpoints with their journals and asset directories.
+Older builds require a schema 10 or earlier backup for the bundle changes.
+Pending: Claude runs `scripts/check` and reviews the stack. Native playback
+and VM behavior remain unverified. Stopped at the end of block E2.

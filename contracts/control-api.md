@@ -304,11 +304,11 @@ each schema version. It rejects duplicate keys at every depth before migration
 or engine restore. Parsing takes O(file bytes + object-key lookups) and linear
 space within the input bound.
 
-Open, single edits, transactions, undo, redo and journal replay use the same
-2 MiB of canonical project content plus 28 bytes for the empty scene fields. The physical file
-budget separately covers the 48 fixed bytes per stable note ID. The size check takes O(model
-bytes). Open checks the model after migration and validation, before restoring
-the engine or repairing the journal. Read-only open follows the same rule.
+Open, single edits, transactions, undo, redo and journal replay share a
+2 MiB limit on canonical project content, with a 28-byte allowance for the
+empty scene fields. The physical file budget also covers the 48 fixed bytes
+per stable note ID. The O(model bytes) check runs after migration and
+validation, before engine restore or journal repair. Read-only open follows the same rule.
 An oversized migrated model returns `RESOURCE_LIMIT` and leaves its checkpoint
 and journal untouched. A staged edit that exceeds the limit returns
 `RESOURCE_LIMIT` before changing the engine, model or journal.
@@ -551,8 +551,9 @@ the overrides takes O(tracks × log transitions).
 acknowledged timeline, and one fresh ID in `clipIds` per nonempty captured
 segment, in track UUID then time order. It copies the elapsed one-shot portion
 of each source into arrangement clips while preserving source offsets.
-Audio uses the asset, source bounds and anchored fades acknowledged at launch. Capture
-rounds the audio start up and the end down to whole source-rate samples. Pattern clips accept optional `offsetTicks` and
+Audio uses the asset, source bounds and anchored fades acknowledged at
+launch. Capture rounds the audio start up and the end down to whole
+source-rate samples. Pattern clips accept optional `offsetTicks` and
 `lengthTicks` within the pattern. Capture is one reversible edit, subject
 to normal arrangement overlap rules, and journal replay stores its resolved
 placement commands. Work is O(transitions + captured clips × model validation).
@@ -566,8 +567,9 @@ The bundle contains `project.json`, `environment.lock.json`, content-addressed
 them and atomically publishes the completed directory. Existing destinations
 are refused. `project.open` accepts a bundle path or a bare checkpoint,
 including schema 7. A regular file with a `.xyn` suffix is a bare
-checkpoint. Only directories with that suffix are bundles. The bundle writer lock is inside the bundle, and its
-journal is `history/journal`. Bare checkpoints retain their original sidecars.
+checkpoint. A bundle is a directory with that suffix and the required
+contents. Its writer lock is inside the bundle and its journal is
+`history/journal`. Bare checkpoints retain their original sidecars.
 Use the bundle path to open or save; its checkpoint and snapshot internals
 have no direct project route. Saving into an existing bundle requires
 its active writer handle acquired by opening that bundle.
@@ -579,7 +581,7 @@ metadata is written as null. The host can register a manifest with its
 installed SHA-256 build digest. Ordinary bundle saves refresh this metadata
 and atomically replace the checkpoint using the journal protocol. Register
 assets relative to the configured project root, including with a bundle open.
-Schema 11 marks these links with `rootRelative: true`; existing bundle
+Schema 11 marks these links with `rootRelative: true`. Existing bundle
 assets without a marker keep their bundle-relative paths. A save-as copies
 both types of asset into its new bundle. The asset retains its earliest
 known `originalPath` across exports so XynScript can select it by that
