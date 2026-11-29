@@ -13,8 +13,9 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 | A | xhigh | 15, 16 | done |
 | B to B4 | high | 16a to 16g, 17, 18, 19 | done |
 | C | medium | 20, 21 | done |
-| D | xhigh | 22, 23 | next |
-| E | high | 24, 25, 26, 27 | not started |
+| D | xhigh | 22, 23 | done |
+| E | high | 24, 25, 26, 27 | done |
+| E2 | high | 27a | next |
 | F | medium | 28, 29, 30 | not started |
 
 Chain 2 in one line each:
@@ -25,6 +26,7 @@ Chain 2 in one line each:
 - 25: piano-roll note edits with stable note IDs, 4096 notes per pattern, linked and independent pattern duplicates.
 - 26: session view model: scenes, slots and quantized launch plans (model and mock only).
 - 27: `.xyn` project bundle, named snapshots restored as a copy, missing-plugin placeholders, asset audit.
+- 27a: Devin review fixes for #54 to #58, red and security items first.
 - 28: one action registry for labels, help, completion, TUI keys and MCP descriptions.
 - 29: loop region, markers and meter-aware bar placement.
 - 30: TUI step grid, note list and a transport bar driven by acknowledged events.
