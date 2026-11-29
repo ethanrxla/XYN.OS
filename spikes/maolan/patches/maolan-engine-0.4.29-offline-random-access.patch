@@ -1,0 +1,124 @@
+diff --git a/src/track/clip_render.rs b/src/track/clip_render.rs
+index bb69cec..23d2094 100644
+--- a/src/track/clip_render.rs
++++ b/src/track/clip_render.rs
+@@ -1088,9 +1088,37 @@ impl TrackData {
+                 let input_count = self.audio.ins.len().max(1);
+                 let local_start = absolute_from.saturating_sub(clip_start);
+                 let source_from = clip.offset.saturating_add(local_start);
++                if self
++                    .offline_random_access
++                    .load(std::sync::atomic::Ordering::Relaxed)
++                {
++                    let mut window = std::mem::take(&mut self.rt.clip_window_scratch);
++                    let mut bytes = std::mem::take(&mut self.rt.clip_window_bytes);
++                    let mut interleaved = std::mem::take(&mut self.rt.clip_window_interleaved);
++                    let read = clip_sample_window(
++                        &buffer,
++                        source_from,
++                        request_len,
++                        &mut window,
++                        &mut bytes,
++                        &mut interleaved,
++                    );
++                    self.rt.clip_window_bytes = bytes;
++                    self.rt.clip_window_interleaved = interleaved;
++                    let stream_blocks = &mut self.rt.clip_render_stream_scratch;
++                    reset_channel_buffers(stream_blocks, clip_channels, request_len);
++                    if read.is_some() {
++                        for (dst, src) in stream_blocks.iter_mut().zip(&window) {
++                            dst.copy_from_slice(&src[..request_len]);
++                        }
++                    }
++                    self.rt.clip_window_scratch = window;
++                } else {
++                    let stream_blocks = &mut self.rt.clip_render_stream_scratch;
++                    reset_channel_buffers(stream_blocks, clip_channels, request_len);
++                    stream.read_frames(source_from, request_len, stream_blocks);
++                }
+                 let stream_blocks = &mut self.rt.clip_render_stream_scratch;
+-                reset_channel_buffers(stream_blocks, clip_channels, request_len);
+-                stream.read_frames(source_from, request_len, stream_blocks);
+                 reset_channel_buffers(out, input_count, request_len);
+                 for (in_channel, block) in out.iter_mut().enumerate() {
+                     let source_channel = if clip_channels == 1 {
+@@ -1108,9 +1136,37 @@ impl TrackData {
+                 let input_count = self.audio.ins.len().max(1);
+                 let local_start = absolute_from.saturating_sub(clip_start);
+                 let source_from = clip.offset.saturating_add(local_start);
++                if self
++                    .offline_random_access
++                    .load(std::sync::atomic::Ordering::Relaxed)
++                {
++                    let mut window = std::mem::take(&mut self.rt.clip_window_scratch);
++                    let mut bytes = std::mem::take(&mut self.rt.clip_window_bytes);
++                    let mut interleaved = std::mem::take(&mut self.rt.clip_window_interleaved);
++                    let read = clip_sample_window(
++                        &buffer,
++                        source_from,
++                        request_len,
++                        &mut window,
++                        &mut bytes,
++                        &mut interleaved,
++                    );
++                    self.rt.clip_window_bytes = bytes;
++                    self.rt.clip_window_interleaved = interleaved;
++                    let stream_blocks = &mut self.rt.clip_render_stream_scratch;
++                    reset_channel_buffers(stream_blocks, clip_channels, request_len);
++                    if read.is_some() {
++                        for (dst, src) in stream_blocks.iter_mut().zip(&window) {
++                            dst.copy_from_slice(&src[..request_len]);
++                        }
++                    }
++                    self.rt.clip_window_scratch = window;
++                } else {
++                    let stream_blocks = &mut self.rt.clip_render_stream_scratch;
++                    reset_channel_buffers(stream_blocks, clip_channels, request_len);
++                    stream.read_frames(source_from, request_len, stream_blocks);
++                }
+                 let stream_blocks = &mut self.rt.clip_render_stream_scratch;
+-                reset_channel_buffers(stream_blocks, clip_channels, request_len);
+-                stream.read_frames(source_from, request_len, stream_blocks);
+                 reset_channel_buffers(out, input_count, request_len);
+                 for (in_channel, block) in out.iter_mut().enumerate() {
+                     let source_channel = if clip_channels == 1 {
+diff --git a/src/track/mod.rs b/src/track/mod.rs
+index 9e0d814..e0e6b1d 100644
+--- a/src/track/mod.rs
++++ b/src/track/mod.rs
+@@ -997,6 +997,10 @@ pub struct TrackData {
+     pub phase_inverted: AtomicBool,
+     pub soloed: AtomicBool,
+     pub is_master: AtomicBool,
++    /// Set by the offline bounce worker: read streaming clips by random access
++    /// (blocking disk read) instead of the real-time rings, so a bounce never
++    /// silence-fills on a producer underrun.
++    pub offline_random_access: AtomicBool,
+     input_monitor: ArcSwap<Vec<bool>>,
+     disk_monitor: ArcSwap<Vec<bool>>,
+     midi_input_monitor: ArcSwap<Vec<bool>>,
+diff --git a/src/track/process.rs b/src/track/process.rs
+index 4fdf165..8fcb2b4 100644
+--- a/src/track/process.rs
++++ b/src/track/process.rs
+@@ -40,6 +40,7 @@ impl TrackData {
+             phase_inverted: AtomicBool::new(false),
+             soloed: AtomicBool::new(false),
+             is_master: AtomicBool::new(false),
++            offline_random_access: AtomicBool::new(false),
+             input_monitor: ArcSwap::from_pointee(vec![false; io.audio_ins]),
+             disk_monitor: ArcSwap::from_pointee(vec![true; io.audio_ins]),
+             midi_input_monitor: ArcSwap::from_pointee(vec![false; io.midi_ins]),
+diff --git a/src/workers/worker.rs b/src/workers/worker.rs
+index 06e34d1..5843928 100644
+--- a/src/workers/worker.rs
++++ b/src/workers/worker.rs
+@@ -405,6 +405,8 @@ impl Worker {
+                 t.set_transport_timing(job.tempo_bpm, job.tsig_num, job.tsig_denom);
+                 t.set_clip_playback_enabled(true);
+                 t.set_record_tap_enabled(false);
++                t.offline_random_access
++                    .store(true, std::sync::atomic::Ordering::Relaxed);
+             }
+             {
+                 let mut t = target_track.lock();

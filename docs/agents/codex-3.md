@@ -1,0 +1,12 @@
+# Codex 3 notes
+
+Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entry here after each prompt.
+
+## Prompt 01 — done
+
+- Branch `codex/c3-recall-ring`. Implementation commit `e113855e00e83c0a16b4badfe14278d1c80d8e73`.
+- Rust 1.99.1 on Codex Cloud. `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` passed. `cargo test --workspace --locked` passed 25 tests, including 9 Recall tests, with 0 failures or ignored tests. The allocation regression test failed independently when a heap allocation was injected into each push path, then passed after both injections were removed.
+- Reused `rtrb 0.3.6` (MIT OR Apache-2.0). Added `allocation-counter 0.8.1` as a test-only dependency (MIT OR Apache-2.0, no transitive dependencies). Both licenses are compatible with AGPL-3.0-or-later.
+- The adapter supplies the initial sample-clock timestamp. Pause freezes that clock. Reads expose the exact expired range and distinguish queue loss within the retained window. Cumulative stats count dropped and overwritten frames separately, including after expiry. Disconnect is a zero-frame boundary marker.
+- Pending: Claude runs `scripts/check` and opens the draft PR for architect review. VM, live PipeWire capture, and native real-time timing were not exercised. This block covers the capture core of T11 and allocation/overflow checks in the style of T26.
+- Roll back by reverting this notes commit and the implementation commit on the branch.

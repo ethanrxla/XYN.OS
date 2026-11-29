@@ -149,3 +149,31 @@ The mock p95 was below the 50 ms guideline in all three runs.
 
 - Branch `codex/c1-xyn-cli`, fixes `de850f0` through `e1f2569`. Seven review regressions failed before the fixes. The locked workspace suite passed 60 tests afterward. Formatting and Clippy with warnings denied passed on Rust 1.99.1.
 - BigDecimal and its new locked dependencies offer MIT-compatible terms. Pending: Claude runs scripts/check.
+
+### Chain 16 done
+
+- Branch `codex/c1-meter`, based on `main` at `dae105b`. Implementation `1d0e824` in `crates/xyn-meter` and Cargo.lock. Related acceptance targets are DAW-02 (mixer and export) and AUD-01 (real-time audio boundary).
+- Interleaved mono/stereo metering at 44.1, 48 and 96 kHz supplies held sample peak, sliding RMS, count at or above full scale, cumulative 4x true peak and momentary, short-term and gated integrated loudness. A single producer publishes via atomic snapshots. EBU histogram mode keeps history bounded.
+- Rust 1.99.1 passed workspace fmt, Clippy with warnings denied, locked build and locked tests (22 passed, zero failed). Six new tests cover generated EBU reference conditions, gating, per-channel levels, intersample peaks, snapshot consistency, validation and zero allocations/frees in the callback paths.
+- MIT `ebur128` 0.1.11 plus MIT-compatible locked dependencies. No engine integration. Pending: Claude runs scripts/check and opens the draft PR for architect review. Roll back by reverting the implementation commit.
+
+### Chain 17 done
+
+- Branch `codex/c1-media`, stacked on 16 at `1057012`. Implementation `bda14f2` in `crates/xyn-media` and Cargo.lock. Acceptance scope is DAW-01 audio import and the Arrange waveform cache.
+- Streams WAV and AIFF PCM, FLAC, MP3 and Ogg Vorbis, reports actual frame length and stream metadata, and rejects invalid input with structured errors. A bounded MP3 header scan detects an incomplete final frame in streams with or without a Xing count. Untagged MP3 cannot declare whether a whole trailing frame is missing.
+- SHA-256 keys atomically published caches with min/max pairs per channel at 256, 1024 and 4096 frames, including final partial windows. A cache miss decodes once. The source file's size and timestamps are checked before publishing.
+- Rust 1.99.1 passed workspace fmt, Clippy with warnings denied, locked build and locked tests (29 passed, zero failed, one FFmpeg fixture test skipped by default). The separate locked FFmpeg fixture run passed for FLAC, MP3 with and without gapless metadata, and Ogg Vorbis, including truncation cases. The isolated 32 MiB WAV import measured 98,586 bytes of peak heap against a 4 MiB test limit. The generated WAV and AIFF fixtures and all waveform reference comparisons passed.
+- Locked dependencies include Symphonia 0.6.1 (MPL-2.0, compatible secondary licences available under section 3.3), sha2 0.10.9 and tempfile 3.27.0 (MIT options). All remaining new locked packages offer a compatible MIT option. FFmpeg generates test fixtures locally.
+- Pending: Claude runs scripts/check and opens the stacked draft PR for architect review. Roll back by reverting the implementation commit. Block A ends here.
+
+### Chain 18 done
+
+- Branch `codex/c1-media-export`, stacked on 17. Implementation `492d40e` in xyn-media and Cargo.lock. Streaming Rubato conversion supplies project-rate samples. Atomic WAV export supports 16-bit, 24-bit and float32, with optional digital-silence tail, default TPDF for integer output and a full-scale overage report.
+- Rust 1.99.1 passed formatting, Clippy with warnings denied and 33 locked workspace tests. The separate compressed FFmpeg fixture passed. Rubato 0.16.2 and num-integer offer MIT-compatible terms. Pending: Claude runs scripts/check and opens the stacked draft PR.
+
+### Chain 19 done
+
+- Branch `codex/c1-midi-file`, stacked on 18 at `c03dea5`. Implementation `f3fce96` in the independent xyn-midi-file crate and Cargo.lock.
+- Imports SMF types 0 and 1 and exports type 1. Per-track notes, tempos and meters use 960 PPQ. Endpoint rounding is nearest with ties up. Overlaps pair FIFO per channel and pitch. Export rejects nested same-key intervals that cannot round-trip under FIFO. The strict Midly parser and file, track and event limits cover invalid and excessive running status.
+- Rust 1.99.1 passed formatting, Clippy with warnings denied, locked workspace build, and 37 locked workspace tests. The separate compressed FFmpeg fixture passed. Midly 0.5.3 carries the Unlicense.
+- Pending: Claude runs scripts/check and opens the stacked draft PR for architect review. Roll back by reverting the implementation commit. Chain 2 ends here.

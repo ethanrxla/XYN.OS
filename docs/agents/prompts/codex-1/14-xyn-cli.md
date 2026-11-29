@@ -1,3 +1,5 @@
+Effort: high (block B, prompts 11 to 14)
+
 # 14: Plain `xyn` CLI and REPL client (D10)
 
 Branch: `codex/c1-xyn-cli`, from 13's branch. New crate `crates/xyn-cli` producing a `xyn` binary.
