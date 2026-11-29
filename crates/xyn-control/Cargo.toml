@@ -11,7 +11,7 @@ license.workspace = true
 rtrb = "0.3"
 rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 xyn-model.workspace = true
 xyn-protocol = { path = "../xyn-protocol" }
 

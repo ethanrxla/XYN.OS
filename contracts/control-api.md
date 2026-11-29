@@ -64,7 +64,7 @@ The host enables both routes with `Session::with_project_store(RootedProjectStor
 
 Save serializes tracks, effects, normalized parameters, bypass, effect order and routes under `project` and the timeline in a JSON envelope with `schemaVersion: 2`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
-Open rejects corrupt files, unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes version 2. Undo history, request receipts and opaque plugin state are outside this model format.
+Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes version 2. Undo history, request receipts and opaque plugin state are outside this model format.
 
 ### Transport and integration
 
