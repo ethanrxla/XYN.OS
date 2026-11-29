@@ -59,6 +59,8 @@ node design/preview/shot.js    # redraw the mockups with the new sprites
 
 Each sprite has a JSON file beside it with the cell size, the margin and the order of the states.
 
+The logo is not rendered. It is vector, built by `design/tools/build_brand.py`; see [07 Brand](07-brand.md). Blender imports those SVG files directly, which is how the boot animation will get its 3D logo.
+
 ### How the sprites are lit
 
 One light rig for all of them, in `sprite_sheet()`, with a camera looking straight down. All the lights are parallel, so every cell in a sheet is lit identically and every sprite on screen agrees about where the light is.

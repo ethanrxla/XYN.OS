@@ -1,6 +1,6 @@
 # XynOS design system
 
-**Status:** Proposed, draft 4 (2026-11-29). Nothing here is implemented in a shell yet; the founder accepts or changes it. It refines the "dark neutral theme with color-coded tracks and readable meters" line in [03 DAW experience](../03-daw.md) and stays inside ADR 005 (Rust shell, Iced or egui undecided) and ADR 006 (KDE/Wayland base, one Music environment).
+**Status:** Proposed, draft 4 (2026-11-29), with a first draft of the logo. Nothing here is implemented in a shell yet; the founder accepts or changes it. It refines the "dark neutral theme with color-coded tracks and readable meters" line in [03 DAW experience](../03-daw.md) and stays inside ADR 005 (Rust shell, Iced or egui undecided) and ADR 006 (KDE/Wayland base, one Music environment).
 
 The look in one sentence: **the workflow and feel of FL Studio 12 for a trap producer, kept honest by Pro Tools metering.** Steel-blue slate, grey tool windows that read as hardware sitting on the arrangement, a channel rack of chunky buttons you want to press, a playlist you paint patterns onto, a clean piano roll, a light for "on" everywhere, and a seeds browser that is always open. Parts that look better as objects (step buttons, fader caps, knob bodies, lights, piano keys, transport buttons) are rendered in Blender; everything else is vector.
 
@@ -22,6 +22,7 @@ The look in one sentence: **the workflow and feel of FL Studio 12 for a trap pro
 | [04 Layout](04-layout.md) | The founder's sketch turned into a measured shell layout |
 | [05 Asset pipeline](05-asset-pipeline.md) | What is rendered in Blender and what stays vector, how to run it on the RTX 5070, and where Figma and image models fit |
 | [06 Piano roll](06-piano-roll.md) | Keys, grid, notes, ghost notes, slides, velocity lane |
+| [07 Brand](07-brand.md) | The Xyn.OS logo: what is the founder's artwork, how the .OS was drawn, the files and how to use them |
 
 ## Files
 
@@ -31,10 +32,13 @@ The look in one sentence: **the workflow and feel of FL Studio 12 for a trap pro
 | `design/tokens/xyn.tokens.css` | Generated CSS variables (used by the previews) |
 | `design/kde/XynDark.colors` | Generated KDE Plasma colour scheme |
 | `design/tools/build_tokens.py` | Generator and contrast checker. `--check` fails on stale output or a broken contrast rule |
-| `design/preview/*.html`, `*.png` | Static mockups drawn from the tokens and the sprites: `layout`, `rack`, `mixer`, `pianoroll`, `components`, `skin`. `node design/preview/shot.js` re-renders the PNGs |
+| `design/preview/*.html`, `*.png` | Static mockups drawn from the tokens and the sprites: `layout`, `rack`, `mixer`, `pianoroll`, `components`, `skin`, and the logo sheet `brand`. `node design/preview/shot.js` re-renders the PNGs |
 | `design/preview/fonts/` | Barlow Semi Condensed (SIL OFL 1.1) for the previews, with its licence |
 | `design/blender/*.py` | Blender scripts: step buttons, fader cap, knob body, lights, piano keys, transport buttons, knob filmstrip, wallpaper |
 | `design/assets/skin/` | The rendered sprites and a JSON description of each. Committed, so the OS build never needs Blender |
+| `design/brand/` | The Xyn.OS logo as SVG: on dark, on light, one colour, the stroke alone, the icon. `src/xyn-os.paths.json` holds the two outlines traced from the founder's artwork |
+| `design/tools/build_brand.py` | Builds the logo files. `--check` fails on stale output |
+| `design/tools/trace_brand_source.py`, `outline_fit.py` | Made the traced outlines from the founder's source file. Needed again only if the artwork changes |
 
 Change a colour: edit the JSON, run `python3 design/tools/build_tokens.py`, run `node design/preview/shot.js`, look at the PNGs, commit all of it.
 
@@ -53,8 +57,9 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 ## Evidence for this draft
 
 - `python3 design/tools/build_tokens.py --check`: all 47 contrast rules, 11 darker-than checks and 24 track-colour label checks pass, and the generated files are current.
-- The six PNGs in `design/preview/` were rendered with headless Chromium from the committed HTML. The top bar of `layout.html` was measured in the browser and fits 1920 px with about 10 px to spare.
+- The seven PNGs in `design/preview/` were rendered with headless Chromium from the committed HTML. The top bar of `layout.html` was measured in the browser and fits 1920 px with about 10 px to spare.
 - All eight Blender scripts ran to completion on Blender 5.3 (the `bpy` Python module) with **CPU** rendering. The six files in `design/assets/skin/` are their direct output at 3x and 192 samples, re-rendered for draft 4 with the deeper lighting described in [05](05-asset-pipeline.md#how-the-sprites-are-lit). `knob_filmstrip.py` and `wallpaper.py` were re-run at small sizes only, to confirm they still work with the shared helpers.
+- `python3 design/tools/build_brand.py --check` passes. How closely the traced logo matches the founder's artwork is measured in [07](07-brand.md#evidence).
 - **Not** done: nothing has run on the RTX 5070, in the Blender application, or inside the VM. The colour scheme has not been applied to Plasma. No sprite has been drawn by a real toolkit; the previews are HTML.
 
 ## Rules that come from AGENTS.md
@@ -77,6 +82,7 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 | Mute | A light, as in FL Studio: lit is on, unlit is muted. The same light in the channel rack, the playlist and the mixer. No blue or orange mute button |
 | Solo | **Right-click the light** |
 | Depth of the renders | "The shades look more grey than black and the brown looks a bit washed"; he prefers the contours and shading of the vector drawing but the realism of the render. Draft 4: unlit steps, knob bodies and transport buttons are near black, the bronze is richer, and every rendered cap has a black outline, a light top edge and a dark lip |
+| Logo | Take the XynPrize logo, "cut the Prize and add a cool .OS to it". Done in [07](07-brand.md): his X-y stroke and n are traced, the .OS is drawn to match, and the dot is the accent amber |
 | Piano roll | Must be clean |
 | Tools | Draw, paint, delete, mute, slip, slice, select, zoom and audition, as in FL Studio |
 
@@ -89,3 +95,4 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 5. **Steps are silver and gold** on black slate and dark bronze groups. This is the "trap" palette. FL Studio 12 uses grey and red-brown groups with a pale blue lit step; ours is one token edit and one re-render away from any other pair. The **fader cap is satin metal**, the one light cap in the system, so a fader's position reads against its dark slot; a black cap was tried and was harder to read.
 6. **Label typeface.** Names on buttons, tags and strips use Barlow Semi Condensed, a narrow bold face in the spirit of FL Studio 12's labels. Its nixpkgs attribute still has to be checked before it is packaged.
 7. **Right-click on the light** used to open a menu in draft 2. With solo on right-click, the menu (rename, colour, route) moves to right-click on the name.
+8. **The logo** has four open points of its own: tail length, licence, the original typeface and how the name is spelled in text. They are listed in [07](07-brand.md#still-open).
