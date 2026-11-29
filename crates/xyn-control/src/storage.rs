@@ -380,8 +380,11 @@ impl Drop for WriterLock {
     }
 }
 
+const MAX_PATH_BYTES: usize = 4096;
+
 pub(crate) fn validate_path(path: &str) -> io::Result<()> {
-    if path.contains('\0')
+    if path.len() > MAX_PATH_BYTES
+        || path.contains('\0')
         || path.split('/').any(|part| {
             matches!(part, "" | "." | ".." | LOCK_DIRECTORY | JOURNAL_DIRECTORY)
                 || part.starts_with(TEMP_PREFIX)
@@ -476,6 +479,16 @@ mod tests {
         drop(inherited);
         fs::remove_dir_all(path).unwrap();
         assert!(reopened.is_ok(), "{reopened:?}");
+    }
+
+    #[test]
+    fn relative_path_byte_limit() {
+        let path = "a/".repeat(MAX_PATH_BYTES / 2 - 1) + "ab";
+        assert!(validate_path(&path).is_ok());
+        assert_eq!(
+            validate_path(&(path + "c")).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
     }
 
     #[test]

@@ -86,8 +86,13 @@ impl Project {
         Ok(())
     }
 
-    /// O(clips log patterns) validation, followed by insertion in O(log clips).
+    /// O(clips × tempo points + clips log clips) wrong-range and overlap validation.
     pub(super) fn place_clip(&mut self, args: &ClipPlace) -> Result<(), Error> {
+        self.insert_pattern_clip(args)?;
+        self.validate_clip_ranges(None)
+    }
+
+    fn insert_pattern_clip(&mut self, args: &ClipPlace) -> Result<(), Error> {
         validate_id(&args.clip_id)?;
         if self.clips.contains_key(&args.clip_id) || self.audio_clips.contains_key(&args.clip_id) {
             return Err(invalid("clip ID already exists"));
@@ -112,7 +117,7 @@ impl Project {
                 start_tick: start,
             },
         );
-        self.validate_clip_ranges(None)
+        Ok(())
     }
 
     fn pattern(&self, id: &str) -> Result<&Pattern, Error> {
@@ -181,7 +186,7 @@ impl Project {
             })?;
         }
         for (id, clip) in clips {
-            self.place_clip(&ClipPlace {
+            self.insert_pattern_clip(&ClipPlace {
                 clip_id: id,
                 track_id: clip.track_id,
                 pattern_id: clip.pattern_id,

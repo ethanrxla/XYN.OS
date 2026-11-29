@@ -224,3 +224,38 @@ step interpolation, and interpolates normalized values for linear curves. Evalua
 O(log points). `render` evaluates a caller-supplied tick for each block into an equally sized
 buffer in O(blocks log points), with O(1) scratch space and no allocation, locks or syscalls.
 An engine adapter can use this function with its scheduled block ticks.
+
+### Untrusted input bounds
+
+Native messages, MCP input lines and checkpoint files are capped at 1 MiB. Before JSON
+deserialization, the raw structure scan limits nesting to 64 containers, each array or
+object to 4096 items, and each encoded string to 24 KiB excluding quotes. The scan is
+O(input bytes), uses a 64-entry stack, and leaves syntax validation to the JSON parser.
+Native structural violations return `RESOURCE_LIMIT`. MCP returns `-32001` and can
+resume at the next line. Native frame reads and writes have independent three-second
+deadlines. The native service keeps mutation receipts only for requests that fit the
+8192-byte mutation cap. Direct tempo-map and automation point replacement use a
+16 KiB cap so the full supported numeric point arrays fit. Transactions retain
+their 8192-byte cap. Paths are root-relative and limited to 4096 bytes.
+
+Project open reads at most 1 MiB plus one byte for the checkpoint, and 32 MiB plus one
+byte for the journal. A journal accepts at most 4096 records, each at most 1 MiB plus
+1024 bytes with checksum and metadata. It applies the same structural JSON limits per
+record. Recovery stops at the first bad record, including a resource-limit violation.
+Checkpoint arrangement validation builds the clip ranges once, then sorts and checks
+them in O(clips × tempo points + clips log clips), plus map lookups. Overall recovery
+work is proportional to input bytes plus the sum of bounded model validation costs.
+Filesystem operations do not have a portable wall-clock deadline.
+
+XynScript lexing stops at 64 KiB and 1024 tokens including the end marker. Parsing
+applies the same token cap after compact fractions expand, and allows 32 recursive
+expression levels. Planning retains its 32-statement and 32-edit limits and cooperative
+250 ms deadline. Errors include UTF-8 byte spans.
+
+Normal workspace tests include three control input properties with 96 cases each,
+and one XynScript pipeline property with 96 cases using both arbitrary Unicode
+and grammar fragments. These four properties use fixed seed `0x58594e19`.
+They exercise native request framing, the mixer, project open, asset, clip, tempo
+and automation routes, checkpoint and journal decoding, and XynScript
+lexing, parsing and lowering. Deterministic tests cover resource-limit edges and
+load the regression corpus from `tests/fixtures/hardening/`.

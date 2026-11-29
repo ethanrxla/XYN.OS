@@ -210,7 +210,7 @@ fn native_rejects_malformed_frames_with_bounded_errors_and_recovers() {
             frame(&serde_json::to_vec(&unknown).unwrap()),
             ErrorCode::Unsupported,
         ),
-        (frame(deep.as_bytes()), ErrorCode::InvalidArgument),
+        (frame(deep.as_bytes()), ErrorCode::ResourceLimit),
     ];
     for (malformed, code) in cases {
         let (reply, size) = native(&mut session, &malformed);
@@ -219,7 +219,7 @@ fn native_rejects_malformed_frames_with_bounded_errors_and_recovers() {
         let error = reply.error.unwrap();
         assert_eq!(error.code, code);
         if malformed == frame(deep.as_bytes()) {
-            assert!(error.message.contains("recursion limit"), "{error:?}");
+            assert!(error.message.contains("JSON nesting"), "{error:?}");
         }
         assert_eq!(reply.revision, 0);
         let (reply, _) = native(&mut session, &valid);
@@ -236,7 +236,7 @@ fn mcp_rejects_malformed_lines_with_bounded_errors_and_recovers() {
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
     ));
     let deep = format!("{}0{}", "[".repeat(160), "]".repeat(160));
-    let long_id = json!({"jsonrpc":"2.0","id":"a".repeat(MAX_MESSAGE_BYTES / 2),"method":"ping"});
+    let long_id = json!({"jsonrpc":"2.0","id":"a".repeat(129),"method":"ping"});
     let malformed = [
         ("a".repeat(MAX_MESSAGE_BYTES + 1), -32001),
         ("a".repeat(MAX_MESSAGE_BYTES + 4000), -32001),
@@ -244,7 +244,7 @@ fn mcp_rejects_malformed_lines_with_bounded_errors_and_recovers() {
         ("@".into(), -32700),
         (json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"xyn_project_get","arguments":7}}).to_string(), -32602),
         (json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"unknown"}}).to_string(), -32602),
-        (deep, -32700),
+        (deep, -32001),
         (long_id.to_string(), -32600),
     ];
     for (line, _) in &malformed {
@@ -285,4 +285,255 @@ fn mcp_rejects_malformed_lines_with_bounded_errors_and_recovers() {
         -32700
     );
     assert!(lines.next().is_none());
+}
+
+const HARDENING_ROUTES: &[&str] = &[
+    "bus.create",
+    "send.add",
+    "send.set",
+    "send.remove",
+    "project.open",
+    "asset.register",
+    "audioClip.place",
+    "audioClip.trim",
+    "audioClip.split",
+    "audioClip.fade",
+    "tempoMap.set",
+    "automation.setPoints",
+    "automation.clear",
+];
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 96,
+        failure_persistence: None,
+        rng_seed: proptest::test_runner::RngSeed::Fixed(0x5859_4e19),
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn random_native_frames_get_structured_replies_and_leave_state_readable(
+        bytes in prop::collection::vec(any::<u8>(), 0..=1024),
+        declared in 0_u32..2048,
+    ) {
+        let mut session = Session::new(MockEngine::default());
+        let (reply, size) = native(&mut session, &frame(&bytes));
+        prop_assert_eq!(reply.status, Status::Failed);
+        prop_assert!(reply.error.is_some() && size < 1024);
+        let mut incomplete = declared.to_be_bytes().to_vec();
+        incomplete.extend_from_slice(&bytes);
+        let (reply, _) = native(&mut session, &incomplete);
+        prop_assert_eq!(reply.status, Status::Failed);
+        prop_assert!(reply.error.is_some());
+        prop_assert_eq!(snapshot(&mut session).0, 0);
+    }
+
+    #[test]
+    fn new_routes_reject_malformed_shapes_over_the_socket(
+        payload in prop_oneof![Just(Value::Null), any::<i64>().prop_map(Value::from),
+            any::<String>().prop_map(Value::from), any::<bool>().prop_map(Value::from)],
+    ) {
+        let mut session = Session::new(MockEngine::default());
+        for route in HARDENING_ROUTES {
+            let edit = request("shape", route, json!({"unexpectedField":payload}));
+            let (reply, _) = native(&mut session, &frame(&serde_json::to_vec(&edit).unwrap()));
+            prop_assert_eq!(reply.status, Status::Failed, "{}", route);
+            prop_assert_eq!(reply.error.unwrap().code, ErrorCode::InvalidArgument);
+            prop_assert_eq!(reply.revision, 0);
+        }
+    }
+
+    #[test]
+    fn random_checkpoint_and_journal_bytes_fail_or_report_recovery(
+        bytes in prop::collection::vec(any::<u8>(), 0..=1024),
+    ) {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let files = InputFiles::new();
+        let path = files.0.join("project.json");
+        let mut session = files.session();
+        std::fs::write(&path, &bytes).unwrap();
+        let (reply, _) = open_input(&mut session, "random-checkpoint");
+        prop_assert_eq!(reply.status, Status::Failed);
+        prop_assert!(reply.error.is_some());
+        prop_assert_eq!(reply.revision, 0);
+
+        std::fs::write(path, VALID_LEGACY_PROJECT).unwrap();
+        let sidecars = files.0.join(".xyn-journals");
+        std::fs::DirBuilder::new().mode(0o700).create(&sidecars).unwrap();
+        let mut journal = std::fs::OpenOptions::new().create_new(true)
+            .write(true).mode(0o600).open(sidecars.join("project.json")).unwrap();
+        journal.write_all(&bytes).unwrap();
+        journal.write_all(TORN_TAIL).unwrap();
+        let (reply, _) = open_input(&mut session, "random-journal");
+        prop_assert_eq!(reply.status, Status::Applied);
+        let details = reply.result.unwrap();
+        prop_assert_eq!(&details["recoveredEdits"], &json!(0));
+        prop_assert!(details["journalWarning"].is_string());
+    }
+}
+
+const VALID_LEGACY_PROJECT: &[u8] = br#"{"schemaVersion":1,"project":{"tracks":{},"routes":{}}}"#;
+const TORN_TAIL: &[u8] = include_bytes!("hardening/journal-torn-tail.txt");
+const OVER_DEPTH_REQUEST: &[u8] = include_bytes!("hardening/request-over-depth.json");
+
+struct InputFiles(std::path::PathBuf);
+
+impl InputFiles {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "xyn-hardening-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn session(&self) -> Session<MockEngine> {
+        Session::new(MockEngine::default())
+            .with_project_store(xyn_control::storage::RootedProjectStore::new(&self.0).unwrap())
+    }
+}
+
+impl Drop for InputFiles {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn open_input(session: &mut Session<MockEngine>, id: &str) -> (Response, usize) {
+    let req = request(
+        id,
+        "project.open",
+        json!({"path":"project.json","readOnly":true}),
+    );
+    native(session, &frame(&serde_json::to_vec(&req).unwrap()))
+}
+
+#[test]
+fn native_and_checkpoint_limits_are_enforced_before_model_deserialization() {
+    use xyn_protocol::{MAX_JSON_DEPTH, MAX_JSON_ITEMS, MAX_JSON_STRING_BYTES, decode_request};
+    // The generic serde parser accepted this structure before the preflight was added.
+    assert!(serde_json::from_slice::<Request>(OVER_DEPTH_REQUEST).is_ok());
+    let (response, _) = native(
+        &mut Session::new(MockEngine::default()),
+        &frame(OVER_DEPTH_REQUEST),
+    );
+    assert_eq!(response.error.unwrap().code, ErrorCode::ResourceLimit);
+
+    let mut frame_at_limit =
+        serde_json::to_vec(&request("exact", "project.get", json!({}))).unwrap();
+    frame_at_limit.resize(MAX_MESSAGE_BYTES, b' ');
+    assert!(decode_request(&frame_at_limit).is_ok());
+    frame_at_limit.push(b' ');
+    assert!(matches!(
+        decode_request(&frame_at_limit),
+        Err(xyn_protocol::DecodeError::TooLarge(_))
+    ));
+
+    let files = InputFiles::new();
+    let path = files.0.join("project.json");
+    let mut session = files.session();
+    let mut at_limit = VALID_LEGACY_PROJECT.to_vec();
+    at_limit.resize(MAX_MESSAGE_BYTES, b' ');
+    for (id, bytes, code) in [
+        (
+            "truncated",
+            VALID_LEGACY_PROJECT[..VALID_LEGACY_PROJECT.len() - 1].to_vec(),
+            Some(ErrorCode::LoadFailed),
+        ),
+        (
+            "unknown",
+            br#"{"schemaVersion":1,"project":{"tracks":{},"routes":{},"executable":"no"}}"#
+                .to_vec(),
+            Some(ErrorCode::LoadFailed),
+        ),
+        (
+            "deep",
+            format!(
+                "{}0{}",
+                "[".repeat(MAX_JSON_DEPTH + 1),
+                "]".repeat(MAX_JSON_DEPTH + 1)
+            )
+            .into_bytes(),
+            Some(ErrorCode::ResourceLimit),
+        ),
+        (
+            "array",
+            format!("[{}0]", "0,".repeat(MAX_JSON_ITEMS)).into_bytes(),
+            Some(ErrorCode::ResourceLimit),
+        ),
+        (
+            "string",
+            format!("\"{}\"", "a".repeat(MAX_JSON_STRING_BYTES + 1)).into_bytes(),
+            Some(ErrorCode::ResourceLimit),
+        ),
+        ("file-at-bound", at_limit.clone(), None),
+        (
+            "file-over-bound",
+            [at_limit, vec![b' ']].concat(),
+            Some(ErrorCode::LoadFailed),
+        ),
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        let (reply, size) = open_input(&mut session, id);
+        assert!(size < 1024);
+        assert_eq!(reply.error.map(|error| error.code), code, "{id}");
+    }
+}
+
+#[test]
+fn new_route_array_limits_have_live_at_limit_and_over_limit_coverage() {
+    use xyn_protocol::{MAX_AUTOMATION_POINTS, MAX_TEMPO_POINTS};
+    let mut session = Session::new(MockEngine::default());
+    let make =
+        |serial, route, args| frame(&serde_json::to_vec(&request(serial, route, args)).unwrap());
+    assert_eq!(
+        native(
+            &mut session,
+            &make(
+                "track".into(),
+                "track.create",
+                json!({"trackId":id(1),"name":"Automation"})
+            )
+        )
+        .0
+        .status,
+        Status::Applied
+    );
+    let point =
+        |tick| json!({"tick":tick,"microsPerQuarter":500_000,"numerator":4,"denominator":4});
+    let lane = |count| {
+        json!({
+            "target":{"kind":"trackGain","trackId":id(1)},"curve":"linear",
+            "points":(0..count).map(|tick| json!({"tick":tick,"value":1})).collect::<Vec<_>>()
+        })
+    };
+    for (route, at, over) in [
+        (
+            "tempoMap.set",
+            json!({"points":(0..MAX_TEMPO_POINTS).map(point).collect::<Vec<_>>()}),
+            json!({"points":(0..=MAX_TEMPO_POINTS).map(point).collect::<Vec<_>>()}),
+        ),
+        (
+            "automation.setPoints",
+            lane(MAX_AUTOMATION_POINTS),
+            lane(MAX_AUTOMATION_POINTS + 1),
+        ),
+    ] {
+        assert_eq!(
+            native(&mut session, &make(format!("{route}-at"), route, at))
+                .0
+                .status,
+            Status::Applied
+        );
+        let previous = snapshot(&mut session);
+        let (failure, _) = native(&mut session, &make(format!("{route}-over"), route, over));
+        assert_eq!(failure.status, Status::Failed);
+        assert_eq!(failure.error.unwrap().code, ErrorCode::InvalidArgument);
+        assert_eq!(snapshot(&mut session), previous);
+    }
 }

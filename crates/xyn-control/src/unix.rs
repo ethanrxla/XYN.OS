@@ -116,7 +116,9 @@ pub fn serve_client<E: EngineControl>(
         Ok(request) => session.dispatch(request),
         Err(err) => {
             let code = match err {
-                DecodeError::TooLarge(_) => ErrorCode::ResourceLimit,
+                DecodeError::TooLarge(_) | DecodeError::StructuralLimit(_) => {
+                    ErrorCode::ResourceLimit
+                }
                 DecodeError::Malformed(_) => ErrorCode::InvalidArgument,
                 DecodeError::UnsupportedVersion(_) => ErrorCode::Unsupported,
             };
@@ -130,7 +132,9 @@ pub fn serve_client<E: EngineControl>(
 pub fn call(path: &Path, request: &Request) -> io::Result<Response> {
     let mut stream = UnixStream::connect(path)?;
     write_frame(&mut stream, request)?;
-    serde_json::from_slice(&read_frame(&mut stream)?).map_err(io::Error::other)
+    let response = read_frame(&mut stream)?;
+    xyn_protocol::check_json_limits(&response).map_err(io::Error::other)?;
+    serde_json::from_slice(&response).map_err(io::Error::other)
 }
 
 fn read_frame(stream: &mut UnixStream) -> io::Result<Vec<u8>> {

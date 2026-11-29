@@ -73,6 +73,7 @@ fn run() -> Result<()> {
     let bindings = bindings
         .map(|path| -> Result<Bindings> {
             let input = read_text(&path, xyn_protocol::MAX_MESSAGE_BYTES)?;
+            xyn_protocol::check_json_limits(input.as_bytes())?;
             serde_json::from_str(&input)
                 .map_err(|error| format!("{}: {error}", path.display()).into())
         })

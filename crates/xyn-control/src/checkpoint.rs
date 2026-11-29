@@ -54,6 +54,8 @@ pub(crate) fn encode(
 /// O(file size) decoding plus model validation before an engine restore is attempted.
 pub(crate) fn decode(bytes: &[u8]) -> Result<DecodedCheckpoint, Error> {
     check_size(bytes)?;
+    xyn_protocol::check_json_limits(bytes)
+        .map_err(|limit| error(ErrorCode::ResourceLimit, limit.to_string()))?;
     let checkpoint: Checkpoint = serde_json::from_slice(bytes).map_err(load_error)?;
     if !matches!(checkpoint.schema_version, 1..=SCHEMA_VERSION) {
         return Err(error(
