@@ -1,12 +1,12 @@
 mod plan;
 
 use std::{
-    fs::File,
-    io::{self, Write},
-    path::PathBuf,
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use xyn_media::{Error as MediaError, WavOptions, WavStream, export_wav, resample_pcm};
 use xyn_meter::{Config, Meter, MeterReader, Reading};
@@ -14,11 +14,16 @@ use xyn_meter::{Config, Meter, MeterReader, Reading};
 use crate::{Options, Result};
 
 const CHANNELS: usize = 2;
+const REPORT_SCHEMA_VERSION: u32 = 1;
+const REJECTED_REPORT_KIND: &str = "xyn-render.rejected";
+const MAX_REJECTED_REPORT_BYTES: u64 = 4096;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Report {
     schema_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
     sample_rate: u32,
     length_frames: u64,
     sample_peak: f64,
@@ -27,6 +32,65 @@ struct Report {
     max_short_term_lufs: Option<f64>,
     clipped_samples: u64,
     clipped: bool,
+}
+
+#[derive(PartialEq, Eq)]
+enum RejectedSidecar {
+    Missing,
+    Owned,
+    Conflict,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RejectionMarker {
+    schema_version: u32,
+    kind: String,
+    clipped: bool,
+}
+
+/// Classify an existing sidecar under the publication lock. Reads at most
+/// O(min(file bytes, MAX_REJECTED_REPORT_BYTES + 1)) bytes.
+fn rejected_sidecar(path: &Path) -> RejectedSidecar {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return RejectedSidecar::Missing,
+        Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_REJECTED_REPORT_BYTES => {}
+        _ => return RejectedSidecar::Conflict,
+    }
+    // NOFOLLOW prevents checking the contents of a symlink while replacing or
+    // unlinking the symlink itself. NONBLOCK avoids waiting on an exchanged FIFO.
+    let Ok(fd) = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK,
+        rustix::fs::Mode::empty(),
+    ) else {
+        return RejectedSidecar::Conflict;
+    };
+    let file = File::from(fd);
+    let mut bytes = Vec::new();
+    if file.metadata().is_ok_and(|metadata| metadata.is_file())
+        && file
+            .take(MAX_REJECTED_REPORT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_ok()
+        && bytes.len() as u64 <= MAX_REJECTED_REPORT_BYTES
+        && serde_json::from_slice::<RejectionMarker>(&bytes).is_ok_and(|marker| {
+            marker.kind == REJECTED_REPORT_KIND
+                && marker.schema_version == REPORT_SCHEMA_VERSION
+                && marker.clipped
+        })
+    {
+        RejectedSidecar::Owned
+    } else {
+        RejectedSidecar::Conflict
+    }
+}
+
+fn rejected_path_conflict(path: &Path) -> Box<dyn std::error::Error> {
+    format!("rejected report path conflict: {}", path.display()).into()
 }
 
 struct Measurements {
@@ -96,7 +160,8 @@ impl Measurements {
         let clipped_samples = channels.iter().map(|channel| channel.clip_count).sum();
         let max_short_term = self.max_short_term.max(short_term_lufs);
         Report {
-            schema_version: 1,
+            schema_version: REPORT_SCHEMA_VERSION,
+            kind: None,
             sample_rate,
             length_frames,
             sample_peak,
@@ -194,7 +259,9 @@ fn run_with_staging_limit(options: Options, stage_bytes: usize) -> Result<()> {
             write_render(&mut renderer, writer, |samples| measured.measure(samples))
         })?
     };
-    let report = measured.finish(rate, output.frames);
+    let mut report = measured.finish(rate, output.frames);
+    let rejected = report.clipped && !options.allow_clip;
+    report.kind = rejected.then_some(REJECTED_REPORT_KIND);
     let mut staged_report = NamedTempFile::new_in(parent)?;
     serde_json::to_writer_pretty(&mut staged_report, &report)?;
     staged_report.write_all(b"\n")?;
@@ -203,8 +270,22 @@ fn run_with_staging_limit(options: Options, stage_bytes: usize) -> Result<()> {
     // Staging and measurement finish before taking the directory lock.
     let directory = File::open(parent)?;
     rustix::fs::flock(&directory, rustix::fs::FlockOperation::LockExclusive)?;
-    if report.clipped && !options.allow_clip {
-        staged_report.persist(&rejected_path)?;
+    let sidecar = rejected_sidecar(&rejected_path);
+    if rejected {
+        match sidecar {
+            RejectedSidecar::Owned => {
+                staged_report.persist(&rejected_path)?;
+            }
+            RejectedSidecar::Missing => {
+                if let Err(error) = staged_report.persist_noclobber(&rejected_path) {
+                    if error.error.kind() == io::ErrorKind::AlreadyExists {
+                        return Err(rejected_path_conflict(&rejected_path));
+                    }
+                    return Err(error.into());
+                }
+            }
+            RejectedSidecar::Conflict => return Err(rejected_path_conflict(&rejected_path)),
+        }
         directory.sync_all()?;
         return Err(format!(
             "render clipped ({} full-scale samples, true peak {:.6}); see {}",
@@ -216,10 +297,12 @@ fn run_with_staging_limit(options: Options, stage_bytes: usize) -> Result<()> {
     }
     staged_report.persist(&report_path)?;
     staged_wav.persist(&options.output)?;
-    match std::fs::remove_file(&rejected_path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+    if sidecar == RejectedSidecar::Owned {
+        match fs::remove_file(&rejected_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
     directory.sync_all()?;
     Ok(())
