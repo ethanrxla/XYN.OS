@@ -1,17 +1,23 @@
 //! MCP stdio mapping into the same versioned Unix Control API.
 
+mod output;
+
 use std::io::{self, BufRead, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::thread::{self, ScopedJoinHandle};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use xyn_protocol::{
-    Capabilities, MAX_MESSAGE_BYTES, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS, MAX_TEMPO_BPM,
-    MAX_TRANSACTION_COMMANDS, MIN_TEMPO_BPM, ROUTES, required_capability, tool_request,
+    Capabilities, ErrorCode, MAX_MESSAGE_BYTES, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS,
+    MAX_TEMPO_BPM, MAX_TRANSACTION_COMMANDS, MIN_TEMPO_BPM, ROUTES, required_capability,
+    tool_request,
 };
 
 use crate::{project::MAX_LABEL_CHARS, unix};
@@ -30,11 +36,13 @@ enum Phase {
 
 struct NotificationPump<'scope> {
     cancel: UnixStream,
+    stopping: Arc<AtomicBool>,
     worker: Option<ScopedJoinHandle<'scope, ()>>,
 }
 
 impl Drop for NotificationPump<'_> {
     fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Release);
         let _ = self.cancel.shutdown(Shutdown::Both);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -42,9 +50,20 @@ impl Drop for NotificationPump<'_> {
     }
 }
 
+/// Run the stdio bridge with an absolute per-line deadline on stdout.
+pub fn serve_stdio(socket: &Path, capabilities: &Capabilities) -> io::Result<()> {
+    serve_scoped(
+        socket,
+        capabilities,
+        io::stdin().lock(),
+        output::TimedOutput::new(io::stdout())?,
+    )
+}
+
 /// Run a local MCP bridge. Each line takes O(bytes) input processing and at
 /// most MAX_MESSAGE_BYTES + 1 bytes of framing storage. Oversized lines are
 /// discarded through their delimiter to recover for the next message.
+/// An in-process output sink must return or fail in bounded time.
 pub fn serve(socket: &Path, input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
     serve_scoped(socket, &Capabilities::agent(), input, output)
 }
@@ -65,7 +84,7 @@ pub fn serve_scoped(
         socket,
         capabilities,
     };
-    let output = Mutex::new(output);
+    let output = Mutex::new(Some(output));
     thread::scope(|scope| {
         let mut pump = None;
         let mut phase = Phase::default();
@@ -109,34 +128,52 @@ pub fn serve_scoped(
                         .checked_add(1)
                         .ok_or_else(|| io::Error::other("MCP request sequence exhausted"))?;
                     let request_id = format!("mcp-{}-{epoch}-{sequence}", std::process::id());
-                    dispatch(&bridge, &mut phase, &request, request_id, &mut subscription)
+                    dispatch(
+                        &bridge,
+                        &mut phase,
+                        &request,
+                        request_id,
+                        &mut pump,
+                        &mut subscription,
+                    )
                 }
                 Err(_) => Some(rpc_error(Value::Null, -32700, "Parse error")),
             };
-            if subscription.is_some() {
-                drop(pump.take());
-            }
             if let Some(response) = response {
                 write_response(&output, &response)?;
             }
             if let Some(mut stream) = subscription {
                 let cancel = stream.cancellation()?;
                 let output = &output;
+                let stopping = Arc::new(AtomicBool::new(false));
+                let cancelled = Arc::clone(&stopping);
                 // Transfer one event at a time. Backpressure goes to the native
                 // subscriber queue, never to a growing bridge buffer.
                 let worker = scope.spawn(move || {
-                    while let Ok(Some(event)) = stream.read_event() {
-                        let notification = json!({
-                            "jsonrpc":"2.0", "method":"notifications/message",
-                            "params":{"level":"info", "logger":"xyn.events", "data":event}
-                        });
-                        if write_response(output, &notification).is_err() {
+                    while !cancelled.load(Ordering::Acquire) {
+                        let params = match stream.read_event() {
+                            Ok(Some(event)) => json!({"level":"info", "logger":"xyn.events", "data":event}),
+                            Ok(None) => break,
+                            Err(err) if !cancelled.load(Ordering::Acquire) => {
+                                let _ = write_response(output, &json!({
+                                    "jsonrpc":"2.0", "method":"notifications/message",
+                                    "params":{"level":"error","logger":"xyn.events",
+                                              "data":{"code":"EVENT_STREAM_ERROR","message":err.to_string()}}
+                                }));
+                                break;
+                            }
+                            Err(_) => break,
+                        };
+                        if write_response(output, &json!({
+                            "jsonrpc":"2.0", "method":"notifications/message", "params":params
+                        })).is_err() {
                             break;
                         }
                     }
                 });
                 pump = Some(NotificationPump {
                     cancel,
+                    stopping,
                     worker: Some(worker),
                 });
             }
@@ -144,13 +181,19 @@ pub fn serve_scoped(
     })
 }
 
-fn write_response(output: &Mutex<impl Write>, response: &Value) -> io::Result<()> {
+fn write_response(output: &Mutex<Option<impl Write>>, response: &Value) -> io::Result<()> {
+    let mut line = serde_json::to_vec(response).map_err(io::Error::other)?;
+    line.push(b'\n');
     let mut output = output
         .lock()
         .map_err(|_| io::Error::other("MCP output lock poisoned"))?;
-    serde_json::to_writer(&mut *output, response).map_err(io::Error::other)?;
-    output.write_all(b"\n")?;
-    output.flush()
+    let writer = output.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+    let result = writer.write_all(&line).and_then(|()| writer.flush());
+    if result.is_err() {
+        // An incomplete line cannot be resumed with a different message.
+        output.take();
+    }
+    result
 }
 
 fn dispatch(
@@ -158,6 +201,7 @@ fn dispatch(
     phase: &mut Phase,
     request: &Value,
     request_id: String,
+    pump: &mut Option<NotificationPump<'_>>,
     subscription: &mut Option<unix::EventStream>,
 ) -> Option<Value> {
     let id = request.get("id").cloned();
@@ -195,7 +239,7 @@ fn dispatch(
         "ping" => json!({}),
         _ if *phase != Phase::Ready => return Some(rpc_error(id, -32002, "Server not ready")),
         "tools/list" => json!({"tools": tools(bridge.capabilities)}),
-        "tools/call" => match call_tool(bridge, params, request_id, subscription) {
+        "tools/call" => match call_tool(bridge, params, request_id, pump, subscription) {
             Some(result) => result,
             None => return Some(rpc_error(id, -32602, "Invalid tool name or arguments")),
         },
@@ -212,6 +256,7 @@ fn call_tool(
     bridge: &Bridge<'_>,
     params: &Value,
     generated_id: String,
+    pump: &mut Option<NotificationPump<'_>>,
     subscription: &mut Option<unix::EventStream>,
 ) -> Option<Value> {
     let name = params["name"].as_str()?;
@@ -242,12 +287,30 @@ fn call_tool(
     );
     request.transaction_id = transaction_id;
     let reply = if *route == "events.subscribe" {
-        unix::subscribe_restricted(bridge.socket, bridge.capabilities, &request).map(
-            |(response, stream)| {
-                *subscription = stream;
-                response
-            },
-        )
+        let replacing = pump.is_some();
+        drop(pump.take());
+        // The old native worker checks for disconnection every 100 ms.
+        // Retry only the subscriber-cap reply while its slot is released.
+        let until = Instant::now() + Duration::from_millis(300);
+        loop {
+            match unix::subscribe_restricted(bridge.socket, bridge.capabilities, &request) {
+                Ok((response, _))
+                    if replacing
+                        && response
+                            .error
+                            .as_ref()
+                            .is_some_and(|err| err.code == ErrorCode::ResourceLimit)
+                        && Instant::now() < until =>
+                {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                Ok((response, stream)) => {
+                    *subscription = stream;
+                    break Ok(response);
+                }
+                Err(err) => break Err(err),
+            }
+        }
     } else {
         unix::call_restricted(bridge.socket, bridge.capabilities, &request)
     };
@@ -719,6 +782,121 @@ mod notification_tests {
         let mut line = String::new();
         input.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn reports_a_native_event_read_failure() {
+        let dir = std::env::temp_dir().join(format!("xyn-mcp-read-error-{}", std::process::id()));
+        let listener = LocalListener::bind(&dir).unwrap();
+        let path = listener.path().to_owned();
+        let (mut client, bridge) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let mut replies = BufReader::new(client.try_clone().unwrap());
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                serve(&path, BufReader::new(bridge.try_clone().unwrap()), bridge).unwrap()
+            });
+            scope.spawn(|| {
+                let mut stream = listener.accept().unwrap();
+                for (id, result) in [
+                    ("session-scope", json!({"capabilities":["read","edit"]})),
+                    ("sub", json!({"sequence":0})),
+                ] {
+                    let mut header = [0; 4];
+                    stream.read_exact(&mut header).unwrap();
+                    let mut body = vec![0; u32::from_be_bytes(header) as usize];
+                    stream.read_exact(&mut body).unwrap();
+                    let response =
+                        json!({"requestId":id,"status":"applied","revision":0,"result":result})
+                            .to_string();
+                    stream
+                        .write_all(&(response.len() as u32).to_be_bytes())
+                        .unwrap();
+                    stream.write_all(response.as_bytes()).unwrap();
+                }
+                stream.write_all(&1u32.to_be_bytes()).unwrap();
+                stream.write_all(b"x").unwrap();
+            });
+            start_subscription(&mut client, &mut replies);
+            let mut line = String::new();
+            let result = replies.read_line(&mut line);
+            client.shutdown(Shutdown::Both).unwrap();
+            result.unwrap();
+            let notice: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(notice["method"], "notifications/message");
+            assert_eq!(notice["params"]["level"], "error");
+            assert_eq!(notice["params"]["data"]["code"], "EVENT_STREAM_ERROR");
+        });
+        drop(listener);
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    fn start_subscription(client: &mut UnixStream, replies: &mut impl BufRead) {
+        for message in [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":PROTOCOL_VERSION,"capabilities":{},"clientInfo":{}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"xyn_events_subscribe"}}),
+        ] {
+            writeln!(client, "{message}").unwrap();
+        }
+        assert_eq!(read(replies)["id"], 1);
+        let reply = read(replies);
+        assert_eq!(reply["id"], 2);
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+    }
+
+    #[test]
+    fn replaces_its_subscription_at_the_native_limit() {
+        let dir = std::env::temp_dir().join(format!("xyn-mcp-replace-{}", std::process::id()));
+        let listener = LocalListener::bind(&dir).unwrap();
+        let path = listener.path().to_owned();
+        let (mut client, bridge) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut replies = BufReader::new(client.try_clone().unwrap());
+        thread::scope(|scope| {
+            let (done, stopped) = std::sync::mpsc::channel();
+            scope.spawn(|| {
+                serve(&path, BufReader::new(bridge.try_clone().unwrap()), bridge).unwrap()
+            });
+            scope.spawn(move || {
+                let mut session = Session::new(Engine);
+                while let Ok(stream) = listener.accept() {
+                    if stopped.try_recv().is_ok() {
+                        break;
+                    }
+                    unix::serve_client(stream, &mut session).unwrap();
+                }
+            });
+            let _readers: Vec<_> = (0..15)
+                .map(|n| {
+                    let (reply, reader) = unix::subscribe(
+                        &path,
+                        &tool_request(
+                            format!("limit-{n}"),
+                            "events.subscribe".into(),
+                            json!({}),
+                            None,
+                        ),
+                    )
+                    .unwrap();
+                    assert_eq!(reply.status, Status::Applied);
+                    reader.unwrap()
+                })
+                .collect();
+            start_subscription(&mut client, &mut replies);
+            writeln!(client, "{}", json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"xyn_events_subscribe","arguments":{"kinds":["history"]}}})).unwrap();
+            let reply = read(&mut replies);
+            client.shutdown(Shutdown::Both).unwrap();
+            done.send(()).unwrap();
+            drop(UnixStream::connect(&path).unwrap());
+            assert_eq!(reply["id"], 3);
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+        });
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
