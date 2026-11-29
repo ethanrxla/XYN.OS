@@ -242,3 +242,21 @@ fn concurrent_publications_keep_wav_and_report_together() {
     assert!(matches!(info.frames, 48_001 | 42_005));
     assert_eq!(a.report()["lengthFrames"].as_u64(), Some(info.frames));
 }
+
+#[test]
+fn output_and_report_cannot_overwrite_inputs() {
+    let mut fixture = Fixture::new(480, 0.125);
+    fixture.output = fixture.source.clone();
+    let source = fs::read(&fixture.source).unwrap();
+    fails(fixture.command(&[]), "collides");
+    assert_eq!(fs::read(&fixture.source).unwrap(), source);
+
+    fixture.output = fixture.plan.parent().unwrap().join("out.wav");
+    let plan = fixture.report_path();
+    fs::rename(&fixture.plan, &plan).unwrap();
+    fixture.plan = plan;
+    let bytes = fs::read(&fixture.plan).unwrap();
+    fails(fixture.command(&[]), "collides");
+    assert_eq!(fs::read(&fixture.plan).unwrap(), bytes);
+    assert_eq!(fs::read(&fixture.source).unwrap(), source);
+}

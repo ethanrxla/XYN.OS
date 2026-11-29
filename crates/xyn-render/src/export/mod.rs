@@ -128,13 +128,30 @@ fn write_render(
 }
 
 pub(super) fn run(options: Options) -> Result<()> {
-    let mut renderer = plan::load(&options.plan)?.prepare()?;
+    let (plan, inputs) = plan::load(&options.plan)?;
+    let mut renderer = plan.prepare()?;
     let rate = options.rate.unwrap_or(renderer.sample_rate());
     let parent = plan::directory(&options.output);
     let mut measured = Measurements::new(rate)?;
     let mut report_path = options.output.as_os_str().to_owned();
     report_path.push(".json");
     let report_path = PathBuf::from(report_path);
+    let root = parent.canonicalize()?;
+    for destination in [&options.output, &report_path] {
+        let name = destination.file_name().ok_or("output must name a file")?;
+        let canonical = root.join(name);
+        if inputs.contains(&canonical)
+            || canonical
+                .canonicalize()
+                .is_ok_and(|resolved| inputs.contains(&resolved))
+        {
+            return Err(format!(
+                "output path collides with a render input: {}",
+                destination.display()
+            )
+            .into());
+        }
+    }
     let staged_wav = NamedTempFile::new_in(parent)?.into_temp_path();
     let wav_options = WavOptions::new(rate, CHANNELS, options.encoding);
 
