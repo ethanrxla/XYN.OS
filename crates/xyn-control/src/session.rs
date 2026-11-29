@@ -131,9 +131,7 @@ impl<E: EngineControl> Session<E> {
             ));
         }
         if matches!(command, Command::ProjectGet(_)) {
-            return serde_json::to_value(&self.project)
-                .map(Some)
-                .map_err(|err| error(ErrorCode::IoError, err.to_string()));
+            return project_payload(&self.project).map(Some);
         }
 
         if let Command::FxParameters(instance) = command {
@@ -159,7 +157,8 @@ impl<E: EngineControl> Session<E> {
         let mut staged = self.project.clone();
         staged.apply(command)?;
         // Keep an accepted project small enough to retrieve as a single native response.
-        if serde_json::to_vec(&staged).map_or(true, |bytes| bytes.len() > MAX_MESSAGE_BYTES - 4096)
+        if serde_json::to_vec(&project_payload(&staged)?)
+            .map_or(true, |bytes| bytes.len() > MAX_MESSAGE_BYTES - 4096)
         {
             return Err(error(
                 ErrorCode::ResourceLimit,
@@ -180,5 +179,122 @@ impl<E: EngineControl> Session<E> {
             result: None,
             error: Some(error),
         }
+    }
+}
+
+// The frame writer serializes the Value in Response. Measure that same
+// representation, including the precision used for f32 values converted to Value.
+fn project_payload(project: &Project) -> Result<Value, Error> {
+    serde_json::to_value(project).map_err(|err| error(ErrorCode::IoError, err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::unix;
+    use serde_json::json;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use xyn_protocol::tool_request;
+
+    const TRACK: &str = "00000000-0000-4000-8000-000000000100";
+
+    struct MockEngine;
+
+    impl EngineControl for MockEngine {
+        fn apply(&mut self, _: &Command) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    fn request(id: &str, command: &str, args: Value) -> Request {
+        tool_request(id.into(), command.into(), args, None)
+    }
+
+    fn parameter(instance: &str, index: usize) -> Request {
+        let parameter_id = format!("{}{index:04}", "🎛".repeat(124));
+        request(
+            &format!("parameter-{index}"),
+            "fx.setParam",
+            json!({
+                "trackId": TRACK, "instanceId": instance, "parameterId": parameter_id, "value": 0.1,
+            }),
+        )
+    }
+
+    fn native_snapshot(session: &mut Session<MockEngine>) -> (Response, usize) {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        std::thread::scope(|scope| {
+            let server = scope.spawn(|| unix::serve_client(server, session));
+            let frame = serde_json::to_vec(&request("snapshot", "project.get", json!({}))).unwrap();
+            client
+                .write_all(&(frame.len() as u32).to_be_bytes())
+                .unwrap();
+            client.write_all(&frame).unwrap();
+            let mut header = [0; 4];
+            client.read_exact(&mut header).unwrap();
+            let size = u32::from_be_bytes(header) as usize;
+            assert!(size <= MAX_MESSAGE_BYTES);
+            let mut payload = vec![0; size];
+            client.read_exact(&mut payload).unwrap();
+            server.join().unwrap().unwrap();
+            (serde_json::from_slice(&payload).unwrap(), size)
+        })
+    }
+
+    #[test]
+    fn accepted_near_limit_snapshots_fit_the_native_frame() {
+        let mut session = Session::new(MockEngine);
+        // Seed through the real project validators. The final batch goes through
+        // Session and checks every accepted revision over the native transport.
+        let mut seed = |request| {
+            session
+                .project
+                .apply(&Command::decode(&request).unwrap())
+                .unwrap()
+        };
+        seed(request(
+            "track",
+            "track.create",
+            json!({"trackId": TRACK, "name": "Mixer"}),
+        ));
+        for effect in 0..16 {
+            let instance = format!("00000000-0000-4000-8000-{effect:012}");
+            seed(request(
+                "fx",
+                "fx.add",
+                json!({"trackId": TRACK, "instanceId": instance, "pluginId": "fixture"}),
+            ));
+            if effect < 15 {
+                for index in 0..128 {
+                    seed(parameter(&instance, index));
+                }
+            }
+        }
+
+        let instance = "00000000-0000-4000-8000-000000000015";
+        let mut largest = 0;
+        for index in 0..128 {
+            let command = parameter(instance, index);
+            let response = session.dispatch(command.clone());
+            if response.status == Status::Failed {
+                assert_eq!(response.error.unwrap().code, ErrorCode::ResourceLimit);
+                assert!(
+                    largest > MAX_MESSAGE_BYTES - 8192,
+                    "largest frame: {largest}"
+                );
+                let mut rejected = session.project.clone();
+                rejected.apply(&Command::decode(&command).unwrap()).unwrap();
+                // The old guard would accept this next edit using compact f32 encoding.
+                assert!(serde_json::to_vec(&rejected).unwrap().len() < MAX_MESSAGE_BYTES - 4096);
+                assert_eq!(native_snapshot(&mut session).0.revision, response.revision);
+                return;
+            }
+            let (snapshot, size) = native_snapshot(&mut session);
+            assert_eq!(snapshot.status, Status::Applied);
+            assert_eq!(snapshot.revision, response.revision);
+            largest = size;
+        }
+        panic!("test data did not reach the snapshot size limit");
     }
 }

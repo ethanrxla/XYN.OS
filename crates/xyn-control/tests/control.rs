@@ -359,16 +359,19 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
     let socket = listener.path().to_owned();
     let server = thread::spawn(move || {
         let mut session = Session::new(MockEngine::default());
-        for _ in 0..2 {
+        for _ in 0..3 {
             unix::serve_client(listener.accept().unwrap(), &mut session).unwrap();
         }
     });
+    let track_name = "音".repeat(128);
+    let too_long = format!("{track_name}音");
     let messages = [
         json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"xyn_track_create","arguments":{"trackId":DRUMS,"name":"Dusty snare","expectedRevision":0}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"xyn_track_create","arguments":{"trackId":DRUMS,"name":track_name,"expectedRevision":0}}}),
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"xyn_project_get"}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"xyn_track_create","arguments":{"trackId":BASS,"name":too_long,"expectedRevision":1}}}),
     ];
     let data = messages
         .iter()
@@ -383,18 +386,33 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(replies.len(), 4);
+    assert_eq!(replies.len(), 5);
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(
         replies[1]["result"]["tools"].as_array().unwrap().len(),
         ROUTES.len()
     );
+    let tools = replies[1]["result"]["tools"].as_array().unwrap();
+    let track_create = tools
+        .iter()
+        .find(|tool| tool["name"] == "xyn_track_create")
+        .unwrap();
+    assert_eq!(
+        track_create["inputSchema"]["properties"]["name"]["maxLength"],
+        128
+    );
     assert_eq!(replies[2]["result"]["isError"], false);
     assert_eq!(replies[2]["result"]["structuredContent"]["revision"], 1);
     assert_eq!(
         replies[3]["result"]["structuredContent"]["result"]["tracks"][DRUMS]["name"],
-        "Dusty snare"
+        track_name
     );
+    assert_eq!(replies[4]["result"]["isError"], true);
+    assert_eq!(
+        replies[4]["result"]["structuredContent"]["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(replies[4]["result"]["structuredContent"]["revision"], 1);
 }
 
 #[test]

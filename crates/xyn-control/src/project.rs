@@ -6,6 +6,8 @@ use xyn_protocol::{
     Command, Error, ErrorCode, InputPort, OutputPort, PluginInstance, RouteConnect,
 };
 
+pub(crate) const MAX_LABEL_CHARS: usize = 128;
+
 const MAX_TRACKS: usize = 128;
 const MAX_EFFECTS_PER_TRACK: usize = 32;
 const MAX_ROUTES: usize = 512;
@@ -48,9 +50,12 @@ fn invalid(message: &str) -> Error {
 }
 
 fn validate_label(label: &str) -> Result<(), Error> {
-    if label.trim().is_empty() || label.len() > 128 || label.chars().any(char::is_control) {
+    if label.trim().is_empty()
+        || label.chars().count() > MAX_LABEL_CHARS
+        || label.chars().any(char::is_control)
+    {
         return Err(invalid(
-            "expected a nonempty label of at most 128 bytes without control characters",
+            "expected a nonempty label of at most 128 characters without control characters",
         ));
     }
     Ok(())

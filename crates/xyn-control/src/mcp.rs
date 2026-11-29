@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use xyn_protocol::{MAX_MESSAGE_BYTES, ROUTES, tool_request};
 
-use crate::unix;
+use crate::{project::MAX_LABEL_CHARS, unix};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
@@ -165,7 +165,7 @@ fn tools() -> Vec<Value> {
 
 fn tool(route: &str) -> Value {
     let id = json!({"type": "string", "format": "uuid"});
-    let label = json!({"type": "string", "minLength": 1, "maxLength": 128});
+    let label = json!({"type": "string", "minLength": 1, "maxLength": MAX_LABEL_CHARS});
     let slot = json!({"type": "integer", "minimum": 0, "maximum": 65535});
     let (description, properties, required) = match route {
         "project.get" => ("Read the active project and revision", json!({}), json!([])),
@@ -250,7 +250,7 @@ fn port_schema(source: bool) -> Value {
     };
     let track = port("track", json!({"trackId": id}), &["trackId"]);
     if source {
-        return json!({"oneOf": [track, port("device", json!({"deviceId": {"type": "string", "minLength": 1, "maxLength": 128}}), &["deviceId"])]});
+        return json!({"oneOf": [track, port("device", json!({"deviceId": {"type": "string", "minLength": 1, "maxLength": MAX_LABEL_CHARS}}), &["deviceId"])]});
     }
     let plugin = |kind| {
         port(
