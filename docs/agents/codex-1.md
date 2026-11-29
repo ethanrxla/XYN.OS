@@ -178,6 +178,22 @@ The mock p95 was below the 50 ms guideline in all three runs.
 - Rust 1.99.1 passed formatting, Clippy with warnings denied, locked workspace build, and 37 locked workspace tests. The separate compressed FFmpeg fixture passed. Midly 0.5.3 carries the Unlicense.
 - Pending: Claude runs scripts/check and opens the stacked draft PR for architect review. Roll back by reverting the implementation commit. Chain 2 ends here.
 
+### Chain 21 done
+
+- Branch `codex/c1-render`, cut from main and fast-forwarded to `78e39f4` before the implementation commit `6ed380a`. Added `crates/xyn-render` and its workspace lockfile entry. The crate borrows shared decoded PCM through `Arc` and has no runtime dependencies. The already-locked allocation-counter dev dependency offers MIT-compatible terms.
+- The T08 reference renders exactly the configured frame count, with fixture samples below full scale and bit-identical output at block sizes 1, 64, 1000 and 8192. The T10 fixture routes an impulse through delays of 0, 64 and 1000 samples. It has zero samples of alignment error and sums to exactly 0.875 in each channel. The renderer includes compensation latency in its configured duration. Automation uses program frames, sends tap the post-insert signal, and default buses pass both channels at unity.
+- Rust 1.99.1 on x86-64 Codex Cloud passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo build --workspace --locked` and `cargo test --workspace --locked` (156 passed, zero failed, one FFmpeg fixture ignored by default). The run with `--include-ignored` passed all 157 tests. `cargo test -p xyn-render --locked --release` passed all 13 generated renderer fixtures, including zero measured allocations or frees during block processing.
+- Pending: Claude runs scripts/check and opens the draft PR for architect review. Live engine, hardware and integrated WAV delivery await their own verification. Roll back by reverting `6ed380a`. Block D ends here.
+
+#### Audio and streaming review
+
+Reproduced the eight prompt 20 findings on the merged block A/B code. Block E owns their fixes.
+
+- A generated untagged VBR MP3 with one second of 48 kHz noise followed by nine seconds of silence contained 418 MPEG frames (481,536 PCM frames). Both import and waveform cache returned 147,456 PCM frames. The fixture used FFmpeg libmp3lame quality 0 with `-write_xing 0`, and ffprobe counted the packets. A synthetic VBRI stream declared 49,536 PCM frames and accepted a copy with the last MPEG frame removed (48,384 PCM frames). Appending a matching ID3v2.4 header/footer caused the frame-extent scan to reject playable audio.
+- Float WAV output had a 16-byte format chunk and omitted the fact chunk. At both 16 and 24 bits, default dither lifted 27 of 256 input samples of −1.5 one code above the integer minimum.
+- After three seconds of silence and 50 ms of tone at 48 kHz, meter finish reported negative infinity for both momentary and short-term loudness.
+- A MIDI loop with a last note ending at tick 2880 and an end-of-track at tick 3840 round-tripped with the end moved to tick 2880. Short tempo and meter payloads were silently accepted.
+
 ### Chain 20 done
 
 - Branch `codex/c1-media-fixes`, based on main at `78e39f4`. Eight separate implementation commits from `c762f07` through `1e5efe2` fix MP3 import and waveform length, float WAV framing and clip saturation, final meter windows, and MIDI track duration and metadata validation.

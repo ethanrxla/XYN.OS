@@ -1135,6 +1135,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xyn-render"
+version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+]
+
+[[package]]
 name = "xyn-script"
 version = "0.0.0"
 dependencies = [
