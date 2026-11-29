@@ -421,13 +421,17 @@ pub struct WrongProducer;
 #[derive(Debug)]
 pub struct CaptureWorker<const SAMPLES: usize> {
     queue: Consumer<Block<SAMPLES>>,
-    shared: Arc<Shared>,
     geometry: Geometry,
     history: VecDeque<Block<SAMPLES>>,
     end_frame: u64,
     stats: CaptureStats,
     disconnect: Option<Disconnect>,
     generation: u128,
+    // Declared last on purpose: fields drop in declaration order, so the budget
+    // reservation inside `shared` is released only after `queue` and `history`
+    // have freed their memory. Moving this field up lets a new source reuse the
+    // budget while this worker's history is still allocated.
+    shared: Arc<Shared>,
 }
 
 impl<const SAMPLES: usize> CaptureWorker<SAMPLES> {
