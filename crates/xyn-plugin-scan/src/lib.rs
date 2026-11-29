@@ -10,6 +10,7 @@
 
 pub mod discovery;
 pub mod queue;
+pub mod state;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -32,7 +33,7 @@ use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
     process::{Pid, Signal, kill_process_group},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -52,7 +53,7 @@ impl Default for Limits {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Format {
     #[serde(rename = "VST3")]
     Vst3,
@@ -62,7 +63,7 @@ pub enum Format {
     Clap,
 }
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub vendor: String,
@@ -73,7 +74,7 @@ pub struct Manifest {
     pub parameters: Vec<Parameter>,
 }
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Parameter {
     pub id: String,
@@ -83,21 +84,21 @@ pub struct Parameter {
     pub default: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Output {
     Stdout,
     Stderr,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Failure {
     Timeout,
     Crash { signal: i32 },
     BadExit { code: i32 },
     OutputOverflow { stream: Output, limit: usize },
     BadManifest,
-    StartChild(io::ErrorKind),
-    ProcessIo(io::ErrorKind),
+    StartChild(#[serde(with = "state::error_kind")] io::ErrorKind),
+    ProcessIo(#[serde(with = "state::error_kind")] io::ErrorKind),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -414,6 +415,12 @@ fn decode_manifest(bytes: &[u8]) -> Result<Manifest, Failure> {
         return Err(Failure::BadManifest);
     }
     let manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| Failure::BadManifest)?;
+    valid_manifest(&manifest)
+        .then_some(manifest)
+        .ok_or(Failure::BadManifest)
+}
+
+fn valid_manifest(manifest: &Manifest) -> bool {
     let valid_text =
         |s: &str| !s.trim().is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control);
     let strings = [
@@ -423,7 +430,7 @@ fn decode_manifest(bytes: &[u8]) -> Result<Manifest, Failure> {
         &manifest.version,
     ];
     let mut ids = HashSet::new();
-    if strings.into_iter().any(|s| !valid_text(s))
+    !(strings.into_iter().any(|s| !valid_text(s))
         || manifest.parameters.iter().any(|p| {
             !valid_text(&p.id)
                 || !valid_text(&p.name)
@@ -433,11 +440,7 @@ fn decode_manifest(bytes: &[u8]) -> Result<Manifest, Failure> {
                 || !p.default.is_finite()
                 || p.min > p.default
                 || p.default > p.max
-        })
-    {
-        return Err(Failure::BadManifest);
-    }
-    Ok(manifest)
+        }))
 }
 
 #[cfg(test)]

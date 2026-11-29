@@ -7,7 +7,11 @@ use std::{
     sync::Arc,
 };
 
-use crate::{Failure, Manifest, StartError, Status, Supervisor, discovery::ContentHash};
+use crate::{
+    Failure, Manifest, StartError, Status, Supervisor,
+    discovery::ContentHash,
+    state::{Entry, Invalid, SavedStatus, Snapshot},
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -161,6 +165,74 @@ impl ScanQueue {
             }
             break;
         }
+    }
+
+    /// Snapshot persisted job state in O(jobs + manifest bytes). Store remaining
+    /// delay so a different process can restore against its own monotonic clock.
+    pub fn snapshot(&self) -> Snapshot {
+        let entries = self
+            .jobs
+            .iter()
+            .filter_map(|(path, job)| {
+                let state = match &job.status {
+                    QueueStatus::Waiting { attempts, ready_at } => SavedStatus::Waiting {
+                        attempts: *attempts,
+                        remaining_ms: ready_at.saturating_sub(self.now),
+                    },
+                    QueueStatus::Running { attempts } => SavedStatus::Waiting {
+                        attempts: *attempts,
+                        remaining_ms: 0,
+                    },
+                    QueueStatus::Succeeded(manifest) => {
+                        SavedStatus::KnownGood((**manifest).clone())
+                    }
+                    QueueStatus::Quarantined { attempts, reason } => SavedStatus::Quarantined {
+                        attempts: *attempts,
+                        reason: reason.clone(),
+                    },
+                    QueueStatus::Cancelled | QueueStatus::StartFailed(_) => return None,
+                };
+                Some(Entry {
+                    path: path.clone(),
+                    hash: job.hash,
+                    state,
+                })
+            })
+            .collect();
+        Snapshot { entries }
+    }
+
+    /// Restore an empty queue in O(jobs log jobs + manifest bytes).
+    pub fn restore(&mut self, snapshot: Snapshot, now_ms: u64) -> Result<(), Invalid> {
+        if !self.jobs.is_empty() || snapshot.entries.len() > self.limits.max_jobs {
+            return Err(Invalid::InvalidEntry);
+        }
+        snapshot.validate()?;
+        self.now = now_ms;
+        for Entry { path, hash, state } in snapshot.entries {
+            let status = match state {
+                SavedStatus::Waiting {
+                    attempts,
+                    remaining_ms,
+                } if attempts < self.limits.max_attempts => {
+                    self.waiting.push_back(path.clone());
+                    QueueStatus::Waiting {
+                        attempts,
+                        ready_at: now_ms.saturating_add(remaining_ms),
+                    }
+                }
+                SavedStatus::Waiting { attempts, .. } => QueueStatus::Quarantined {
+                    attempts,
+                    reason: Failure::ProcessIo(std::io::ErrorKind::Interrupted),
+                },
+                SavedStatus::KnownGood(manifest) => QueueStatus::Succeeded(Arc::new(manifest)),
+                SavedStatus::Quarantined { attempts, reason } => {
+                    QueueStatus::Quarantined { attempts, reason }
+                }
+            };
+            self.jobs.insert(path, Job { hash, status });
+        }
+        Ok(())
     }
 
     fn complete(&mut self, path: PathBuf) {

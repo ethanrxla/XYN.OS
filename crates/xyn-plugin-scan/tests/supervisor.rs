@@ -450,3 +450,66 @@ fn queue_submit_is_responsive_during_hang_and_attempt_budget_bounds_batch() {
         matches!(queue.status(&next), Some(QueueStatus::Succeeded(_))).then_some(())
     });
 }
+
+#[test]
+fn persisted_queue_restores_backoff_known_good_and_hash_keyed_quarantine() {
+    use xyn_plugin_scan::{
+        queue::{Limits, QueueStatus, ScanQueue, Submit},
+        state::Snapshot,
+    };
+    let dir = Directory::new();
+    let limits = Limits {
+        max_jobs: 5,
+        max_attempts: 2,
+        initial_backoff_ms: 100,
+        max_backoff_ms: 100,
+        batch_attempt_budget: 10,
+    };
+    let mut queue = ScanQueue::new(supervisor(Duration::from_secs(5)), limits);
+    let crash = dir.fixture("crash");
+    let malformed = dir.fixture("garbage");
+    let okay = dir.fixture("success");
+    for (path, hash) in [(&crash, [1; 32]), (&malformed, [2; 32]), (&okay, [3; 32])] {
+        assert_eq!(queue.submit(path.clone(), hash), Submit::Accepted);
+    }
+    eventually(|| {
+        queue.poll(30);
+        (matches!(queue.status(&okay), Some(QueueStatus::Succeeded(_)))
+            && matches!(
+                queue.status(&crash),
+                Some(QueueStatus::Waiting { attempts: 1, .. })
+            ))
+        .then_some(())
+    });
+    queue.poll(50);
+    queue.snapshot().save(&dir.0).unwrap();
+    let loaded = Snapshot::load(&dir.0).unwrap();
+    assert!(loaded.warning.is_none());
+    assert_eq!(loaded.snapshot, queue.snapshot());
+    let mut restored = ScanQueue::new(supervisor(Duration::from_secs(5)), limits);
+    restored.restore(loaded.snapshot, 1000).unwrap();
+    assert_eq!(
+        restored.status(&crash),
+        Some(&QueueStatus::Waiting {
+            attempts: 1,
+            ready_at: 1080
+        })
+    );
+    assert!(matches!(
+        restored.status(&okay),
+        Some(QueueStatus::Succeeded(_))
+    ));
+    assert_eq!(
+        restored.submit(malformed.clone(), [2; 32]),
+        Submit::Quarantined
+    );
+    fs::write(&malformed, "success").unwrap();
+    assert_eq!(
+        restored.submit(malformed.clone(), [4; 32]),
+        Submit::Accepted
+    );
+    eventually(|| {
+        restored.poll(1001);
+        matches!(restored.status(&malformed), Some(QueueStatus::Succeeded(_))).then_some(())
+    });
+}
