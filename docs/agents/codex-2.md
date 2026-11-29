@@ -120,3 +120,9 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 158 locked workspace tests passed. The separately invoked ffmpeg fixture test passed too. Checked all four scope permissions on native and MCP, 24 generated transaction sequences, stale and over-budget preview, and the CLI golden output.
 - The optional TUI pseudo-terminal smoke test timed out waiting for resize redraw. The same timeout also occurred at the starting TUI head. Block D leaves terminal handling for the later TUI work.
 - No dependency or licence changes. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Revert the implementation to roll back. Stopped at the end of block D.
+
+### Chain 24 done
+
+- Fixed indexed mixer automation and bus-only name resolution on  at . Fixed insert paging, clamped no-op gains, status clipping and resize event initialization on  at . Merged forward through events at  and scopes at .
+- All five review tests reproduced before their fixes and pass afterward. Formatting, Clippy with warnings denied and locked build/tests passed on CLI parity (117), TUI (120), events (157) and scopes (162). The Linux pseudo-terminal test passed. One ffmpeg codec test is opt-in on the two branches containing the full workspace.
+- No dependency or licence changes. Pending: Claude runs `scripts/check`. Roll back with Git reverts on the feature branches.
