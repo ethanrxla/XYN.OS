@@ -1,8 +1,8 @@
 Effort: high (block G4, prompt 20c)
 
-# 20c: #62 test build break, oversized bundles in discovery, and a correlation fix on #63
+# 20c: #62 test build break, oversized bundles in discovery, a correlation fix on #63, and a clock rate fix on #65
 
-Run this after 20b. Items 0 and 1 go on `codex/c3-review-fixes` (#62), item 2 on `codex/c3-lab-measure` (#63), one commit per item with its test, then merge forward to the stack tip in order: `codex/c3-lab-measure`, `codex/c3-validator`, `codex/c3-trace-stats`, `codex/c3-recall-consent`, `codex/c3-recall-timeline`, `codex/c3-patch-destinations`, `codex/c3-lab-contracts`. Push each. Never rebase or force-push. Run the suite under `umask 022`. Each test must fail before its fix and pass after. Run `cargo test --workspace --locked` before every push: you can't run Nix, but cargo test catches a test target that doesn't compile.
+Run this after 20b. Items 0 and 1 go on `codex/c3-review-fixes` (#62), item 2 on `codex/c3-lab-measure` (#63), item 3 on `codex/c3-trace-stats` (#65), one commit per item with its test, then merge forward to the stack tip in order: `codex/c3-lab-measure`, `codex/c3-validator`, `codex/c3-trace-stats`, `codex/c3-recall-consent`, `codex/c3-recall-timeline`, `codex/c3-patch-destinations`, `codex/c3-lab-contracts`. Push each. Never rebase or force-push. Run the suite under `umask 022`. Each test must fail before its fix and pass after. Run `cargo test --workspace --locked` before every push: you can't run Nix, but cargo test catches a test target that doesn't compile.
 
 ## Do first: #62's lib tests don't compile
 
@@ -18,4 +18,8 @@ Regression: three 180 MiB resources plus a small module in one VST3 bundle, next
 
 2. Confirm first. In `correlation` (about lines 188-191), with per-lag overlap from 20b and a two-frame minimum, a lag near the end of the capture is scored on a short fragment. A perfect two-frame tail match (score 1.0) can then beat the true lag scored over the whole fixture (for example 0.987 after the plugin reshapes the waveform), so the report shows a false latency mismatch. Devin's example: input `[1,-1,0.5,0.25]`, capture `[0,1,-1,0.25,0.25,1,-1]`, max lag 5, real delay 1, and the report says 5. Score every eligible lag against the same signal-bearing reference window, and skip lags whose captured output can't cover that window. Keep the work cap. Add that example as a regression.
 
-Done when: items 0 to 2 are done or skipped with a reason, each test fails before its fix and passes after, `scripts/check` passes on each branch you touched (or say in the notes file that Nix isn't available and which cargo tests you ran), and all eight branches are merged forward and pushed. Then stop.
+## #65 `codex/c3-trace-stats` (`stats.rs`)
+
+3. Confirm first. The 20b fix that keeps latency out of the quantum now drops the rate too. In `stats.rs` (about line 328) and `parse_profiler` (about lines 398-409), the driver's sample rate is copied from the clock only when the quantum can also be computed from the duration, so a clock with rate 1/48000 and no duration (the `profiler-partial-clock` fixture) records no rate. Set the rate from a valid clock rate on its own, and leave the quantum unset when the duration is missing. Change the partial-clock test (`tests/stats.rs`, about lines 173-185) to expect rate `Some(48_000)` and quantum `None`.
+
+Done when: items 0 to 3 are done or skipped with a reason, item 0's compile fix reaches every branch that merges `codex/c3-review-fixes` (#64 is already red from it), each test fails before its fix and passes after, `scripts/check` passes on each branch you touched (or say in the notes file that Nix isn't available and which cargo tests you ran), and all eight branches are merged forward and pushed. Then stop.
