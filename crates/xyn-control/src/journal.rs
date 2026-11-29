@@ -10,10 +10,11 @@ use crate::{
     checkpoint,
     project::{Project, error},
     session::check_snapshot,
-    storage::{MAX_JOURNAL_BYTES, ProjectFileAccess},
+    storage::{MAX_CHECKPOINT_BYTES, MAX_JOURNAL_BYTES, ProjectFileAccess},
 };
 
 const MAX_RECORDS: usize = 4096;
+const MAX_RECORD_BYTES: usize = MAX_CHECKPOINT_BYTES + 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -122,7 +123,7 @@ impl Journal {
     }
 
     /// O(edit bytes) plus one bounded checksum and serialization. Run before engine apply.
-    pub fn prepare(&self, revision: u64, edit: Edit<&Value>) -> Result<Vec<u8>, Error> {
+    pub fn prepare(&self, revision: u64, edit: Edit<&Project>) -> Result<Vec<u8>, Error> {
         if self.write_failed {
             return Err(error(
                 ErrorCode::IoError,
@@ -142,7 +143,7 @@ impl Journal {
         let mut bytes = format!("{:08x} ", checksum(&json)).into_bytes();
         bytes.extend(json);
         bytes.push(b'\n');
-        if self.bytes + bytes.len() > MAX_JOURNAL_BYTES {
+        if bytes.len() > MAX_RECORD_BYTES || self.bytes + bytes.len() > MAX_JOURNAL_BYTES {
             return Err(journal_full());
         }
         Ok(bytes)
@@ -236,6 +237,7 @@ impl Journal {
         if record.previous_revision != self.revision || record.revision <= self.revision {
             return Err("revision chain is broken".into());
         }
+        let history_replacement = !matches!(&record.edit, Edit::Commands { .. });
         let staged = match record.edit {
             Edit::Commands { commands } => replay_edits(project, commands),
             Edit::Undo {
@@ -248,7 +250,12 @@ impl Journal {
             } => checkpoint::decode_project(project, schema_version),
         }
         .map_err(|err| format!("invalid model edit: {}", err.message))?;
-        check_snapshot(&staged).map_err(|err| err.message)?;
+        if history_replacement {
+            checkpoint::check_history_size(&staged)
+        } else {
+            check_snapshot(&staged)
+        }
+        .map_err(|err| err.message)?;
         Ok((staged, record.revision))
     }
 }
@@ -292,6 +299,9 @@ fn covered_by_checkpoint(
 
 /// O(record bytes). Verify raw bytes before deserializing.
 fn decode_line(line: &[u8]) -> Result<Record<Value>, String> {
+    if line.len() > MAX_RECORD_BYTES {
+        return Err("journal record exceeds size limit".into());
+    }
     let line = line.strip_suffix(b"\n").ok_or("incomplete record")?;
     let (sum, body) = line.split_at_checked(9).ok_or("missing checksum")?;
     let sum = sum.strip_suffix(b" ").ok_or("invalid checksum separator")?;

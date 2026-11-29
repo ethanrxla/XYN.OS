@@ -2339,3 +2339,297 @@ fn near_limit_legacy_checkpoint_opens_and_model_and_latency_can_be_read() {
     }
     assert_eq!(serde_json::from_str::<Value>(&encoded).unwrap(), snapshot);
 }
+
+fn large_legacy_file(folder: &std::path::Path) -> Vec<u8> {
+    let mut tracks = serde_json::Map::new();
+    for track in 0..64 {
+        let id = format!("00000000-0000-4000-8000-{:012}", track + 1);
+        let chain: Vec<_> = (0..16)
+            .map(|slot| format!("00000000-0000-4000-8000-{:012}", 1000 + 16 * track + slot))
+            .collect();
+        let effects: serde_json::Map<_, _> = chain
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    json!({"pluginId":"fixture","bypass":false,"parameters":{}}),
+                )
+            })
+            .collect();
+        tracks.insert(id, json!({"name":"Legacy","armed":false,"gainDb":0.0,"effects":effects,"effectChain":chain}));
+    }
+    let mut document =
+        json!({"schemaVersion":2,"project":{"tracks":tracks,"routes":{},"patterns":{},"clips":{}}});
+    let mut remaining = MAX_MESSAGE_BYTES - 80 - serde_json::to_vec(&document).unwrap().len();
+    'tracks: for track in document["project"]["tracks"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        for effect in track["effects"].as_object_mut().unwrap().values_mut() {
+            let params = effect["parameters"].as_object_mut().unwrap();
+            for i in 0..4 {
+                let overhead = 8 + usize::from(!params.is_empty());
+                if remaining < overhead {
+                    break 'tracks;
+                }
+                let extra = (remaining - overhead).min(496);
+                let name = format!("{i}{}{}", "🎛".repeat(extra / 4), "a".repeat(extra % 4));
+                let growth = serde_json::to_vec(&json!({(&name):0.5})).unwrap().len() - 2
+                    + usize::from(!params.is_empty());
+                if growth > remaining {
+                    break 'tracks;
+                }
+                params.insert(name, 0.5.into());
+                remaining -= growth;
+            }
+        }
+    }
+    let bytes = serde_json::to_vec(&document).unwrap();
+    assert!(bytes.len() <= MAX_MESSAGE_BYTES && bytes.len() > MAX_MESSAGE_BYTES - 120);
+    fs::write(folder.join("big.json"), &bytes).unwrap();
+    bytes
+}
+
+fn paged_model(session: &mut Session<MockEngine>) -> Value {
+    let first = invoke(session, "model", "project.get", json!({}));
+    let mut page = first.result.unwrap();
+    if page.get("projectChunks").is_none() {
+        return page;
+    }
+    let mut document = String::new();
+    loop {
+        for chunk in page["projectChunks"].as_array().unwrap() {
+            document.push_str(chunk.as_str().unwrap());
+        }
+        let Some(cursor) = page["nextCursor"].as_u64() else {
+            return serde_json::from_str(&document).unwrap();
+        };
+        page = session
+            .dispatch(tool_request(
+                "continuation".into(),
+                "project.get".into(),
+                json!({"cursor":cursor}),
+                Some(first.revision),
+            ))
+            .result
+            .unwrap();
+    }
+}
+
+#[test]
+fn large_legacy_checkpoint_saves_and_reopens_without_losing_model_data() {
+    use xyn_control::storage::RootedProjectStore;
+    let directory = TestDirectory::new();
+    fs::create_dir(&directory.0).unwrap();
+    large_legacy_file(&directory.0);
+    let new_session = || {
+        Session::new(MockEngine::default())
+            .with_project_store(RootedProjectStore::new(&directory.0).unwrap())
+    };
+    let mut session = new_session();
+    applied(
+        invoke(
+            &mut session,
+            "legacy",
+            "project.open",
+            json!({"path":"big.json"}),
+        ),
+        1,
+    );
+    let expected = paged_model(&mut session);
+    assert_eq!(expected["tracks"].as_object().unwrap().len(), 65);
+    applied(
+        invoke(
+            &mut session,
+            "save",
+            "project.save",
+            json!({"path":"copy.json"}),
+        ),
+        1,
+    );
+    assert!(fs::metadata(directory.0.join("copy.json")).unwrap().len() > MAX_MESSAGE_BYTES as u64);
+    drop(session);
+    let mut session = new_session();
+    applied(
+        invoke(
+            &mut session,
+            "copy",
+            "project.open",
+            json!({"path":"copy.json"}),
+        ),
+        1,
+    );
+    let actual = paged_model(&mut session);
+    for key in ["tracks", "routes", "sends"] {
+        assert_eq!(actual[key], expected[key]);
+    }
+    fs::write(
+        directory.0.join("over.json"),
+        vec![b' '; 2 * MAX_MESSAGE_BYTES + 1],
+    )
+    .unwrap();
+    failed(
+        invoke(
+            &mut session,
+            "over",
+            "project.open",
+            json!({"path":"over.json"}),
+        ),
+        ErrorCode::LoadFailed,
+        1,
+    );
+}
+
+#[test]
+fn acknowledged_paged_undo_and_redo_survive_writable_recovery() {
+    use xyn_control::storage::RootedProjectStore;
+    let directory = TestDirectory::new();
+    fs::create_dir(&directory.0).unwrap();
+    large_legacy_file(&directory.0);
+    let track = "00000000-0000-4000-8000-000000000001";
+    let journal = directory.0.join(".xyn-journals/big.json");
+    let open = |session: &mut Session<MockEngine>| {
+        invoke(session, "open", "project.open", json!({"path":"big.json"}))
+    };
+    let new_session = || {
+        Session::new(MockEngine::default())
+            .with_project_store(RootedProjectStore::new(&directory.0).unwrap())
+    };
+    let mut session = new_session();
+    applied(open(&mut session), 1);
+    assert!(
+        invoke(&mut session, "page", "project.get", json!({}))
+            .result
+            .unwrap()["projectChunks"]
+            .is_array()
+    );
+    applied(
+        invoke(
+            &mut session,
+            "drop",
+            "track.remove",
+            json!({"trackId":track}),
+        ),
+        2,
+    );
+    applied(invoke(&mut session, "undo", "project.undo", json!({})), 3);
+    let prefix = fs::read(&journal).unwrap();
+    drop(session);
+    let mut session = new_session();
+    applied(open(&mut session), 3);
+    assert!(paged_model(&mut session)["tracks"].get(track).is_some());
+    assert_eq!(fs::read(&journal).unwrap(), prefix);
+    applied(
+        invoke(
+            &mut session,
+            "drop-2",
+            "track.remove",
+            json!({"trackId":track}),
+        ),
+        4,
+    );
+    applied(invoke(&mut session, "undo-2", "project.undo", json!({})), 5);
+    applied(invoke(&mut session, "redo-2", "project.redo", json!({})), 6);
+    applied(
+        invoke(
+            &mut session,
+            "edit",
+            "track.set",
+            json!({"trackId":"00000000-0000-4000-8000-000000000002","gainDb":-10}),
+        ),
+        7,
+    );
+    let full = fs::read(&journal).unwrap();
+    drop(session);
+    let mut session = new_session();
+    applied(open(&mut session), 7);
+    let model = paged_model(&mut session);
+    assert!(model["tracks"].get(track).is_none());
+    assert_eq!(
+        model["tracks"]["00000000-0000-4000-8000-000000000002"]["gainDb"],
+        -10.0
+    );
+    assert_eq!(fs::read(&journal).unwrap(), full);
+}
+
+#[test]
+fn malformed_checkpoint_shapes_preserve_active_history_and_engine() {
+    use xyn_control::storage::RootedProjectStore;
+    let directory = TestDirectory::new();
+    fs::create_dir(&directory.0).unwrap();
+    let mock = MockEngine::default();
+    let restores = mock.restored.clone();
+    let mut session =
+        Session::new(mock).with_project_store(RootedProjectStore::new(&directory.0).unwrap());
+    applied(
+        invoke(
+            &mut session,
+            "seed",
+            "track.create",
+            json!({"trackId":DRUMS,"name":"Drums"}),
+        ),
+        1,
+    );
+    applied(
+        invoke(
+            &mut session,
+            "save",
+            "project.save",
+            json!({"path":"good.json"}),
+        ),
+        1,
+    );
+    let before = paged_model(&mut session);
+    let current: Value =
+        serde_json::from_slice(&fs::read(directory.0.join("good.json")).unwrap()).unwrap();
+    let array: Vec<_> = [
+        "tracks",
+        "patterns",
+        "clips",
+        "routes",
+        "sends",
+        "assets",
+        "audioClips",
+        "tempoMap",
+        "automationLanes",
+    ]
+    .into_iter()
+    .filter_map(|key| current["project"].get(key).cloned())
+    .collect();
+    let version = &current["schemaVersion"];
+    let original = serde_json::to_string(&current).unwrap();
+    let duplicate = original.replacen(
+        "\"tracks\":{",
+        &format!(
+            "\"tracks\":{{\"{DRUMS}\":{},",
+            current["project"]["tracks"][DRUMS]
+        ),
+        1,
+    );
+    for (case, content) in [
+        (
+            "old-array",
+            r#"{"schemaVersion":1,"project":[{},{}]}"#.into(),
+        ),
+        (
+            "new-array",
+            json!({"schemaVersion":version,"revision":1,"project":array}).to_string(),
+        ),
+        ("duplicate", duplicate),
+    ] {
+        fs::write(directory.0.join("bad.json"), content).unwrap();
+        failed(
+            invoke(
+                &mut session,
+                case,
+                "project.open",
+                json!({"path":"bad.json"}),
+            ),
+            ErrorCode::LoadFailed,
+            1,
+        );
+        assert_eq!(paged_model(&mut session), before);
+        assert!(restores.borrow().is_empty());
+    }
+}

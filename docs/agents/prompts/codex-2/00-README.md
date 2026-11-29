@@ -12,9 +12,10 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 | --- | --- | --- | --- |
 | A | xhigh | 15, 16 | next |
 | B | high | 16a, 16b, 17, 18, 19 | not started |
+| B2 | high | 16c | not started |
 | C | medium | 20, 21 | not started |
 
-16a fixes Devin's review findings on 15 and runs first in block B, then 16b fixes the writer-lock race that fails `scripts/check` on 16, both on 16's branch, after merging `origin/codex/c2-mixer-buses` in. No prompt is out of its block. 20 needs 15, 17 and 18, and 21 needs 14; each runs after what it needs. The effort is also the first line of each prompt file.
+16a fixes Devin's review findings on 15 and runs first in block B, then 16b fixes the writer-lock race that fails `scripts/check` on 16, both on 16's branch, after merging `origin/codex/c2-mixer-buses` in. 16c fixes Devin's findings on 16a and 16b; it runs on its own after 19, at the same effort, then merges forward into 17 to 19. No prompt is out of its block. 20 needs 15, 17 and 18, and 21 needs 14; each runs after what it needs. The effort is also the first line of each prompt file.
 
 ## How to run the chain
 
