@@ -18,6 +18,9 @@ use crate::storage::{ProjectFileAccess, ProjectStore, validate_path};
 const MAX_ERROR_MESSAGE_BYTES: usize = 512;
 const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
+const SNAPSHOT_ENVELOPE_RESERVE: usize = 1024;
+const PAGE_BYTES: usize = 128 * 1024;
+const PAGE_STRING_BYTES: usize = 4096;
 
 /// Engine adapter called exclusively on the control thread.
 pub trait EngineControl {
@@ -161,7 +164,10 @@ impl<E: EngineControl> Session<E> {
             Ok(command) => command,
             Err(err) => return self.failed(request.request_id, err),
         };
-        let is_query = matches!(command, Command::ProjectGet(_) | Command::FxParameters(_));
+        let is_query = matches!(
+            command,
+            Command::ProjectGet(_) | Command::MixerLatency(_) | Command::FxParameters(_)
+        );
         if !is_query
             && serde_json::to_vec(&request).map_or(true, |bytes| bytes.len() > MAX_RECEIPT_BYTES)
         {
@@ -208,16 +214,34 @@ impl<E: EngineControl> Session<E> {
                 "refresh the project snapshot",
             ));
         }
-        if matches!(command, Command::ProjectGet(_)) {
+        if let Command::ProjectGet(args) = command {
+            if args.cursor.is_some() && request.expected_revision.is_none() {
+                return Err(error(
+                    ErrorCode::InvalidArgument,
+                    "expectedRevision is required when fetching a page",
+                ));
+            }
             let mut snapshot = project_payload(&self.project)?;
             let (undo, redo) = self.history.depth();
             snapshot["undoDepth"] = undo.into();
             snapshot["redoDepth"] = redo.into();
-            snapshot["mixerLatency"] = self
+            snapshot["masterTrackId"] = self.project.master_track_id().into();
+            snapshot["transport"] = serde_json::json!(self.transport);
+            let encoded = serde_json::to_string(&snapshot)
+                .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
+            if args.cursor.is_none()
+                && encoded.len() <= MAX_MESSAGE_BYTES - SNAPSHOT_ENVELOPE_RESERVE
+            {
+                return Ok(Some(snapshot));
+            }
+            return snapshot_page(&encoded, args.cursor.unwrap_or_default()).map(Some);
+        }
+
+        if matches!(command, Command::MixerLatency(_)) {
+            let latency = self
                 .project
                 .mixer_latency(|instance| self.engine.plugin_latency_samples(instance));
-            snapshot["transport"] = serde_json::json!(self.transport);
-            return Ok(Some(snapshot));
+            return Ok(Some(latency));
         }
 
         if let Command::FxParameters(instance) = command {
@@ -332,7 +356,6 @@ impl<E: EngineControl> Session<E> {
                 let (project, revision) = checkpoint::decode(&checkpoint)?;
                 let recovered =
                     Journal::for_checkpoint(&checkpoint, revision).recover(project, &bytes);
-                check_snapshot(&recovered.project)?;
                 session
                     .engine
                     .restore_project(&project_payload(&recovered.project)?)?;
@@ -623,28 +646,37 @@ fn indexed_error(index: usize, err: Error) -> Error {
 }
 
 pub(crate) fn check_snapshot(staged: &Project) -> Result<(), Error> {
-    // Keep an accepted project small enough to retrieve as a single native response.
-    let mut payload = project_payload(staged)?;
-    // Reserve the worst wire width for every derived sample count. The engine can
-    // change a latency after the edit, so current timings cannot set this bound.
-    let mut latency = staged.mixer_latency(|_| 0);
-    reserve_latency_width(&mut latency);
-    payload["mixerLatency"] = latency;
-    if serde_json::to_vec(&payload).map_or(true, |bytes| bytes.len() > MAX_MESSAGE_BYTES - 4096) {
+    if serde_json::to_vec(&project_payload(staged)?).map_or(true, |bytes| {
+        bytes.len() > MAX_MESSAGE_BYTES - SNAPSHOT_ENVELOPE_RESERVE
+    }) {
         return Err(error(
             ErrorCode::ResourceLimit,
-            "project snapshot exceeds response limit",
+            "project snapshot exceeds size limit",
         ));
     }
     Ok(())
 }
 
-fn reserve_latency_width(value: &mut Value) {
-    match value {
-        Value::Object(fields) => fields.values_mut().for_each(reserve_latency_width),
-        Value::Number(_) => *value = u64::MAX.into(),
-        _ => {}
+/// O(page bytes), after serialization. Each string is cut at a UTF-8 boundary.
+fn snapshot_page(encoded: &str, cursor: usize) -> Result<Value, Error> {
+    if cursor >= encoded.len() || !encoded.is_char_boundary(cursor) {
+        return Err(error(
+            ErrorCode::InvalidArgument,
+            "invalid project page cursor",
+        ));
     }
+    let end = encoded.floor_char_boundary((cursor + PAGE_BYTES).min(encoded.len()));
+    let mut chunks = Vec::new();
+    let mut start = cursor;
+    while start < end {
+        let next = encoded.floor_char_boundary((start + PAGE_STRING_BYTES).min(end));
+        chunks.push(&encoded[start..next]);
+        start = next;
+    }
+    Ok(serde_json::json!({
+        "projectChunks": chunks,
+        "nextCursor": (end < encoded.len()).then_some(end)
+    }))
 }
 
 // The frame writer serializes the Value in Response. Measure that same

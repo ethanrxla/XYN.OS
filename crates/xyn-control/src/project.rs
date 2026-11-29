@@ -126,6 +126,15 @@ fn require_space(count: usize, limit: usize) -> Result<(), Error> {
 }
 
 impl Project {
+    /// O(tracks) to find the validated project's single master.
+    pub(crate) fn master_track_id(&self) -> &str {
+        self.tracks
+            .iter()
+            .find(|(_, track)| track.kind == TrackKind::Master)
+            .expect("validated project has a master")
+            .0
+    }
+
     /// O(tracks) in the worst case, on the control thread.
     pub(crate) fn has_armed_track(&self) -> bool {
         self.tracks.values().any(|track| track.armed)
@@ -138,6 +147,7 @@ impl Project {
     pub(crate) fn apply(&mut self, command: &Command) -> Result<(), Error> {
         match command {
             Command::ProjectGet(_)
+            | Command::MixerLatency(_)
             | Command::ProjectSave(_)
             | Command::ProjectOpen(_)
             | Command::ProjectUndo(_)

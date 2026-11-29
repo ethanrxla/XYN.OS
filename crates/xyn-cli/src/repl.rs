@@ -95,8 +95,12 @@ impl Completions {
         else {
             return;
         };
-        for name in tracks.values().filter_map(|track| track["name"].as_str()) {
-            self.tracks.insert(quoted(name));
+        for track in tracks.values() {
+            if track["kind"] == "master" {
+                self.tracks.insert("master".into());
+            } else if let Some(name) = track["name"].as_str() {
+                self.tracks.insert(quoted(name));
+            }
         }
     }
 }
