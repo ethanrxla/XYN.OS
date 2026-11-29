@@ -18,7 +18,10 @@ use std::{
     io::{self, Read},
     os::{
         fd::AsFd,
-        unix::process::{CommandExt, ExitStatusExt},
+        unix::{
+            fs::PermissionsExt,
+            process::{CommandExt, ExitStatusExt},
+        },
     },
     path::{Component, Path, PathBuf},
     process::{Child, ExitStatus, Stdio},
@@ -416,6 +419,14 @@ fn nonblocking(pipe: &impl AsFd) -> Result<(), Failure> {
     apply().map_err(|error| Failure::ProcessIo(io::Error::from(error).kind()))
 }
 
+fn private_tempdir() -> Result<tempfile::TempDir, Failure> {
+    tempfile::Builder::new()
+        .prefix("xyn-scan-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .map_err(|error| Failure::StartChild(error.kind()))
+}
+
 /// O(stdout + stderr) child output work, bounded by the two configured limits.
 /// The timeout starts before spawn, and the worker checks it at least every poll.
 fn run(
@@ -434,14 +445,11 @@ fn run(
     let scanner = scanner
         .canonicalize()
         .map_err(|error| Failure::StartChild(error.kind()))?;
-    let work = tempfile::Builder::new()
-        .prefix("xyn-scan-")
-        .tempdir()
-        .map_err(|error| Failure::StartChild(error.kind()))?;
+    let work = private_tempdir()?;
     let staged = attempt
         .expected
         .map(|expected| {
-            let dir = tempfile::tempdir().map_err(|e| Failure::StartChild(e.kind()))?;
+            let dir = private_tempdir()?;
             let (path, hash) =
                 discovery::stage(&attempt.path, dir.path()).map_err(|_| Failure::Changed)?;
             if hash != expected {
