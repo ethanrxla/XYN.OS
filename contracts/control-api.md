@@ -60,7 +60,7 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 ### Project files
 
-The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. Checkpoint reads and writes allow 4 MiB plus 256 bytes.
+The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. Checkpoint reads and writes allow 4 MiB plus 284 bytes.
 
 Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 9` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
@@ -294,7 +294,7 @@ Native graph commands address the master by `masterTrackId` like other UUID endp
 
 ### Checkpoint and history size
 
-The checkpoint file limit is 4 MiB plus 256 bytes. The 256 bytes cover the
+The checkpoint file limit is 4 MiB plus 284 bytes. The 256 bytes cover the
 schema version, revision and full journal coverage metadata, including their
 largest encoded values. Reads, encoding and atomic writes use this file
 limit. A file above the limit fails open with `LOAD_FAILED`. Reading and
@@ -305,7 +305,7 @@ or engine restore. Parsing takes O(file bytes + object-key lookups) and linear
 space within the input bound.
 
 Open, single edits, transactions, undo, redo and journal replay use the same
-2 MiB content limit for the canonical project model. The physical file
+2 MiB of canonical project content plus 28 bytes for the empty scene fields. The physical file
 budget separately covers the 48 fixed bytes per stable note ID. The size check takes O(model
 bytes). Open checks the model after migration and validation, before restoring
 the engine or repairing the journal. Read-only open follows the same rule.
@@ -393,7 +393,7 @@ deadlines. The native service keeps mutation receipts only for requests that fit
 16 KiB cap so the full supported numeric point arrays fit. Transactions retain
 their 8192-byte cap. Paths are root-relative and limited to 4096 bytes.
 
-Project open reads at most 4 MiB plus 257 bytes for the checkpoint, and 32 MiB plus one
+Project open reads at most 4 MiB plus 285 bytes for the checkpoint, and 32 MiB plus one
 byte for the journal. These bounds include one extra byte to detect an oversized file.
 A journal accepts at most 4096 records, each at most the checkpoint file
 limit plus 1024 bytes with checksum and metadata. It applies the same structural JSON limits per

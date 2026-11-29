@@ -348,3 +348,66 @@ fn scenes_are_saved_and_migrated_separately_from_launch_state() {
     drop(session);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn schema_eight_at_the_legacy_limit_accepts_empty_scene_metadata() {
+    const LEGACY_LIMIT: usize = 2 * 1024 * 1024;
+    let folder = std::env::temp_dir().join(format!("xyn-schema8-budget-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let mut model: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/c2-schema7-budget.json"
+    ))
+    .unwrap();
+    let mut remaining = LEGACY_LIMIT - serde_json::to_vec(&model).unwrap().len();
+    let assets = model["assets"].as_object_mut().unwrap();
+    for index in 0..1024 {
+        let sha = format!("{index:064x}");
+        let mut asset = json!({"path":"samples/x","sampleRate":48000,"frames":1});
+        let overhead = sha.len()
+            + 3
+            + serde_json::to_vec(&asset).unwrap().len()
+            + usize::from(!assets.is_empty());
+        if remaining < overhead {
+            break;
+        }
+        let width = (remaining - overhead).min(4000);
+        asset["path"] = format!("samples/x{}", "x".repeat(width)).into();
+        assets.insert(sha, asset);
+        remaining -= overhead + width;
+    }
+    model["tracks"]["00000000-0000-0000-0000-000000000000"]["name"] =
+        format!("Master{}", "x".repeat(remaining)).into();
+    assert_eq!(serde_json::to_vec(&model).unwrap().len(), LEGACY_LIMIT);
+    let checkpoint = folder.join("legacy.json");
+    std::fs::write(
+        &checkpoint,
+        json!({"schemaVersion":8,"revision":0,"project":model}).to_string(),
+    )
+    .unwrap();
+    let mut session = Session::new(Engine::default())
+        .with_project_store(RootedProjectStore::new(&folder).unwrap());
+    apply(
+        &mut session,
+        "open-limit",
+        "project.open",
+        json!({"path":"legacy.json"}),
+    );
+    apply(
+        &mut session,
+        "save-limit",
+        "project.save",
+        json!({"path":"legacy.json"}),
+    );
+    let saved: Value = serde_json::from_slice(&std::fs::read(&checkpoint).unwrap()).unwrap();
+    assert_eq!(saved["project"]["scenes"], json!({}));
+    assert_eq!(saved["project"]["sceneOrder"], json!([]));
+    assert_eq!(saved["project"]["assets"], model["assets"]);
+    apply(
+        &mut session,
+        "reopen-limit",
+        "project.open",
+        json!({"path":"legacy.json"}),
+    );
+    drop(session);
+    std::fs::remove_dir_all(folder).unwrap();
+}
