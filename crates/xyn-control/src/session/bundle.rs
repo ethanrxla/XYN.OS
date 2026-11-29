@@ -25,7 +25,7 @@ impl<E: EngineControl> Session<E> {
                 json!({"pluginId":id,"buildHash":hash,"manifestVersion":manifest})
             })
             .collect();
-        let hashes: Vec<_> = project.asset_paths().map(|(hash, _)| hash).collect();
+        let hashes: Vec<_> = project.asset_paths().map(|(hash, _, _)| hash).collect();
         serde_json::to_vec(&json!({
             "schemaVersion": checkpoint::SCHEMA_VERSION,
             "sampleRate": self.engine.session_sample_rate(),
@@ -126,7 +126,7 @@ impl<E: EngineControl> Session<E> {
     /// O(asset lookups, sibling scans for moved files, and bytes hashed), off the audio thread.
     pub(super) fn audit_project(&self, cursor: usize) -> Result<Option<Value>, Error> {
         enum Entry<'a> {
-            Asset(&'a str, &'a str),
+            Asset(&'a str, &'a str, bool),
             Plugin(Value),
         }
         const PAGE_SIZE: usize = 16;
@@ -135,14 +135,14 @@ impl<E: EngineControl> Session<E> {
         let mut entries = self
             .project
             .asset_paths()
-            .map(|(sha, path)| Entry::Asset(sha, path))
+            .map(|(sha, path, root_relative)| Entry::Asset(sha, path, root_relative))
             .chain(self.project.missing_plugins().map(Entry::Plugin))
             .skip(cursor);
         let mut read = 0;
         for entry in entries.by_ref().take(PAGE_SIZE) {
             read += 1;
-            let (sha, relative) = match entry {
-                Entry::Asset(sha, relative) => (sha, relative),
+            let (sha, relative, root_relative) = match entry {
+                Entry::Asset(sha, relative, root_relative) => (sha, relative, root_relative),
                 Entry::Plugin(plugin) => {
                     plugins.push(plugin);
                     continue;
@@ -151,7 +151,7 @@ impl<E: EngineControl> Session<E> {
             let store = self.store.as_deref().ok_or_else(|| {
                 error(ErrorCode::Unsupported, "project storage is not configured")
             })?;
-            let path = rooted_asset_path(self.bundle_origin.as_deref(), relative);
+            let path = rooted_asset_path(self.bundle_origin.as_deref(), relative, root_relative);
             let status = store.audit_asset(&path, sha).map_err(bundle_error)?;
             let entry = match status {
                 AssetStatus::Present => continue,

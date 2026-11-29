@@ -123,6 +123,10 @@ fn save_as_copies_assets_and_keeps_missing_plugin_state_on_reopen_and_save() {
     let mut bare = folder.json("bare.json");
     // Exercise an older bare file produced before notes and scenes were added.
     bare["schemaVersion"] = 7.into();
+    bare["project"]["assets"][&hash]
+        .as_object_mut()
+        .unwrap()
+        .remove("rootRelative");
     let project = bare["project"].as_object_mut().unwrap();
     project.remove("scenes");
     project.remove("sceneOrder");
@@ -147,7 +151,7 @@ fn save_as_copies_assets_and_keeps_missing_plugin_state_on_reopen_and_save() {
     );
     let env = folder.json("Song.xyn/environment.lock.json");
     assert_eq!(env["sampleRate"], 48000);
-    assert_eq!(env["schemaVersion"], 10);
+    assert_eq!(env["schemaVersion"], 11);
     assert_eq!(env["assets"], json!([hash]));
     assert_eq!(
         env["plugins"][0],
@@ -525,4 +529,84 @@ fn a_regular_legacy_xyn_file_opens_and_saves_as_a_bare_checkpoint() {
         json!({"path":"Link.xyn"}),
         ErrorCode::PermissionDenied,
     );
+}
+
+#[test]
+fn root_asset_registration_with_a_legacy_bundle_replays_and_reexports() {
+    let folder = Folder::new();
+    let mut session = folder.session(Engine::default());
+    let bundled = asset(&folder, &mut session, "kick.raw", b"bundled");
+    apply(
+        &mut session,
+        "export",
+        "project.saveAs",
+        json!({"path":"Song.xyn"}),
+    );
+    fs::remove_file(folder.0.join("kick.raw")).unwrap();
+    let mut v10 = folder.json("Song.xyn/project.json");
+    v10["schemaVersion"] = 10.into();
+    v10["project"]["assets"][&bundled]
+        .as_object_mut()
+        .unwrap()
+        .remove("originalPath");
+    fs::write(
+        folder.0.join("Song.xyn/project.json"),
+        serde_json::to_vec(&v10).unwrap(),
+    )
+    .unwrap();
+    apply(
+        &mut session,
+        "open",
+        "project.open",
+        json!({"path":"Song.xyn"}),
+    );
+
+    fs::write(folder.0.join("Song.xyn/take.raw"), b"wrong namespace").unwrap();
+    let linked = asset(&folder, &mut session, "take.raw", b"root source");
+    assert_eq!(
+        apply(&mut session, "live-audit", "project.audit", json!({}))["assets"],
+        json!([])
+    );
+    drop(session);
+    let mut resumed = folder.session(Engine::default());
+    assert_eq!(
+        apply(
+            &mut resumed,
+            "reopen",
+            "project.open",
+            json!({"path":"Song.xyn"})
+        )["recoveredEdits"],
+        1
+    );
+    assert_eq!(
+        apply(&mut resumed, "recovered-audit", "project.audit", json!({}))["assets"],
+        json!([])
+    );
+    apply(
+        &mut resumed,
+        "save-root-link",
+        "project.save",
+        json!({"path":"Song.xyn"}),
+    );
+    let saved = folder.json("Song.xyn/project.json");
+    assert_eq!(saved["schemaVersion"], 11);
+    assert_eq!(saved["project"]["assets"][&linked]["rootRelative"], true);
+    apply(
+        &mut resumed,
+        "reopen-saved",
+        "project.open",
+        json!({"path":"Song.xyn"}),
+    );
+    apply(
+        &mut resumed,
+        "copy",
+        "project.saveAs",
+        json!({"path":"Copy.xyn"}),
+    );
+    for (digest, bytes) in [(&bundled, &b"bundled"[..]), (&linked, &b"root source"[..])] {
+        assert_eq!(
+            fs::read(folder.0.join(format!("Copy.xyn/assets/{digest}"))).unwrap(),
+            bytes
+        );
+    }
 }

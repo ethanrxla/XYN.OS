@@ -10,7 +10,7 @@ use crate::{
     storage::{MAX_CHECKPOINT_BYTES, MAX_CHECKPOINT_FILE_BYTES},
 };
 
-pub(crate) const SCHEMA_VERSION: u32 = 10;
+pub(crate) const SCHEMA_VERSION: u32 = 11;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,6 +173,17 @@ pub(crate) fn decode_project(mut value: Value, version: u32) -> Result<Project, 
                 "legacy project contains session fields",
             ));
         }
+    }
+    if version < 11
+        && let Some(assets) = value.get("assets").and_then(Value::as_object)
+        && assets
+            .values()
+            .any(|asset| asset.get("rootRelative").is_some() || asset.get("originalPath").is_some())
+    {
+        return Err(error(
+            ErrorCode::LoadFailed,
+            "legacy project contains scoped asset fields",
+        ));
     }
     let project: Project = serde_json::from_value(value).map_err(load_error)?;
     project

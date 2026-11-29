@@ -742,11 +742,9 @@ impl<E: EngineControl> Session<E> {
             let store = self.store.as_deref().ok_or_else(|| {
                 error(ErrorCode::Unsupported, "project storage is not configured")
             })?;
-            let path =
-                crate::project::rooted_asset_path(self.bundle_origin.as_deref(), &asset.path);
             let result = match remaining {
-                Some(budget) => store.verify_asset_bounded(&path, &asset.sha256, budget),
-                None => store.verify_asset(&path, &asset.sha256),
+                Some(budget) => store.verify_asset_bounded(&asset.path, &asset.sha256, budget),
+                None => store.verify_asset(&asset.path, &asset.sha256),
             };
             result.map_err(|err| {
                 if err.kind() == io::ErrorKind::FileTooLarge {

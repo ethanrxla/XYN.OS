@@ -10,7 +10,8 @@ impl Project {
         self.assets
             .iter_mut()
             .map(|(hash, asset)| {
-                let source = rooted_asset_path(base, &asset.path);
+                let source = rooted_asset_path(base, &asset.path, asset.root_relative);
+                asset.root_relative = false;
                 asset.path = format!("assets/{hash}");
                 BundleAsset {
                     sha256: hash.clone(),
@@ -20,10 +21,10 @@ impl Project {
             .collect()
     }
 
-    pub(crate) fn asset_paths(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub(crate) fn asset_paths(&self) -> impl Iterator<Item = (&str, &str, bool)> {
         self.assets
             .iter()
-            .map(|(id, asset)| (id.as_str(), asset.path.as_str()))
+            .map(|(id, asset)| (id.as_str(), asset.path.as_str(), asset.root_relative))
     }
 
     pub(crate) fn descriptors(&self) -> BTreeSet<&str> {
@@ -91,6 +92,9 @@ impl Project {
     }
 }
 
-pub(crate) fn rooted_asset_path(base: Option<&str>, path: &str) -> String {
-    base.map_or_else(|| path.into(), |bundle| format!("{bundle}/{path}"))
+pub(crate) fn rooted_asset_path(base: Option<&str>, path: &str, root_relative: bool) -> String {
+    match base {
+        Some(bundle) if !root_relative => format!("{bundle}/{path}"),
+        _ => path.into(),
+    }
 }

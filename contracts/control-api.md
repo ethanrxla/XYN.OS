@@ -62,7 +62,7 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. Checkpoint reads and writes allow 4 MiB plus 284 bytes.
 
-Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 10` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
+Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 11` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
 Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 10. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
 
@@ -577,7 +577,11 @@ adapter sample rate, asset hashes, and every referenced plugin descriptor.
 Build hashes and manifest versions come from the host registry. Unknown
 metadata is written as null. The host can register a manifest with its
 installed SHA-256 build digest. Ordinary bundle saves refresh this metadata
-and atomically replace the checkpoint using the journal protocol.
+and atomically replace the checkpoint using the journal protocol. Register
+assets relative to the configured project root, including with a bundle open.
+Schema 11 marks these links with `rootRelative: true`; existing bundle
+assets without a marker keep their bundle-relative paths. A save-as copies
+both types of asset into its new bundle.
 
 `project.snapshot.create` takes a plain `name` and stores the checkpoint,
 revision and Unix timestamp in an immutable named copy. `project.snapshot.list`

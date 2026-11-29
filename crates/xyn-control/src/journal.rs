@@ -40,6 +40,8 @@ struct Record<P> {
     checkpoint: CheckpointId,
     previous_revision: u64,
     revision: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    asset_paths_from_root: bool,
     edit: Edit<P>,
 }
 
@@ -188,10 +190,13 @@ impl Journal {
         if self.records == MAX_RECORDS {
             return Err(journal_full());
         }
+        let asset_paths_from_root = matches!(&edit, Edit::Commands { commands }
+            if commands.iter().any(|entry| entry.command == "asset.register"));
         let json = serde_json::to_vec(&Record {
             checkpoint: self.checkpoint,
             previous_revision: self.revision,
             revision,
+            asset_paths_from_root,
             edit,
         })
         .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
@@ -292,7 +297,9 @@ impl Journal {
             return Err("revision chain is broken".into());
         }
         let staged = match record.edit {
-            Edit::Commands { commands } => replay_edits(project, commands),
+            Edit::Commands { commands } => {
+                replay_edits(project, commands, record.asset_paths_from_root)
+            }
             Edit::Undo {
                 project,
                 schema_version,
@@ -379,7 +386,11 @@ fn decode_line(line: &[u8]) -> Result<Record<Value>, ReplayFailure> {
     })
 }
 
-fn replay_edits(project: &Project, commands: Vec<TransactionCommand>) -> Result<Project, Error> {
+fn replay_edits(
+    project: &Project,
+    commands: Vec<TransactionCommand>,
+    root_relative: bool,
+) -> Result<Project, Error> {
     if commands.is_empty() || commands.len() > MAX_TRANSACTION_COMMANDS {
         return Err(error(
             ErrorCode::InvalidArgument,
@@ -397,6 +408,9 @@ fn replay_edits(project: &Project, commands: Vec<TransactionCommand>) -> Result<
             ));
         }
         staged.apply(&command)?;
+        if !root_relative && let Command::AssetRegister(args) = command {
+            staged.restore_legacy_asset_scope(&args.sha256);
+        }
     }
     Ok(staged)
 }

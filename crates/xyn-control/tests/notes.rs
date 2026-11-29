@@ -358,7 +358,7 @@ fn schema_seven_migration_generates_stable_note_ids() {
         );
         let data: Value =
             serde_json::from_slice(&std::fs::read(dir.join("migrated.json")).unwrap()).unwrap();
-        assert_eq!(data["schemaVersion"], 10);
+        assert_eq!(data["schemaVersion"], 11);
         assert_eq!(
             data["project"]["patterns"][PATTERN]["notes"][0]["noteId"],
             expected
