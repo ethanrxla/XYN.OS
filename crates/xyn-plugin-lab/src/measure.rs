@@ -99,8 +99,9 @@ pub struct Report {
 }
 
 /// Sanity, impulse latency, tail and bypass are O(samples). Cross-correlation
-/// sums the work over per-lag overlaps of at least two frames, with at most 16 Mi sample
-/// comparisons. Scratch space is O(channels). Intended for off-thread buffers.
+/// takes O(input samples + eligible lags × reference samples) with at most
+/// 16 Mi sample comparisons. Every lag uses the same signal-bearing reference
+/// window of at least two frames. Scratch space is O(channels). Off-thread only.
 pub fn measure(
     input: &[f32],
     output: &[f32],
@@ -180,21 +181,37 @@ fn correlation(
     channels: usize,
     max_lag: usize,
 ) -> Result<Option<u32>, Error> {
-    let min_samples = 2 * channels;
-    let mut work = 0usize;
+    let input_frames = input.len() / channels;
+    if input_frames < 2 {
+        return Ok(None);
+    }
+    let mut frames = input.chunks_exact(channels);
+    let has_signal = |frame: &[f32]| frame.iter().any(|v| v.is_finite() && *v != 0.0);
+    let Some(first) = frames.clone().position(has_signal) else {
+        return Ok(None);
+    };
+    // Keep at least two frames even if the only signal is a one-frame transient.
+    let start = first.min(input_frames - 2);
+    let end = (frames.rposition(has_signal).expect("signal was found") + 1).max(start + 2);
+    let Some(last_lag) = (output.len() / channels).checked_sub(end) else {
+        return Ok(None);
+    };
+    let last_lag = max_lag.min(last_lag);
+    let reference = &input[start * channels..end * channels];
+    if (last_lag + 1)
+        .checked_mul(reference.len())
+        .is_none_or(|work| work > MAX_CORRELATION_WORK)
+    {
+        return Err(Error::ExcessiveCorrelation);
+    }
     let mut best = None;
-    for lag in 0..=max_lag {
-        let shift = lag * channels;
-        let len = input.len().min(output.len() - shift);
-        if len < min_samples {
-            break;
-        }
-        work = work
-            .checked_add(len)
-            .filter(|&sum| sum <= MAX_CORRELATION_WORK)
-            .ok_or(Error::ExcessiveCorrelation)?;
+    for lag in 0..=last_lag {
+        let shift = (start + lag) * channels;
         let (mut dot, mut input_energy, mut output_energy) = (0.0, 0.0, 0.0);
-        for (&a, &b) in input[..len].iter().zip(&output[shift..shift + len]) {
+        for (&a, &b) in reference
+            .iter()
+            .zip(&output[shift..shift + reference.len()])
+        {
             if !a.is_finite() || !b.is_finite() {
                 continue;
             }

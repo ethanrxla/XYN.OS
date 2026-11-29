@@ -398,14 +398,14 @@ pub fn parse_profiler(bytes: &[u8]) -> Result<Vec<Sample>, Error> {
                 let cycle = clock.and_then(|c| u32::try_from(c["cycle"].as_u64()?).ok());
                 if let Some(c) = clock.take()
                     && let Some((num, rate)) = fraction(&c["rate"])
-                    && let Some(quantum) = c["duration"]
-                        .as_u64()
-                        .and_then(|q| q.checked_mul(u64::from(num)))
-                        .and_then(|q| u32::try_from(q).ok())
-                    && quantum > 0
+                    && num > 0
                 {
-                    raw.quantum = Some(quantum);
                     raw.rate = Some(rate);
+                    raw.quantum = c["duration"]
+                        .as_u64()
+                        .and_then(|duration| duration.checked_mul(u64::from(num)))
+                        .and_then(|frames| u32::try_from(frames).ok())
+                        .filter(|&frames| frames > 0);
                 }
                 frames.push(Sample {
                     source: Source::Profiler,
