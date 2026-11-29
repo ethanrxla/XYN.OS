@@ -253,6 +253,7 @@ impl ScanQueue {
         job.status = match self.supervisor.status(&path).expect("known scan") {
             Status::Succeeded(manifest) => QueueStatus::Succeeded(manifest),
             Status::Cancelled => QueueStatus::Cancelled,
+            Status::LaunchFailed { errno } => QueueStatus::StartFailed(StartError::Exec { errno }),
             Status::Quarantined(reason) => {
                 if attempts < self.limits.max_attempts
                     && matches!(reason, Failure::Crash { .. } | Failure::Timeout)

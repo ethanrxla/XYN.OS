@@ -47,6 +47,8 @@ fn main() {
         }
         "crash" => process::abort(),
         "bad-exit" => process::exit(17),
+        "exit-126" => process::exit(126),
+        "exit-127" => process::exit(127),
         "garbage" => println!("scanner did not return a manifest"),
         "flood-stdout" => flood(io::stdout().lock()),
         "flood-stderr" => flood(io::stderr().lock()),
