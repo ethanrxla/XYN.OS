@@ -522,10 +522,8 @@ fn schema_seven_history_at_the_legacy_limit_replays_and_saves() {
     const LEGACY_LIMIT: usize = 2 * 1024 * 1024;
     const MASTER: &str = "00000000-0000-0000-0000-000000000000";
     let folder = Folder::new();
-    let mut model: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/c2-schema7-budget.json"
-    ))
-    .unwrap();
+    let mut model: Value =
+        serde_json::from_str(include_str!("fixtures/c2-schema7-budget.json")).unwrap();
     let checkpoint = json!({"schemaVersion":7,"revision":0,"project":model}).to_string();
     fs::write(folder.checkpoint(), &checkpoint).unwrap();
 
