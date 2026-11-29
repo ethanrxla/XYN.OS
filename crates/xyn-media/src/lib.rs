@@ -2,6 +2,8 @@
 
 mod audio;
 mod mp3;
+mod resample;
+mod wav;
 mod waveform;
 
 use std::fmt::{self, Display, Formatter, Write as _};
@@ -12,6 +14,8 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 pub use audio::{AudioFormat, AudioInfo, AudioSpec, MAX_CHANNELS, decode_file};
+pub use resample::resample_file;
+pub use wav::{WavEncoding, WavOptions, WavReport, WavStream, export_wav};
 pub use waveform::{Peak, Waveform, Zoom, open_waveform};
 
 #[derive(Debug)]

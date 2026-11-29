@@ -38,3 +38,17 @@ dependencies offer MIT-compatible terms. Exact releases and checksums are
 in Cargo.lock.
 
 [symphonia]: https://crates.io/crates/symphonia/0.6.1
+
+## Conversion and WAV export
+
+`resample_file` streams interleaved blocks at the project rate using the
+MIT-licensed Rubato 0.16.2 sinc resampler. It uses fixed-size working buffers
+and rounds output length to the nearest sample frame, ties up. It reads the
+source without modifying it. The supported output/input rate ratio is
+1/16 to 16.
+
+Pass interleaved blocks to `export_wav` for 16-bit integer, 24-bit integer,
+or 32-bit float WAV. Integer export defaults to reproducible TPDF dither.
+Set `dither` to false to disable it. The optional tail appends exact digital
+silence. The report counts input samples beyond full scale. Integer output
+saturates those samples and float output preserves them.
