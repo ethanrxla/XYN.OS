@@ -3,8 +3,18 @@
 //! The wire envelope stays compatible with the draft contract. Decode its command and arguments
 //! into a typed route before dispatch.
 
+mod arrangement;
+pub use arrangement::*;
+mod automation;
+pub use automation::*;
+mod json_limits;
+pub use json_limits::*;
+mod manifest;
+pub use manifest::*;
 mod routes;
 pub use routes::*;
+mod transport;
+pub use transport::*;
 
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +61,8 @@ pub enum ErrorCode {
     PermissionDenied,
     RtBusy,
     LoadFailed,
+    ProjectLocked,
+    StaleProjectLock,
     ResourceLimit,
     IoError,
 }
@@ -60,6 +72,9 @@ pub enum ErrorCode {
 pub struct Error {
     pub code: ErrorCode,
     pub message: String,
+    /// Closed sequence of track IDs when a mixer edge would create a cycle.
+    #[serde(default, rename = "cyclePath", skip_serializing_if = "Vec::is_empty")]
+    pub cycle_path: Vec<String>,
 }
 
 /// Server response to one request.
@@ -79,6 +94,7 @@ pub struct Response {
 #[derive(Debug)]
 pub enum DecodeError {
     TooLarge(usize),
+    StructuralLimit(JsonLimit),
     Malformed(serde_json::Error),
     UnsupportedVersion(u32),
 }
@@ -87,6 +103,7 @@ impl std::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::TooLarge(n) => write!(f, "message of {n} bytes exceeds {MAX_MESSAGE_BYTES}"),
+            Self::StructuralLimit(limit) => limit.fmt(f),
             Self::Malformed(e) => write!(f, "malformed request: {e}"),
             Self::UnsupportedVersion(v) => {
                 write!(f, "apiVersion {v} unsupported, server speaks {API_VERSION}")
@@ -102,6 +119,7 @@ pub fn decode_request(frame: &[u8]) -> Result<Request, DecodeError> {
     if frame.len() > MAX_MESSAGE_BYTES {
         return Err(DecodeError::TooLarge(frame.len()));
     }
+    check_json_limits(frame).map_err(DecodeError::StructuralLimit)?;
     let req: Request = serde_json::from_slice(frame).map_err(DecodeError::Malformed)?;
     if req.api_version != API_VERSION {
         return Err(DecodeError::UnsupportedVersion(req.api_version));
@@ -113,14 +131,17 @@ pub fn decode_request(frame: &[u8]) -> Result<Request, DecodeError> {
 mod tests {
     use super::*;
 
-    const EXAMPLE: &str = r#"{"apiVersion":1,"requestId":"req-42","expectedRevision":17,"command":"fx.add","args":{"trackId":"track-uuid","pluginId":"registry:eggplant","slot":1},"transactionId":"tx-7"}"#;
+    const EXAMPLE: &str = r#"{"apiVersion":1,"requestId":"req-42","expectedRevision":17,"command":"fx.add","args":{"trackId":"5f845e90-2f87-4832-89ca-373045cfee01","instanceId":"5f845e90-2f87-4832-89ca-373045cfee02","pluginId":"registry:eggplant","slot":1}}"#;
 
     #[test]
     fn decodes_contract_example() {
         let req = decode_request(EXAMPLE.as_bytes()).unwrap();
         assert_eq!(req.command, "fx.add");
         assert_eq!(req.expected_revision, Some(17));
-        assert_eq!(req.args["slot"], 1);
+        assert!(matches!(
+            Command::decode(&req),
+            Ok(Command::FxAdd(FxAdd { slot: Some(1), .. }))
+        ));
     }
 
     #[test]
@@ -167,6 +188,7 @@ mod tests {
             error: Some(Error {
                 code: ErrorCode::RevisionConflict,
                 message: "stale".into(),
+                cycle_path: Vec::new(),
             }),
         };
         let json = serde_json::to_string(&resp).unwrap();
