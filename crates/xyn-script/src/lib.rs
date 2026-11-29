@@ -1,5 +1,9 @@
-//! Lexer for XynScript. Spans index UTF-8 bytes in the original source.
+//! Lexer and parser for XynScript. Spans index UTF-8 bytes in the original source.
 
+mod ast;
+pub use ast::*;
+mod parser;
+pub use parser::{MAX_SOURCE_BYTES, ParseError, parse};
 mod lexer;
 pub use lexer::*;
 

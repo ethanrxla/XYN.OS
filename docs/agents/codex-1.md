@@ -117,3 +117,7 @@ The mock p95 was below the 50 ms guideline in all three runs.
 - Tokens carry half-open UTF-8 byte spans. The lexer preserves comments and newline tokens and recognizes typed units, compact ratios, compact integer fractions, notes, keys, escapes, keywords and punctuation. Compact fractions remain candidates for contextual interpretation in Prompt 12. Spaced slashes are division punctuation. Leading minus is separate from numeric literals.
 - Rust 1.99.1 fmt, Clippy with warnings denied, and the locked build passed. All 41 locked workspace tests passed, including three lexer golden tests.
 - Pending: Claude runs `scripts/check` and opens the stacked draft PR. Parser and execution coverage belong to later prompts. Paused before 12.
+
+### Chain 12 done
+
+`codex/c1-xynscript-parser`, implementation `1a328fe`. Added a bounded Pratt parser, positioned AST and golden tests for the documented examples. Compact fractions become durations in duration or length arguments and normal division elsewhere. Spaced slashes always divide. No dependencies or API changes. Rust 1.99.1 formatting, Clippy, build and all 44 locked tests passed. Pending: Claude runs `scripts/check` and opens the stacked draft PR.
