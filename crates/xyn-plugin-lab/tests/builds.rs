@@ -256,3 +256,26 @@ fn standard_moduleinfo_takes_precedence_and_both_paths_are_hashed() {
     assert_eq!(both.vendor_version, standard.vendor_version);
     assert_ne!(both.hash, standard.hash);
 }
+
+#[test]
+fn discovery_skips_bundle_symlinks_but_lab_inspection_rejects_them() {
+    use xyn_plugin_scan::discovery;
+    let dir = Dir::new();
+    let bundle = dir.bundle("Symlink.vst3");
+    let other = dir.0.join("Other.clap");
+    fs::write(&other, b"independent plugin").unwrap();
+    symlink(&other, bundle.join("Contents/alias")).unwrap();
+    let limits = Limits::default().inspection;
+    let candidates = discovery::discover(std::slice::from_ref(&dir.0), limits).unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.iter().any(|candidate| candidate.path == other));
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.bundle.as_ref() == Some(&bundle))
+    );
+    assert!(matches!(
+        discovery::inspect_vst3(&bundle, limits),
+        Err(discovery::Error::UnsafeEntry(_))
+    ));
+}

@@ -179,7 +179,7 @@ impl Walker {
             };
             let (hash, moduleinfo) = if let Some((root, _)) = bundle {
                 if !self.bundles.contains_key(root) {
-                    let contents = inspect_vst3(root, self.limits)?;
+                    let contents = inspect(root, self.limits, true)?;
                     self.bundles.insert(root.clone(), contents);
                 }
                 let contents = &self.bundles[root];
@@ -269,6 +269,10 @@ pub struct BundleContents {
 /// The digest covers all regular files and directory names in deterministic relative-path
 /// order. Symlinks and special files are refused to prevent partial identities.
 pub fn inspect_vst3(path: &Path, limits: Limits) -> Result<BundleContents, Error> {
+    inspect(path, limits, false)
+}
+
+fn inspect(path: &Path, limits: Limits, skip_symlinks: bool) -> Result<BundleContents, Error> {
     let root = open_directory(path).map_err(|e| io_error(path, e))?;
     let mut stack = vec![(
         PathBuf::new(),
@@ -306,6 +310,7 @@ pub fn inspect_vst3(path: &Path, limits: Limits) -> Result<BundleContents, Error
             .map(|stat| FileType::from_raw_mode(stat.st_mode))
             .map_err(|e| io_error(&full, e))?;
         match kind {
+            FileType::Symlink if skip_symlinks => continue,
             FileType::Directory => {
                 let child =
                     openat(fd, name, DIR_FLAGS, Mode::empty()).map_err(|e| io_error(&full, e))?;
@@ -317,7 +322,16 @@ pub fn inspect_vst3(path: &Path, limits: Limits) -> Result<BundleContents, Error
                 ));
             }
             FileType::RegularFile => {
-                let file = read_regular(fd, name, &full)?;
+                let file = match read_regular(fd, name, &full) {
+                    Err(Error::Io { error, .. })
+                        if skip_symlinks
+                            && error.raw_os_error()
+                                == Some(rustix::io::Errno::LOOP.raw_os_error()) =>
+                    {
+                        continue;
+                    }
+                    result => result?,
+                };
                 let mut prefix = Vec::new();
                 let slot = match relative.to_str() {
                     Some("Contents/Resources/moduleinfo.json") => Some(&mut standard_info),
