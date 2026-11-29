@@ -132,3 +132,18 @@ fn bypass_null_respects_gain_and_seed_and_exports_units() {
         );
     }
 }
+
+#[test]
+fn correlation_recovers_shift_with_silent_first_frame_across_full_lag_range() {
+    let input = [0.0, 1.0, -0.5, 0.25, -1.0, 0.75, 1.0, 0.0];
+    let mut output = [0.0; 18];
+    output[5..13].copy_from_slice(&input);
+    let options = Settings {
+        kind: FixtureKind::Other,
+        max_lag_frames: 17,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.measured_frames, Some(5));
+}
