@@ -182,7 +182,12 @@ impl<'a> Parser<'a> {
 
     fn statement(&mut self) -> Result<Statement<'a>, ParseError> {
         let start = self.current().span.start;
-        if self.current().kind == T::Identifier("notes") {
+        if self.current().kind == T::Identifier("notes")
+            && matches!(
+                self.tokens[self.cursor + 1].kind,
+                T::Identifier(_) | T::String(_)
+            )
+        {
             self.bump();
             let pattern = self.expr(0, 0, false, false)?;
             let operation = self.identifier()?;
