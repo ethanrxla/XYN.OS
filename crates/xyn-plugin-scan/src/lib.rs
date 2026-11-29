@@ -8,6 +8,9 @@
 //! child process group while the child is running, then reap the direct child. Pipe limits
 //! apply independently to stdout and stderr. Quarantine is in-memory and keyed by path.
 
+pub mod discovery;
+pub mod queue;
+
 use std::{
     collections::{BTreeMap, HashSet},
     io::{self, Read},
@@ -113,7 +116,7 @@ pub enum ConfigError {
     OutputLimit,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub enum StartError {
     PluginPath,
     Busy,

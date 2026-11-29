@@ -278,3 +278,175 @@ fn a_fresh_cancel_is_not_quarantine_and_start_failure_is() {
         Status::Quarantined(Failure::StartChild(std::io::ErrorKind::NotFound))
     );
 }
+
+#[test]
+fn discovers_nested_vst3_and_clap_without_following_symlinks() {
+    use std::os::unix::fs::symlink;
+    use xyn_plugin_scan::discovery::{Error, Limits, discover};
+    let root = Directory::new();
+    let outside = Directory::new();
+    let contents = root.0.join("nested/Gain.vst3/Contents");
+    let arch = contents.join("x86_64-linux");
+    let other = root.0.join("Bare.vst3/Contents/x86_64-linux");
+    fs::create_dir_all(&arch).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    fs::write(arch.join("gain.so"), "").unwrap();
+    fs::write(other.join("bare.so"), "empty fixture").unwrap();
+    fs::write(
+        contents.join("moduleinfo.json"),
+        r#"{"Name":"Gain fixture"}"#,
+    )
+    .unwrap();
+    fs::write(root.0.join("demo.clap"), "fake clap").unwrap();
+    fs::write(outside.0.join("escape.clap"), "outside").unwrap();
+    symlink(&outside.0, root.0.join("outside")).unwrap();
+    symlink(outside.0.join("escape.clap"), root.0.join("escape.clap")).unwrap();
+    let limits = Limits {
+        max_depth: 8,
+        max_entries: 50,
+        max_file_bytes: 128,
+        max_moduleinfo_bytes: 128,
+    };
+    let found = discover(std::slice::from_ref(&root.0), limits).unwrap();
+    assert_eq!(found.len(), 3);
+    assert_eq!(found.iter().filter(|p| p.format == Format::Vst3).count(), 2);
+    assert_eq!(
+        found.iter().filter_map(|p| p.moduleinfo.as_ref()).count(),
+        1
+    );
+    let old = found
+        .iter()
+        .find(|p| p.path.ends_with("gain.so"))
+        .unwrap()
+        .hash;
+    fs::write(arch.join("gain.so"), "changed").unwrap();
+    let found = discover(std::slice::from_ref(&root.0), limits).unwrap();
+    assert_ne!(
+        found
+            .iter()
+            .find(|p| p.path.ends_with("gain.so"))
+            .unwrap()
+            .hash,
+        old
+    );
+    assert!(matches!(
+        discover(
+            std::slice::from_ref(&root.0),
+            Limits {
+                max_depth: 2,
+                ..limits
+            }
+        ),
+        Err(Error::Depth(_))
+    ));
+    assert!(matches!(
+        discover(
+            std::slice::from_ref(&root.0),
+            Limits {
+                max_entries: 1,
+                ..limits
+            }
+        ),
+        Err(Error::Entries)
+    ));
+}
+
+#[test]
+fn queue_uses_injected_backoff_and_requires_new_hash_after_quarantine() {
+    use xyn_plugin_scan::queue::{Limits, QueueStatus, ScanQueue, Submit};
+    let dir = Directory::new();
+    let path = dir.fixture("crash");
+    let mut queue = ScanQueue::new(
+        supervisor(Duration::from_secs(5)),
+        Limits {
+            max_jobs: 8,
+            max_attempts: 3,
+            initial_backoff_ms: 50,
+            max_backoff_ms: 100,
+            batch_attempt_budget: 5,
+        },
+    );
+    assert_eq!(queue.submit(path.clone(), [1; 32]), Submit::Accepted);
+    for (now, attempt, ready) in [(100, 1, 150), (150, 2, 250), (250, 3, 0)] {
+        queue.poll(now);
+        assert_eq!(
+            queue.status(&path),
+            Some(&QueueStatus::Running { attempts: attempt })
+        );
+        eventually(|| {
+            queue.poll(now);
+            (!matches!(queue.status(&path), Some(QueueStatus::Running { .. }))).then_some(())
+        });
+        if ready != 0 {
+            queue.poll(ready - 1);
+            assert_eq!(
+                queue.status(&path),
+                Some(&QueueStatus::Waiting {
+                    attempts: attempt,
+                    ready_at: ready
+                })
+            );
+        }
+    }
+    assert!(matches!(
+        queue.status(&path),
+        Some(QueueStatus::Quarantined {
+            attempts: 3,
+            reason: Failure::Crash { .. }
+        })
+    ));
+    fs::write(&path, "success").unwrap();
+    assert_eq!(queue.submit(path.clone(), [1; 32]), Submit::Quarantined);
+    assert_eq!(queue.submit(path.clone(), [2; 32]), Submit::Accepted);
+    eventually(|| {
+        queue.poll(300);
+        matches!(queue.status(&path), Some(QueueStatus::Succeeded(_))).then_some(())
+    });
+}
+
+#[test]
+fn queue_submit_is_responsive_during_hang_and_attempt_budget_bounds_batch() {
+    use xyn_plugin_scan::queue::{Limits, QueueStatus, ScanQueue, Submit};
+    let dir = Directory::new();
+    let path = dir.fixture("hang");
+    let next = dir.fixture("success");
+    let mut queue = ScanQueue::new(
+        supervisor(Duration::from_secs(1)),
+        Limits {
+            max_jobs: 2,
+            max_attempts: 1,
+            initial_backoff_ms: 10,
+            max_backoff_ms: 10,
+            batch_attempt_budget: 1,
+        },
+    );
+    assert_eq!(queue.submit(path.clone(), [1; 32]), Submit::Accepted);
+    queue.poll(0);
+    child_pid(&path);
+    assert_eq!(queue.submit(next.clone(), [2; 32]), Submit::Accepted);
+    assert_eq!(
+        queue.status(&path),
+        Some(&QueueStatus::Running { attempts: 1 })
+    );
+    eventually(|| {
+        queue.poll(20);
+        matches!(
+            queue.status(&path),
+            Some(QueueStatus::Quarantined {
+                reason: Failure::Timeout,
+                ..
+            })
+        )
+        .then_some(())
+    });
+    assert!(queue.budget_exhausted());
+    assert!(matches!(
+        queue.status(&next),
+        Some(QueueStatus::Waiting { attempts: 0, .. })
+    ));
+    queue.begin_batch();
+    eventually(|| {
+        queue.poll(21);
+        matches!(queue.status(&next), Some(QueueStatus::Succeeded(_))).then_some(())
+    });
+}
