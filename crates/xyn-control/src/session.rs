@@ -3,11 +3,12 @@ use std::collections::VecDeque;
 use serde_json::Value;
 use xyn_protocol::{
     API_VERSION, Command, Error, ErrorCode, MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS,
-    PluginInstance, PluginParameter, Request, Response, Status, Transaction, tool_request,
+    PluginInstance, PluginParameter, Request, Response, Status, Transaction, TransactionCommand,
+    tool_request,
 };
 
 use crate::history::{Gesture, History};
-use crate::project::{Project, error};
+use crate::project::{MAX_LABEL_CHARS, Project, error};
 
 const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
@@ -229,11 +230,13 @@ impl<E: EngineControl> Session<E> {
         if !request
             .transaction_id
             .as_ref()
-            .is_some_and(|id| !id.trim().is_empty() && id.len() <= 128)
+            .is_some_and(|id| !id.trim().is_empty() && id.chars().count() <= MAX_LABEL_CHARS)
         {
             return Err(error(
                 ErrorCode::InvalidArgument,
-                "expected transactionId of 1–128 bytes",
+                format!(
+                    "expected a nonblank transactionId of at most {MAX_LABEL_CHARS} characters"
+                ),
             ));
         }
         if transaction.commands.is_empty() {
@@ -251,16 +254,16 @@ impl<E: EngineControl> Session<E> {
         let mut staged = self.project.clone();
         let mut commands = Vec::with_capacity(transaction.commands.len());
         for (index, entry) in transaction.commands.iter().enumerate() {
-            let request = tool_request(
-                String::new(),
-                entry.command.clone(),
-                entry.args.clone(),
-                None,
-            );
+            let entry: TransactionCommand =
+                serde_json::from_value(entry.clone()).map_err(|err| {
+                    indexed_error(index, error(ErrorCode::InvalidArgument, err.to_string()))
+                })?;
+            let request = tool_request(String::new(), entry.command, entry.args, None);
             let command = Command::decode(&request).map_err(|err| indexed_error(index, err))?;
             if !matches!(
                 command,
                 Command::TrackCreate(_)
+                    | Command::TrackClone(_)
                     | Command::TrackRemove(_)
                     | Command::TrackSet(_)
                     | Command::FxAdd(_)

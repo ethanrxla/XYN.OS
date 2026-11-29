@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::{self, BufReader, Cursor, Write};
 use std::os::unix::{fs::PermissionsExt, net::UnixStream};
@@ -25,6 +25,8 @@ const ROUTE_C: &str = "5f845e90-2f87-4832-89ca-373045cfee07";
 #[derive(Debug, Default)]
 struct MockEngine {
     applied: Rc<RefCell<Vec<Command>>>,
+    refuse_restore: Rc<Cell<bool>>,
+    restored: Rc<RefCell<Vec<Value>>>,
 }
 
 impl EngineControl for MockEngine {
@@ -47,7 +49,14 @@ impl EngineControl for MockEngine {
         Ok(())
     }
 
-    fn restore_project(&mut self, _: &Value) -> Result<(), Error> {
+    fn restore_project(&mut self, snapshot: &Value) -> Result<(), Error> {
+        if self.refuse_restore.get() {
+            return Err(Error {
+                code: ErrorCode::RtBusy,
+                message: "graph busy".into(),
+            });
+        }
+        self.restored.borrow_mut().push(snapshot.clone());
         Ok(())
     }
 
@@ -309,7 +318,7 @@ fn rejects_stale_revisions_and_replays_a_mutation_only_once() {
         1,
     );
     failed(
-        invoke(&mut session, "unsupported", "track.clone", json!({})),
+        invoke(&mut session, "unsupported", "track.unknown", json!({})),
         ErrorCode::Unsupported,
         1,
     );
@@ -371,7 +380,7 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
     let socket = listener.path().to_owned();
     let server = thread::spawn(move || {
         let mut session = Session::new(MockEngine::default());
-        for _ in 0..3 {
+        for _ in 0..5 {
             unix::serve_client(listener.accept().unwrap(), &mut session).unwrap();
         }
     });
@@ -384,6 +393,12 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"xyn_track_create","arguments":{"trackId":DRUMS,"name":track_name,"expectedRevision":0}}}),
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"xyn_project_get"}}),
         json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"xyn_track_create","arguments":{"trackId":BASS,"name":too_long,"expectedRevision":1}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"xyn_track_set","arguments":{
+            "trackId":DRUMS,"arm":true,"gainDb":-6,"gestureId":"drag","expectedRevision":1
+        }}}),
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"xyn_track_set","arguments":{
+            "trackId":DRUMS,"arm":true,"gainDb":-6,"expectedRevision":1
+        }}}),
     ];
     let data = messages
         .iter()
@@ -398,7 +413,7 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(replies.len(), 5);
+    assert_eq!(replies.len(), 7);
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(
         replies[1]["result"]["tools"].as_array().unwrap().len(),
@@ -425,6 +440,25 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         "INVALID_ARGUMENT"
     );
     assert_eq!(replies[4]["result"]["structuredContent"]["revision"], 1);
+    assert_eq!(replies[5]["result"]["isError"], true);
+    assert_eq!(
+        replies[5]["result"]["structuredContent"]["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(replies[5]["result"]["structuredContent"]["revision"], 1);
+    assert_eq!(replies[6]["result"]["isError"], false);
+    assert_eq!(replies[6]["result"]["structuredContent"]["revision"], 2);
+
+    let track_set = tools
+        .iter()
+        .find(|tool| tool["name"] == "xyn_track_set")
+        .unwrap();
+    let schema = &track_set["inputSchema"];
+    assert_eq!(schema["if"], json!({"required": ["gestureId"]}));
+    assert_eq!(
+        schema["then"],
+        json!({"required": ["gainDb"], "not": {"required": ["arm"]}})
+    );
 }
 
 #[test]
@@ -734,4 +768,202 @@ fn history_coalesces_explicit_gestures_and_bounds_depth() {
         .unwrap();
     assert_eq!(snapshot["undoDepth"], 16);
     assert_eq!(snapshot["redoDepth"], 0);
+}
+
+#[test]
+fn clone_except_preserves_original_and_outgoing_bus_across_undo_redo() {
+    const NEW_EQ: &str = "5f845e90-2f87-4832-89ca-373045cfee08";
+    const COPY: &str = "5f845e90-2f87-4832-89ca-373045cfee09";
+    let mut session = Session::new(MockEngine::default());
+    let mut serial = 0;
+    let mut call = |route, args| {
+        serial += 1;
+        invoke(&mut session, &format!("clone-{serial}"), route, args)
+    };
+    let graph = |response: Response| {
+        let result = response.result.unwrap();
+        json!({"tracks": result["tracks"], "routes": result["routes"]})
+    };
+    for (route, args) in [
+        ("track.create", json!({"trackId":DRUMS,"name":"Kick"})),
+        ("track.create", json!({"trackId":BASS,"name":"Bus"})),
+        ("track.set", json!({"trackId":DRUMS,"gainDb":-9,"arm":true})),
+        (
+            "fx.add",
+            json!({"trackId":DRUMS,"instanceId":SNARE,"pluginId":"mock-compressor"}),
+        ),
+        (
+            "fx.add",
+            json!({"trackId":DRUMS,"instanceId":BASS_FX,"pluginId":"mock-eq"}),
+        ),
+        (
+            "fx.setParam",
+            json!({"trackId":DRUMS,"instanceId":BASS_FX,"parameterId":"band1","value":0.75}),
+        ),
+        (
+            "route.connect",
+            json!({"routeId":ROUTE_A,"source":{"kind":"track","trackId":DRUMS,"channel":0},"destination":{"kind":"track","trackId":BASS,"channel":0}}),
+        ),
+        (
+            "route.connect",
+            json!({"routeId":ROUTE_B,"source":{"kind":"device","deviceId":"mock","channel":0},"destination":{"kind":"track","trackId":DRUMS,"channel":0}}),
+        ),
+    ] {
+        let response = call(route, args);
+        assert_eq!(response.status, Status::Applied, "{response:?}");
+    }
+    let before = graph(call("project.get", json!({})));
+    applied(
+        call(
+            "track.clone",
+            json!({
+                "sourceTrackId":DRUMS,"newTrackId":COPY,"name":"Kick copy",
+                "instanceIds":{BASS_FX:NEW_EQ},"exceptInstanceIds":[SNARE],"routeIds":{ROUTE_A:ROUTE_C}
+            }),
+        ),
+        9,
+    );
+    let after = graph(call("project.get", json!({})));
+    assert_eq!(after["tracks"][DRUMS], before["tracks"][DRUMS]);
+    assert_eq!(after["tracks"][COPY]["effectChain"], json!([NEW_EQ]));
+    assert_eq!(
+        after["tracks"][COPY]["effects"][NEW_EQ],
+        before["tracks"][DRUMS]["effects"][BASS_FX]
+    );
+    assert_eq!(after["tracks"][COPY]["gainDb"], -9.0);
+    assert_eq!(after["tracks"][COPY]["armed"], false);
+    assert_eq!(after["routes"].as_object().unwrap().len(), 3);
+    assert_eq!(after["routes"][ROUTE_C]["source"]["trackId"], COPY);
+    assert_eq!(
+        after["routes"][ROUTE_C]["destination"],
+        before["routes"][ROUTE_A]["destination"]
+    );
+    applied(call("project.undo", json!({})), 10);
+    assert_eq!(graph(call("project.get", json!({}))), before);
+    applied(call("project.redo", json!({})), 11);
+    assert_eq!(graph(call("project.get", json!({}))), after);
+}
+
+#[test]
+fn malformed_transaction_entries_report_their_index_without_applying() {
+    let mock = MockEngine::default();
+    let observed = mock.applied.clone();
+    let mut session = Session::new(mock);
+    for (id, invalid) in [
+        ("missing", json!({"args": {}})),
+        ("type", json!({"command": 7})),
+    ] {
+        let mut request = tool_request(
+            id.into(),
+            "project.transaction".into(),
+            json!({"commands": [
+                {"command":"track.create","args":{"trackId":DRUMS,"name":"Drums"}},
+                {"command":"track.set","args":{"trackId":DRUMS,"gainDb":-6}},
+                invalid
+            ]}),
+            Some(0),
+        );
+        request.transaction_id = Some(id.into());
+        let response = session.dispatch(request);
+        assert_eq!(
+            response.error.as_ref().unwrap().code,
+            ErrorCode::InvalidArgument
+        );
+        assert!(
+            response
+                .error
+                .as_ref()
+                .unwrap()
+                .message
+                .starts_with("command[2]: "),
+            "{response:?}"
+        );
+        failed(response, ErrorCode::InvalidArgument, 0);
+        assert!(observed.borrow().is_empty());
+        assert_eq!(
+            invoke(&mut session, "snapshot", "project.get", json!({}))
+                .result
+                .unwrap()["tracks"],
+            json!({})
+        );
+    }
+}
+
+#[test]
+fn transaction_ids_are_bounded_by_characters() {
+    let mut session = Session::new(MockEngine::default());
+    let mut request = tool_request(
+        "unicode-id".into(),
+        "project.transaction".into(),
+        json!({"commands": [
+            {"command":"track.create","args":{"trackId":DRUMS,"name":"Drums"}}
+        ]}),
+        Some(0),
+    );
+    let accepted_id = "音".repeat(128);
+    request.transaction_id = Some(format!("{accepted_id}音"));
+    failed(
+        session.dispatch(request.clone()),
+        ErrorCode::InvalidArgument,
+        0,
+    );
+
+    request.request_id = "within-limit".into();
+    request.transaction_id = Some(accepted_id);
+    applied(session.dispatch(request), 1);
+}
+
+#[test]
+fn transaction_undo_and_redo_wait_for_engine_restore() {
+    let mock = MockEngine::default();
+    let refuse = mock.refuse_restore.clone();
+    let restored = mock.restored.clone();
+    let mut session = Session::new(mock);
+    let mut transaction = tool_request(
+        "transaction".into(),
+        "project.transaction".into(),
+        json!({"commands": [
+            {"command":"track.create","args":{"trackId":DRUMS,"name":"Drums"}},
+            {"command":"track.set","args":{"trackId":DRUMS,"gainDb":-6}},
+        ]}),
+        Some(0),
+    );
+    transaction.transaction_id = Some("transaction".into());
+    applied(session.dispatch(transaction), 1);
+
+    let mut snapshot = invoke(&mut session, "get", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(snapshot["undoDepth"], 1);
+    assert_eq!(snapshot["redoDepth"], 0);
+    for (route, revision, undo_depth, redo_depth) in
+        [("project.undo", 1, 0, 1), ("project.redo", 2, 1, 0)]
+    {
+        let restore_count = restored.borrow().len();
+        refuse.set(true);
+        failed(
+            invoke(&mut session, &format!("{route}-refused"), route, json!({})),
+            ErrorCode::RtBusy,
+            revision,
+        );
+        assert_eq!(restored.borrow().len(), restore_count);
+        let unchanged = invoke(&mut session, "get", "project.get", json!({}));
+        assert_eq!(unchanged.revision, revision);
+        assert_eq!(unchanged.result.unwrap(), snapshot);
+
+        refuse.set(false);
+        applied(invoke(&mut session, route, route, json!({})), revision + 1);
+        assert_eq!(restored.borrow().len(), restore_count + 1);
+        snapshot = invoke(&mut session, "get", "project.get", json!({}))
+            .result
+            .unwrap();
+        assert_eq!(snapshot["undoDepth"], undo_depth);
+        assert_eq!(snapshot["redoDepth"], redo_depth);
+        assert_eq!(
+            restored.borrow()[restore_count]["tracks"],
+            snapshot["tracks"]
+        );
+    }
+    assert_eq!(restored.borrow()[0]["tracks"], json!({}));
+    assert_eq!(restored.borrow()[1]["tracks"][DRUMS]["gainDb"], -6.0);
 }

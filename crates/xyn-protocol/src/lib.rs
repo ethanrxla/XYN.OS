@@ -113,14 +113,17 @@ pub fn decode_request(frame: &[u8]) -> Result<Request, DecodeError> {
 mod tests {
     use super::*;
 
-    const EXAMPLE: &str = r#"{"apiVersion":1,"requestId":"req-42","expectedRevision":17,"command":"fx.add","args":{"trackId":"track-uuid","pluginId":"registry:eggplant","slot":1},"transactionId":"tx-7"}"#;
+    const EXAMPLE: &str = r#"{"apiVersion":1,"requestId":"req-42","expectedRevision":17,"command":"fx.add","args":{"trackId":"5f845e90-2f87-4832-89ca-373045cfee01","instanceId":"5f845e90-2f87-4832-89ca-373045cfee02","pluginId":"registry:eggplant","slot":1}}"#;
 
     #[test]
     fn decodes_contract_example() {
         let req = decode_request(EXAMPLE.as_bytes()).unwrap();
         assert_eq!(req.command, "fx.add");
         assert_eq!(req.expected_revision, Some(17));
-        assert_eq!(req.args["slot"], 1);
+        assert!(matches!(
+            Command::decode(&req),
+            Ok(Command::FxAdd(FxAdd { slot: Some(1), .. }))
+        ));
     }
 
     #[test]

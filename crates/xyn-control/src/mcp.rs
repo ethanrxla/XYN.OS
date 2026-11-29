@@ -188,6 +188,14 @@ fn tool(route: &str) -> Value {
             json!({"trackId": id}),
             json!(["trackId"]),
         ),
+        "track.clone" => (
+            "Copy a track, optionally excluding effects, with independent instance and route IDs",
+            json!({"sourceTrackId": id, "newTrackId": id, "name": label,
+                "instanceIds": {"type": "object", "additionalProperties": id},
+                "routeIds": {"type": "object", "additionalProperties": id},
+                "exceptInstanceIds": {"type": "array", "items": id}}),
+            json!(["sourceTrackId", "newTrackId"]),
+        ),
         "track.create" => (
             "Create an independent project track",
             json!({"trackId": id, "name": label}),
@@ -252,6 +260,8 @@ fn tool(route: &str) -> Value {
     let mut schema = json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false});
     if route == "track.set" {
         schema["anyOf"] = json!([{"required": ["arm"]}, {"required": ["gainDb"]}]);
+        schema["if"] = json!({"required": ["gestureId"]});
+        schema["then"] = json!({"required": ["gainDb"], "not": {"required": ["arm"]}});
     }
     json!({"name": tool_name(route), "description": description, "inputSchema": schema})
 }

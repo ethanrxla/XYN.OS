@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use xyn_model::GainDb;
 use xyn_protocol::{
-    Command, Error, ErrorCode, InputPort, OutputPort, PluginInstance, RouteConnect,
+    Command, Error, ErrorCode, InputPort, OutputPort, PluginInstance, RouteConnect, TrackClone,
+    TrackCreate,
 };
 
 pub(crate) const MAX_LABEL_CHARS: usize = 128;
@@ -113,6 +114,7 @@ impl Project {
                     },
                 );
             }
+            Command::TrackClone(args) => self.clone_track(args)?,
             Command::TrackRemove(args) => {
                 self.track_mut(&args.track_id)?;
                 if self.routes.values().any(|route| destination_track(&route.destination) == args.track_id
@@ -230,6 +232,83 @@ impl Project {
                     return Err(error(ErrorCode::NotFound, "route not found"));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// O(effects + routes) to select source data, plus the cost of adding each
+    /// copied effect and validating each outgoing route on the staged project.
+    fn clone_track(&mut self, args: &TrackClone) -> Result<(), Error> {
+        let source = self
+            .tracks
+            .get(&args.source_track_id)
+            .ok_or_else(|| error(ErrorCode::NotFound, "source track not found"))?;
+        let exclusions: BTreeSet<_> = args.except_instance_ids.iter().collect();
+        if exclusions.len() != args.except_instance_ids.len()
+            || exclusions
+                .iter()
+                .any(|id| !source.effects.contains_key(*id))
+        {
+            return Err(invalid("exclusions must identify distinct source effects"));
+        }
+        let retained = source
+            .effect_chain
+            .iter()
+            .filter(|id| !exclusions.contains(id));
+        if args.instance_ids.len() != source.effects.len() - exclusions.len() {
+            return Err(invalid("supply one new instance ID per retained effect"));
+        }
+        let mut effects = Vec::new();
+        for id in retained {
+            let new_id = args
+                .instance_ids
+                .get(id)
+                .ok_or_else(|| invalid("retained effect has no new instance ID"))?;
+            validate_id(new_id)?;
+            effects.push((new_id.clone(), source.effects[id].clone()));
+        }
+
+        let mut outgoing = Vec::new();
+        for route in self.routes.values() {
+            if let OutputPort::Track { track_id, channel } = &route.source
+                && track_id == &args.source_track_id
+            {
+                let route_id = args
+                    .route_ids
+                    .get(&route.route_id)
+                    .ok_or_else(|| invalid("outgoing route has no new route ID"))?;
+                outgoing.push(RouteConnect {
+                    route_id: route_id.clone(),
+                    source: OutputPort::Track {
+                        track_id: args.new_track_id.clone(),
+                        channel: *channel,
+                    },
+                    destination: route.destination.clone(),
+                });
+            }
+        }
+        if outgoing.len() != args.route_ids.len() {
+            return Err(invalid("supply new route IDs only for outgoing routes"));
+        }
+
+        let gain = source.gain_db;
+        let name = args.name.as_ref().unwrap_or(&source.name).clone();
+        self.apply(&Command::TrackCreate(TrackCreate {
+            track_id: args.new_track_id.clone(),
+            name,
+        }))?;
+        for (id, effect) in effects {
+            self.apply(&Command::FxAdd(xyn_protocol::FxAdd {
+                track_id: args.new_track_id.clone(),
+                instance_id: id.clone(),
+                plugin_id: effect.plugin_id.clone(),
+                slot: None,
+            }))?;
+            *self.track_mut(&args.new_track_id)?.effect_mut(&id)? = effect;
+        }
+        self.track_mut(&args.new_track_id)?.gain_db = gain;
+        for route in outgoing {
+            self.apply(&Command::RouteConnect(route))?;
         }
         Ok(())
     }
