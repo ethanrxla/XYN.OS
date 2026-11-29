@@ -52,7 +52,7 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 
 ## Evidence for this draft
 
-- `python3 design/tools/build_tokens.py --check`: all 41 contrast rules and 24 track-colour label checks pass, and the generated files are current.
+- `python3 design/tools/build_tokens.py --check`: all 41 contrast rules, 7 darker-than checks and 24 track-colour label checks pass, and the generated files are current.
 - The six PNGs in `design/preview/` were rendered with headless Chromium from the committed HTML. The top bar of `layout.html` was measured in the browser and fits 1920 px with about 10 px to spare.
 - All eight Blender scripts ran to completion on Blender 5.3 (the `bpy` Python module) with **CPU** rendering. The six files in `design/assets/skin/` are their direct output at 3x and 192 samples. `knob_filmstrip.py` and `wallpaper.py` were re-run at small sizes only, to confirm they still work with the shared helpers.
 - **Not** done: nothing has run on the RTX 5070, in the Blender application, or inside the VM. The colour scheme has not been applied to Plasma. No sprite has been drawn by a real toolkit; the previews are HTML.

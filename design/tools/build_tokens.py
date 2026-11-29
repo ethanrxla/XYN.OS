@@ -72,6 +72,18 @@ CONTRAST_RULES = [
     ("color.key.label", "color.key.lit", 7.0),
 ]
 
+# (darker, lighter). A contrast ratio is the same whichever colour is the dark one, so the pairs
+# whose rule above depends on a direction are also checked for it here.
+DARKER_RULES = [
+    ("color.border.strong", "color.bg.chassis"),
+    ("color.border.strong", "color.bg.control"),
+    ("color.step.offA", "color.bg.chassis"),
+    ("color.step.offB", "color.bg.chassis"),
+    ("color.step.slot", "color.step.offA"),
+    ("color.step.slot", "color.step.offB"),
+    ("color.grid.bar", "color.grid.lane"),
+]
+
 
 def flatten(node, path=()):
     """Yield (dotted.path, value) for every token."""
@@ -206,6 +218,11 @@ def main():
         ok = ratio >= minimum
         failed |= not ok
         print(f"{'ok  ' if ok else 'FAIL'} {ratio:5.2f} (min {minimum:>4}) {fg} on {bg}")
+
+    for darker, lighter in DARKER_RULES:
+        ok = luminance(tokens[darker]) < luminance(tokens[lighter])
+        failed |= not ok
+        print(f"{'ok  ' if ok else 'FAIL'} {darker} is darker than {lighter}")
 
     # Every track colour must carry dark text; every dim track colour must carry light text.
     for path, value in tokens.items():
