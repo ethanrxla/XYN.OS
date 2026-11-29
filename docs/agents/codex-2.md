@@ -113,3 +113,10 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - Branch `codex/c2-events`, implementation `5888e88`. Added the native event stream, retained replay, bounded per-subscriber delivery and MCP notifications. Project open ends existing streams with the project boundary and a resync marker.
 - Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 153 locked workspace tests passed. One existing ffmpeg fixture test was ignored by the default suite. Native and MCP tests cover ordering, replay, limits, coalescing, stalled-reader isolation and terminal stream boundaries.
 - Reused rtrb and enabled the existing rustix event feature. No new dependency or licence changes from the prompt. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Revert the implementation to roll back.
+
+### Chain 23 done
+
+- Branch `codex/c2-agent-scopes`, implementation `c630d2d`. Added connection capabilities, scoped MCP discovery and dispatch, and reversible transaction preview through the native API, MCP, CLI and REPL. Preview diff entries are bounded to 128 and include the total change count.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 158 locked workspace tests passed. The separately invoked ffmpeg fixture test passed too. Checked all four scope permissions on native and MCP, 24 generated transaction sequences, stale and over-budget preview, and the CLI golden output.
+- The optional TUI pseudo-terminal smoke test timed out waiting for resize redraw. The same timeout also occurred at the starting TUI head. Block D leaves terminal handling for the later TUI work.
+- No dependency or licence changes. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Revert the implementation to roll back. Stopped at the end of block D.
