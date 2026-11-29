@@ -2,7 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Graph, LinkKey, NodeKey, events::Registry, numeric, text};
+use crate::{
+    Graph, LinkKey, NodeKey,
+    events::Registry,
+    numeric,
+    patch::{Operation, Plan, StaleSnapshot},
+    text,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HardwareId {
@@ -109,6 +115,25 @@ impl DevicePolicy {
                 .collect();
         }
         self.offered.retain(|(_, _, route)| route != link);
+    }
+
+    /// Apply an explicit user patch and remove any deleted routes from hotplug
+    /// history. Costs one plan application plus O(removed routes × remembered routes).
+    /// Hardware and registry teardown should continue through observe.
+    pub fn apply_user_patch(
+        &mut self,
+        plan: &Plan<'_>,
+        graph: &mut Graph,
+    ) -> Result<(), StaleSnapshot> {
+        plan.apply_to(graph)?;
+        for operation in plan.operations() {
+            if let Operation::Remove(link) = operation
+                && !graph.links().contains_key(link)
+            {
+                self.forget_route(link);
+            }
+        }
+        Ok(())
     }
 
     /// Decide a disruptive change without touching the device. O(1).
