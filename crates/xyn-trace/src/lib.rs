@@ -1,7 +1,11 @@
 //! Read-only PipeWire graph snapshots. Numeric IDs are used only to resolve a single dump.
 
+pub mod patch;
+mod topology;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    num::NonZeroU32,
     sync::Arc,
 };
 
@@ -67,18 +71,23 @@ pub struct Node {
     pub media_class: Option<String>,
     pub sample_rate: Option<u32>,
     pub owner: Option<Arc<str>>,
+    pub source_kind: patch::SourceKind,
+    pub recall_capture: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Port {
     pub media: Media,
     pub channel: Option<String>,
+    pub positions: Option<Vec<String>>,
     pub sample_rate: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Link {
     pub state: Option<String>,
+    pub delay_frames: Option<NonZeroU32>,
+    pub channel_map: Option<patch::ChannelMap>,
 }
 
 /// A node observation that cannot be addressed uniquely by stable properties.
@@ -182,6 +191,15 @@ impl Object<'_> {
             .transpose()
     }
 
+    fn format_property(&self, field: &str) -> Option<&Value> {
+        let format = &self.value["info"]["params"]["Format"];
+        if let Some(formats) = format.as_array() {
+            formats.iter().find_map(|entry| entry.get(field))
+        } else {
+            format.get(field)
+        }
+    }
+
     fn rate(&self) -> Option<u32> {
         let format = &self.value["info"]["params"]["Format"];
         let rate = |entry: &Value| numeric(&entry["rate"]).filter(|&rate| rate != 0);
@@ -190,6 +208,46 @@ impl Object<'_> {
             .and_then(|formats| formats.iter().find_map(rate))
             .or_else(|| rate(format))
             .or_else(|| numeric(&self.props()["audio.rate"]).filter(|&rate| rate != 0))
+    }
+
+    fn positions(&self) -> Option<Vec<String>> {
+        let props = self.props();
+        let positions = self
+            .format_property("position")
+            .or_else(|| props.get("audio.position"));
+        let channel = text(&props["audio.channel"]).or_else(|| {
+            text(&props["format.dsp"])
+                .filter(|dsp| dsp.contains("mono audio"))
+                .map(|_| "MONO")
+        });
+        let names: Vec<_> = match positions {
+            Some(Value::Array(values)) => values.iter().map(text).collect::<Option<_>>()?,
+            Some(Value::String(value)) => value
+                .split(|c: char| c.is_ascii_whitespace() || matches!(c, '[' | ']' | ',' | '"'))
+                .filter(|value| !value.is_empty())
+                .collect(),
+            Some(_) => return None,
+            None => vec![channel?],
+        };
+        let count = self
+            .format_property("channels")
+            .or_else(|| props.get("audio.channels"));
+        if count.is_some_and(|value| numeric(value).map(|n| n as usize) != Some(names.len()))
+            || names.is_empty()
+            || names.len() > 64
+        {
+            return None;
+        }
+        let positions: Vec<_> = names.into_iter().map(str::to_ascii_uppercase).collect();
+        let mut seen = HashSet::new();
+        positions
+            .iter()
+            .all(|name| {
+                name.len() <= 32
+                    && !matches!(name.as_str(), "UNKNOWN" | "UNK" | "NA")
+                    && seen.insert(name)
+            })
+            .then_some(positions)
     }
 
     fn name(&self, candidates: &[&str], fallback: &'static str) -> Result<String, DumpError> {
@@ -291,6 +349,12 @@ impl Graph {
                     .or_else(|| text(&props["node.owner"]))
                     .map(Arc::from)
                     .or_else(|| clients.get(&numeric(&props["client.id"])?).cloned()),
+                source_kind: patch::SourceKind::from_props(props, &key),
+                recall_capture: props["xyn.recall.capture"].as_bool() == Some(true)
+                    || text(&props["xyn.recall.capture"]) == Some("true")
+                    || key.name.as_deref().is_some_and(|name| {
+                        name == "xyn.recall" || name.starts_with("xyn.recall.")
+                    }),
             };
             resolved.entry(key).or_default().push((id, node));
         }
@@ -337,6 +401,7 @@ impl Graph {
                 .map_or_else(|| &graph.nodes[node], |member| &member.node);
             let port = Port {
                 media: media(props),
+                positions: object.positions(),
                 channel: text(&props["audio.channel"]).map(str::to_owned),
                 sample_rate: object.rate().or(parent.sample_rate),
             };
@@ -381,6 +446,8 @@ impl Graph {
             let input = endpoint("input-port-id", "link.input.port", Direction::Input)?;
             let link = Link {
                 state: text(&info["state"]).map(str::to_owned),
+                delay_frames: None,
+                channel_map: None,
             };
             let key = LinkKey { output, input };
             if graph.ambiguous_nodes.contains_key(&key.output.node)
@@ -426,9 +493,7 @@ impl Graph {
         }
     }
 
-    /// Validate a proposal without altering the graph. Cycle detection uses iterative
-    /// node-level reachability, O(nodes + links) expected time and auxiliary space.
-    pub fn validate_link(&self, link: &LinkKey) -> Result<(), LinkError> {
+    fn typed_ports(&self, link: &LinkKey) -> Result<(&Port, &Port), LinkError> {
         if self.ambiguous_nodes.contains_key(&link.output.node)
             || self.ambiguous_nodes.contains_key(&link.input.node)
         {
@@ -445,12 +510,31 @@ impl Graph {
         if output.media != input.media {
             return Err(LinkError::MediaMismatch);
         }
+        Ok((output, input))
+    }
+
+    fn instantaneous_links(&self) -> impl Iterator<Item = &LinkKey> {
+        self.links
+            .iter()
+            .filter_map(|(key, link)| link.delay_frames.is_none().then_some(key))
+            .chain(self.ambiguous_links.iter().filter_map(|(key, links)| {
+                links
+                    .iter()
+                    .any(|link| link.delay_frames.is_none())
+                    .then_some(key)
+            }))
+    }
+
+    /// Validate a proposal without altering the graph. Cycle detection uses iterative
+    /// node-level reachability, O(nodes + links) expected time and auxiliary space.
+    pub fn validate_link(&self, link: &LinkKey) -> Result<(), LinkError> {
+        self.typed_ports(link)?;
         if self.links.contains_key(link) {
             return Err(LinkError::AlreadyLinked);
         }
 
         let mut downstream = HashMap::<&NodeKey, Vec<&NodeKey>>::new();
-        for edge in self.links.keys().chain(self.ambiguous_links.keys()) {
+        for edge in self.instantaneous_links() {
             downstream
                 .entry(&edge.output.node)
                 .or_default()
