@@ -97,6 +97,47 @@ impl Project {
         Ok(())
     }
 
+    /// O(lanes × log instances + copied points + destination validation).
+    pub(super) fn copy_automation(
+        &mut self,
+        source: &str,
+        destination: &str,
+        instance_ids: &BTreeMap<String, String>,
+    ) -> Result<(), Error> {
+        let copies: Vec<_> = self
+            .automation_lanes
+            .values()
+            .filter_map(|lane| {
+                let target = match &lane.target {
+                    AutomationTarget::TrackGain { track_id } if track_id == source => {
+                        AutomationTarget::TrackGain {
+                            track_id: destination.into(),
+                        }
+                    }
+                    AutomationTarget::PluginParameter {
+                        track_id,
+                        instance_id,
+                        parameter_id,
+                    } if track_id == source => AutomationTarget::PluginParameter {
+                        track_id: destination.into(),
+                        instance_id: instance_ids.get(instance_id)?.clone(),
+                        parameter_id: parameter_id.clone(),
+                    },
+                    _ => return None,
+                };
+                Some(Lane {
+                    target,
+                    curve: lane.curve,
+                    points: lane.points.clone(),
+                })
+            })
+            .collect();
+        for lane in copies {
+            self.insert_lane(lane_key(&lane.target), lane)?;
+        }
+        Ok(())
+    }
+
     /// O(lanes) to clear both track and contained plugin targets.
     pub(super) fn remove_track_lanes(&mut self, id: &str) {
         self.automation_lanes.retain(|_, lane| match &lane.target {

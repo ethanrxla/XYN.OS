@@ -63,6 +63,7 @@ pub struct TransportState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransportSeek {
+    #[serde(deserialize_with = "whole_tick")]
     pub tick: u32,
 }
 
@@ -70,4 +71,14 @@ pub struct TransportSeek {
 #[serde(deny_unknown_fields)]
 pub struct TransportSetTempo {
     pub bpm: Tempo,
+}
+
+fn whole_tick<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let tick = f64::deserialize(deserializer)?;
+    if !(0.0..=f64::from(u32::MAX)).contains(&tick) || tick.fract() != 0.0 {
+        return Err(serde::de::Error::custom(
+            "expected a whole tick from 0 through 4294967295",
+        ));
+    }
+    Ok(tick as u32)
 }

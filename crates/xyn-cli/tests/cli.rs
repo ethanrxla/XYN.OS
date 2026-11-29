@@ -128,6 +128,15 @@ fn file_and_inline_scripts_share_live_state_and_repl_history_routes() {
             .unwrap(),
     );
     assert_eq!(inline.revision, 3);
+    let reserved = xyn()
+        .args(["-c", "let master = channel2\nmaster.insert(egg)"])
+        .output()
+        .unwrap();
+    assert!(!reserved.status.success());
+    assert!(String::from_utf8_lossy(&reserved.stderr).contains("-c:1:1: alias shadows"));
+    let unchanged = success(xyn().arg("get").output().unwrap());
+    assert_eq!(unchanged.revision, 3);
+
     let master = success(xyn().args(["-c", "master.insert(egg)"]).output().unwrap());
     assert_eq!(master.revision, 4);
     let after = success(xyn().arg("get").output().unwrap()).result.unwrap();

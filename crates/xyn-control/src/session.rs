@@ -20,7 +20,6 @@ const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
 const MAX_POINT_RECEIPT_BYTES: usize = 16 * 1024;
 const SNAPSHOT_ENVELOPE_RESERVE: usize = 1024;
-const SNAPSHOT_HEADER_RESERVE: usize = 512;
 const PAGE_BYTES: usize = 128 * 1024;
 const PAGE_STRING_BYTES: usize = 4096;
 
@@ -99,7 +98,7 @@ pub struct Session<E> {
     manifests: Manifests,
     revision: u64,
     history: History,
-    transport: TransportState,
+    transport: Option<TransportState>,
     receipts: VecDeque<(Request, Response)>,
 }
 
@@ -113,7 +112,7 @@ impl<E: EngineControl> Session<E> {
             manifests: Manifests::default(),
             revision: 0,
             history: History::default(),
-            transport: TransportState::default(),
+            transport: None,
             receipts: VecDeque::new(),
         }
     }
@@ -272,6 +271,12 @@ impl<E: EngineControl> Session<E> {
 
         if let Command::ProjectSave(file) = command {
             self.require_writer()?;
+            if self.project.has_asset_path(&file.path) {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    "cannot save over a registered audio asset",
+                ));
+            }
             return self.with_project_file(
                 &file.path,
                 false,
@@ -299,7 +304,7 @@ impl<E: EngineControl> Session<E> {
                 }
             }
             let acknowledged = self.engine.transport(action)?;
-            self.transport = acknowledged;
+            self.transport = Some(acknowledged);
             self.revision = next;
             return Ok(Some(serde_json::json!(acknowledged)));
         }
@@ -310,15 +315,16 @@ impl<E: EngineControl> Session<E> {
                 .history
                 .target(undo)
                 .ok_or_else(|| error(ErrorCode::NotFound, "history is empty"))?;
+            checkpoint::check_history_size(target)?;
             let payload = project_payload(target)?;
             let edit = if undo {
                 Edit::Undo {
-                    project: &payload,
+                    project: target,
                     schema_version: checkpoint::SCHEMA_VERSION,
                 }
             } else {
                 Edit::Redo {
-                    project: &payload,
+                    project: target,
                     schema_version: checkpoint::SCHEMA_VERSION,
                 }
             };
@@ -345,14 +351,15 @@ impl<E: EngineControl> Session<E> {
         let mut staged = self.project.clone();
         staged.apply(command)?;
         self.check_asset(command)?;
-        check_snapshot(&staged)?;
+        checkpoint::check_history_size(&staged)?;
         let record = self.prepare_commands(next, std::slice::from_ref(command))?;
         self.engine.apply(command)?;
         self.commit_edit(staged, Gesture::from_command(command));
         Ok(self.finish_journal(next, record))
     }
 
-    /// O(checkpoint model + journal replay). Restore the engine once, after replay.
+    /// O(checkpoint bytes + journal bytes), plus model validation and replay costs.
+    /// Check the migrated model budget before recovery and restore the engine once.
     fn open_project(&mut self, options: &ProjectOpen, next: u64) -> Result<Option<Value>, Error> {
         if options.read_only && options.take_over_stale_lock {
             return Err(error(
@@ -368,6 +375,7 @@ impl<E: EngineControl> Session<E> {
             |session, active| {
                 let (checkpoint, bytes) = active.read_recovery_input()?;
                 let saved = checkpoint::decode(&checkpoint)?;
+                checkpoint::check_open_model_size(&saved.project)?;
                 let recovered = Journal::for_checkpoint(&checkpoint, saved.revision).recover(
                     saved.project,
                     &bytes,
@@ -404,8 +412,26 @@ impl<E: EngineControl> Session<E> {
         )
     }
 
-    /// O(project size) serialization and an atomic replacement, before clearing the journal.
+    /// O(model bytes) serialization plus atomic replacement and journal I/O.
+    /// An existing destination also requires bounded checkpoint parsing and model validation.
     fn save_project(&mut self, active: &mut ActiveFile) -> Result<Option<Value>, Error> {
+        match active.files.read_checkpoint() {
+            Ok(bytes) if checkpoint::decode(&bytes).is_ok() => {}
+            Ok(_) => {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    "destination is not a valid XynOS checkpoint",
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) if err.kind() == io::ErrorKind::InvalidData => {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    "destination is not a valid XynOS checkpoint",
+                ));
+            }
+            Err(err) => return Err(file_error(err, ErrorCode::IoError)),
+        }
         if active.journal.is_none()
             && !active
                 .files
@@ -522,7 +548,7 @@ impl<E: EngineControl> Session<E> {
         self.prepare_journal(next, Edit::Commands { commands })
     }
 
-    fn prepare_journal(&self, next: u64, edit: Edit<&Value>) -> Result<Option<Vec<u8>>, Error> {
+    fn prepare_journal(&self, next: u64, edit: Edit<&Project>) -> Result<Option<Vec<u8>>, Error> {
         self.active_file
             .as_ref()
             .and_then(|active| active.journal.as_ref())
@@ -610,7 +636,7 @@ impl<E: EngineControl> Session<E> {
                 .map_err(|err| indexed_error(index, err))?;
             commands.push(command);
         }
-        check_snapshot(&staged)?;
+        checkpoint::check_history_size(&staged)?;
         Ok((staged, commands))
     }
 
@@ -674,18 +700,6 @@ fn indexed_error(index: usize, err: Error) -> Error {
     }
 }
 
-pub(crate) fn check_snapshot(staged: &Project) -> Result<(), Error> {
-    if serde_json::to_vec(&project_payload(staged)?).map_or(true, |bytes| {
-        bytes.len() > MAX_MESSAGE_BYTES - SNAPSHOT_ENVELOPE_RESERVE - SNAPSHOT_HEADER_RESERVE
-    }) {
-        return Err(error(
-            ErrorCode::ResourceLimit,
-            "project snapshot exceeds size limit",
-        ));
-    }
-    Ok(())
-}
-
 /// O(page bytes), after serialization. Each string is cut at a UTF-8 boundary.
 fn snapshot_page(encoded: &str, cursor: usize) -> Result<Value, Error> {
     if cursor >= encoded.len() || !encoded.is_char_boundary(cursor) {
@@ -729,6 +743,10 @@ mod tests {
 
     impl EngineControl for MockEngine {
         fn apply(&mut self, _: &Command) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn restore_project(&mut self, _: &Value) -> Result<(), Error> {
             Ok(())
         }
     }
@@ -808,7 +826,141 @@ mod tests {
     }
 
     #[test]
-    fn accepted_near_limit_snapshots_fit_the_native_frame() {
+    fn snapshot_reserve_covers_maximum_native_envelope() {
+        let payload = json!({
+            "undoDepth": 16,
+            "redoDepth": 16,
+            "transport": {"mode": "recording", "positionTicks": u32::MAX, "bpm": 100.00000000000001},
+        });
+        let envelope = Response {
+            request_id: "\0".repeat(128), // Six JSON bytes per request ID byte.
+            status: Status::Applied,
+            revision: u64::MAX,
+            result: Some(payload),
+            error: None,
+        };
+        // Subtract the two braces and add the comma that joins the model fields.
+        let overhead = serde_json::to_vec(&envelope).unwrap().len() - 1;
+        assert_eq!(overhead, 960);
+        assert!(overhead <= SNAPSHOT_ENVELOPE_RESERVE);
+    }
+
+    #[test]
+    fn v1_snapshot_at_old_limit_round_trips_over_native_framing() {
+        // Generate a valid v1 payload at the exact old payload limit.
+        let mut effects = serde_json::Map::new();
+        for effect in 0..17 {
+            let instance = format!("00000000-0000-4000-8000-{effect:012}");
+            effects.insert(
+                instance,
+                json!({"pluginId":"fixture","bypass":false,"parameters":{}}),
+            );
+        }
+        let chain: Vec<_> = effects.keys().cloned().collect();
+        let mut project = json!({"tracks":{(TRACK):{
+            "name":"Mixer","armed":false,"gainDb":0.0,"effects":effects,"effectChain":chain
+        }},"routes":{}});
+        let limit = MAX_MESSAGE_BYTES - 4096;
+        let mut remaining = limit - serde_json::to_vec(&project).unwrap().len();
+        let effects = project["tracks"][TRACK]["effects"].as_object_mut().unwrap();
+        for effect in effects.values_mut() {
+            let parameters = effect["parameters"].as_object_mut().unwrap();
+            for index in 0..128 {
+                if remaining == 0 {
+                    break;
+                }
+                let overhead = if index == 0 { 6 } else { 7 }; // quotes, colon, 0.5, comma
+                let mut width = (remaining - overhead).min(500);
+                // Leave room for a unique nonempty key in the final entry.
+                if (1..11).contains(&(remaining - overhead - width)) {
+                    width -= 11;
+                }
+                let mut name = format!("{index:04}");
+                name.push_str(&"🎛".repeat((width - 4) / 4));
+                name.push_str(&"x".repeat((width - 4) % 4));
+                parameters.insert(name, json!(0.5));
+                remaining -= width + overhead;
+            }
+        }
+        assert_eq!(serde_json::to_vec(&project).unwrap().len(), limit);
+
+        let root = std::env::temp_dir().join(format!("xyn-v1-limit-{}", std::process::id()));
+        let dir = TestDirectory(root);
+        std::fs::create_dir(&dir.0).unwrap();
+        std::fs::write(
+            dir.0.join("legacy.json"),
+            serde_json::to_vec(&json!({"schemaVersion":1,"project":project})).unwrap(),
+        )
+        .unwrap();
+        let mut session = Session::new(MockEngine)
+            .with_project_store(crate::storage::RootedProjectStore::new(&dir.0).unwrap());
+        let open = session.dispatch(request(
+            "load",
+            "project.open",
+            json!({"path":"legacy.json"}),
+        ));
+        assert_eq!(open.status, Status::Applied, "{open:?}");
+
+        let arm = session.dispatch(request(
+            "arm",
+            "track.set",
+            json!({"trackId":TRACK,"arm":true}),
+        ));
+        assert_eq!(arm.status, Status::Applied, "{arm:?}");
+
+        project["patterns"] = json!({});
+        project["clips"] = json!({});
+        let (snapshot, _) = native_snapshot(&mut session);
+        assert_eq!(snapshot.revision, 2);
+        let migrated = snapshot.result.unwrap();
+        project["tracks"][TRACK]["kind"] = "audio".into();
+        project["tracks"][TRACK]["armed"] = true.into();
+        assert_eq!(migrated["tracks"][TRACK], project["tracks"][TRACK]);
+        assert_eq!(migrated["tracks"].as_object().unwrap().len(), 2);
+        let save = session.dispatch(request(
+            "save",
+            "project.save",
+            json!({"path":"saved.json"}),
+        ));
+        assert_eq!(save.status, Status::Applied, "{save:?}");
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(dir.0.join("saved.json")).unwrap()).unwrap();
+        assert_eq!(saved["schemaVersion"], checkpoint::SCHEMA_VERSION);
+        assert_eq!(saved["project"]["tracks"], migrated["tracks"]);
+        for key in ["patterns", "clips", "routes"] {
+            assert_eq!(saved["project"][key], project[key]);
+        }
+    }
+
+    struct TestDirectory(std::path::PathBuf);
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn unsupported_transport_has_no_initial_state() {
+        let mut session = Session::new(MockEngine);
+        assert_eq!(
+            session
+                .dispatch(request("play", "transport.play", json!({})))
+                .error
+                .unwrap()
+                .code,
+            ErrorCode::Unsupported,
+        );
+        let (snapshot, _) = native_snapshot(&mut session);
+        assert_eq!(snapshot.revision, 0);
+        assert_eq!(
+            snapshot.result.unwrap().get("transport"),
+            Some(&Value::Null)
+        );
+    }
+
+    #[test]
+    fn native_snapshot_pages_when_the_wire_value_outgrows_a_frame() {
         let mut session = Session::new(MockEngine);
         // Seed through the real project validators. The final batch goes through
         // Session and checks every accepted revision over the native transport.
@@ -838,28 +990,26 @@ mod tests {
         }
 
         let instance = "00000000-0000-4000-8000-000000000015";
-        let mut largest = 0;
+        let mut largest_full_frame = 0;
         for index in 0..128 {
-            let command = parameter(instance, index);
-            let response = session.dispatch(command.clone());
-            if response.status == Status::Failed {
-                assert_eq!(response.error.unwrap().code, ErrorCode::ResourceLimit);
-                assert!(
-                    largest > MAX_MESSAGE_BYTES - 8192,
-                    "largest frame: {largest}"
-                );
-                let mut rejected = session.project.clone();
-                rejected.apply(&Command::decode(&command).unwrap()).unwrap();
-                // The old guard would accept this next edit using compact f32 encoding.
-                assert!(serde_json::to_vec(&rejected).unwrap().len() < MAX_MESSAGE_BYTES - 4096);
-                assert_eq!(native_snapshot(&mut session).0.revision, response.revision);
-                return;
-            }
+            let response = session.dispatch(parameter(instance, index));
+            assert_eq!(response.status, Status::Applied, "{response:?}");
             let (snapshot, size) = native_snapshot(&mut session);
             assert_eq!(snapshot.status, Status::Applied);
             assert_eq!(snapshot.revision, response.revision);
-            largest = size;
+            let result = snapshot.result.unwrap();
+            if result["projectChunks"].is_array() {
+                assert!(
+                    largest_full_frame > MAX_MESSAGE_BYTES - 8192,
+                    "largest full frame: {largest_full_frame}"
+                );
+                assert!(result["nextCursor"].is_number());
+                // Converting f32 values to the response's JSON Value takes more bytes.
+                assert!(serde_json::to_vec(&session.project).unwrap().len() < MAX_MESSAGE_BYTES);
+                return;
+            }
+            largest_full_frame = size;
         }
-        panic!("test data did not reach the snapshot size limit");
+        panic!("test data did not trigger native snapshot paging");
     }
 }
