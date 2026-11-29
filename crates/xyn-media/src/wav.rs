@@ -74,7 +74,7 @@ impl WavStream<'_> {
         let bytes = frames
             .checked_mul(align)
             .and_then(|bytes| bytes.checked_add(u64::from(self.data_bytes)))
-            .filter(|&bytes| bytes <= u64::from(u32::MAX) - riff_header - 1)
+            .filter(|&bytes| bytes < u64::from(u32::MAX) - riff_header)
             .ok_or(Error::ResourceLimit("WAV RIFF size limit"))?;
         self.data_bytes = bytes as u32;
         self.report.frames += frames;

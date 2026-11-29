@@ -177,3 +177,9 @@ The mock p95 was below the 50 ms guideline in all three runs.
 - Imports SMF types 0 and 1 and exports type 1. Per-track notes, tempos and meters use 960 PPQ. Endpoint rounding is nearest with ties up. Overlaps pair FIFO per channel and pitch. Export rejects nested same-key intervals that cannot round-trip under FIFO. The strict Midly parser and file, track and event limits cover invalid and excessive running status.
 - Rust 1.99.1 passed formatting, Clippy with warnings denied, locked workspace build, and 37 locked workspace tests. The separate compressed FFmpeg fixture passed. Midly 0.5.3 carries the Unlicense.
 - Pending: Claude runs scripts/check and opens the stacked draft PR for architect review. Roll back by reverting the implementation commit. Chain 2 ends here.
+
+### Chain 20 done
+
+- Branch `codex/c1-media-fixes`, based on main at `78e39f4`. Eight separate implementation commits from `c762f07` through `1e5efe2` fix MP3 import and waveform length, float WAV framing and clip saturation, final meter windows, and MIDI track duration and metadata validation.
+- Every regression failed before its fix and passed afterward. Rust 1.99.1 passed formatting, Clippy with warnings denied, and 149 locked workspace tests. Four FFmpeg-generated cases ran separately and passed. No new dependencies.
+- Pending: Claude runs scripts/check and opens the draft PR for architect review.

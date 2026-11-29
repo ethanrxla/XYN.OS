@@ -159,8 +159,10 @@ fn default_dither_preserves_saturation_for_both_signs() {
         decode_file(&path, |_, samples| {
             assert!(
                 samples
-                    .chunks_exact(2)
-                    .all(|pair| pair == [-1.0, 1.0 - step])
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .all(|pair| *pair == [-1.0, 1.0 - step])
             );
             Ok(())
         })
