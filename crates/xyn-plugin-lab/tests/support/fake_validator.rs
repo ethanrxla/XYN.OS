@@ -3,9 +3,18 @@ use std::{io::{self, Write}, path::Path, process, thread, time::Duration};
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let old = std::env::current_exe().unwrap().ends_with("old");
+    let exe = std::env::current_exe().unwrap();
+    let old = exe.ends_with("old");
     match args.as_slice() {
         [arg] if arg == "--help" => {
+            if exe.ends_with("sdk") {
+                println!("Usage: vstvalidator [options] vst3module");
+                process::exit(1);
+            }
+            if exe.ends_with("broken-help") {
+                eprintln!("help unexpectedly failed");
+                process::exit(1);
+            }
             println!("--help --version --strictness-level --block-sizes");
             // An option with a common prefix is not the requested option.
             println!("{}", if old { "--sample-rates-extra" } else { "--sample-rates" });

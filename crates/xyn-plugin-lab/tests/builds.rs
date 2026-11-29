@@ -537,6 +537,8 @@ fn validates_registered_builds_with_bounded_sandboxed_fixture() {
     let dir = Dir::new();
     let fake = dir.0.join("validator");
     let old = dir.0.join("old");
+    let sdk = dir.0.join("sdk");
+    let broken_help = dir.0.join("broken-help");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake_validator.rs");
     assert!(
         Command::new("rustc")
@@ -547,7 +549,9 @@ fn validates_registered_builds_with_bounded_sandboxed_fixture() {
             .unwrap()
             .success()
     );
-    fs::copy(&fake, &old).unwrap();
+    for copy in [&old, &sdk, &broken_help] {
+        fs::copy(&fake, copy).unwrap();
+    }
     let executable = std::env::current_exe().unwrap();
     let launcher = executable
         .parent()
@@ -592,6 +596,7 @@ fn validates_registered_builds_with_bounded_sandboxed_fixture() {
         }
         if mode == "vst3" {
             validator.kind = Kind::Vst3;
+            validator.executable = sdk.clone();
             options.strictness = None;
             options.sample_rates_hz.clear();
             options.block_sizes_frames.clear();
@@ -637,6 +642,15 @@ fn validates_registered_builds_with_bounded_sandboxed_fixture() {
             "vst3" => {
                 assert_eq!(report.outcome, Outcome::Pass);
                 assert_eq!(report.tests[0].message, "compared channels\n");
+                let mut invalid = validator.clone();
+                invalid.executable = broken_help.clone();
+                let report = invalid
+                    .validate(&mut registry, record.hash, &bundle, &options)
+                    .unwrap();
+                assert_eq!(
+                    report.outcome,
+                    Outcome::ProbeFailed(Some(Failure::BadExit { code: 1 }))
+                );
             }
             _ => unreachable!(),
         }

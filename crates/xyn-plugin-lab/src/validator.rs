@@ -119,7 +119,16 @@ impl Validator {
         };
 
         let help = exec(&["--help".into()], None)?;
-        if help.failure.is_some() {
+        let advertised = String::from_utf8_lossy(&help.stdout);
+        let help_err = String::from_utf8_lossy(&help.stderr);
+        // SDK 3.8.0 prints this usage and exits 1 when no module was supplied.
+        let sdk_usage = self.kind == Kind::Vst3
+            && matches!(help.failure, Some(Failure::BadExit { code: 1 }))
+            && advertised
+                .lines()
+                .chain(help_err.lines())
+                .any(|line| line.trim() == "Usage: vstvalidator [options] vst3module");
+        if help.failure.is_some() && !sdk_usage {
             return Ok(self.report(
                 build,
                 None,
@@ -127,8 +136,6 @@ impl Validator {
                 help,
             ));
         }
-        let advertised = String::from_utf8_lossy(&help.stdout);
-        let help_err = String::from_utf8_lossy(&help.stderr);
         let advertises = |flag: &str| {
             [&advertised, &help_err].into_iter().any(|help| {
                 help.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
