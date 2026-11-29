@@ -1166,6 +1166,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "xyn-test-signals"
+version = "0.0.0"
+dependencies = [
+ "libm",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "xyn-media",
+ "xyn-midi-file",
+]
+
+[[package]]
 name = "zerocopy"
 version = "0.8.66"
 source = "registry+https://github.com/rust-lang/crates.io-index"
