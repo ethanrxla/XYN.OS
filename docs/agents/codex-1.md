@@ -217,3 +217,30 @@ Reproduced the eight prompt 20 findings on the merged block A/B code. Block E ow
 - Branch `codex/c1-test-signals`, implementation `f358c4b`. Added nine generated fixture types, xyn-signal, versioned CC0-1.0 manifests and reproducible SHA-256 verification. Audio uses float WAV with peak-level scaling. MIDI uses ticks, tempo, channel and velocity.
 - Rust 1.99.1 formatting and Clippy passed. The locked workspace suite passed 181 tests and skipped four FFmpeg cases by default. All five fixture tests passed in release, including nine golden hashes and a fitted pink-noise slope within −3.0 ± 0.9 dB/octave. Pure-Rust libm uses the already locked MIT-compatible version.
 - Pending: Claude runs scripts/check and opens the stacked draft PR.
+
+### Chain 25 done
+
+- Branch `codex/c1-benches`, implementation `21f01c0`. Added four Criterion harnesses using the locked test dependency. The media harness shares the production Rubato kernel setup. Rust 1.99.1 passed formatting, Clippy, 181 locked workspace tests, and `cargo bench --workspace --locked --no-run`. Pending: Claude runs scripts/check and opens the stacked draft PR.
+
+**Cloud-only benchmark run.** Codex Cloud Linux 6.18.57, x86-64 Intel
+Xeon Platinum 8573C, five visible logical CPUs, Rust 1.99.1 optimized,
+Criterion 0.8.2. Per crate, ran
+`cargo bench -p <crate> --locked --bench processing -- --warm-up-time 0.2 --measurement-time 0.5 --sample-size 10 --noplot`.
+Values are Criterion point estimates in microseconds per block and
+provide cloud comparisons only.
+
+| Workload (48 kHz input) | 64 frames | 256 frames | 1,024 frames |
+|---|---:|---:|---:|
+| Stereo meter | 7.3816 | 26.647 | 168.46 |
+| Stereo resampler to 44.1 kHz | 3.4838 | 12.929 | 51.946 |
+| Renderer, one track | 1.8432 | 7.3613 | 31.469 |
+| Renderer, 16 tracks | 17.505 | 82.079 | 339.84 |
+| Renderer, 64 tracks | 70.226 | 316.29 | 1235.9 |
+| MIDI scheduler | 0.076671 | 0.15411 | 0.21734 |
+
+Meter includes periodic loudness updates. Resampling times only the
+preallocated planar filter. Renderer tracks use an in-memory source,
+gain inserts and delay on alternate tracks, with plan preparation outside
+the timing. MIDI schedules a one-beat loop at 120 BPM with one note every
+100 samples, alongside its note-off. These runs exclude hardware and
+engine integration.
