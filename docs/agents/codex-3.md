@@ -68,3 +68,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - Reused proptest 1.12.0 (MIT OR Apache-2.0). Authorization uses adapter monotonic ticks. Revoked or expired callbacks withhold samples and disclose gaps. A denied block whose queue is already full is disclosed as queue loss. Managed exports require an active grant at publication, including retrospective ranges.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 12 — done
+
+- Branch codex/c3-scan-queue. Implementation 9776bc4.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked: 184 passed, 0 failed, 1 ignored.
+- Reused sha2 0.10.9 (MIT OR Apache-2.0) for discovery hashes. The cancellation review fix is commit 4953add on the scanner branch and was merged through prompt 11 before the queue. Queue timing uses injected milliseconds, and the batch budget counts child launches. Tests used the fake Rust scanner and generated fixture trees only.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
