@@ -1,8 +1,8 @@
-Effort: high (block B2, prompt 16c only)
+Effort: high (block B2, prompts 16c and 16d)
 
 # 16c: Devin's findings on 16a and 16b (PR #21)
 
-Branch: `codex/c2-journal`. Run this after 19, at the same effort as block B, before block C. When it's pushed, merge `codex/c2-journal` into each later branch in the stack in order (17, 18, 19), fix any conflicts, run the checks on each, and push. Never rebase or force-push.
+Branch: `codex/c2-journal`. Run this after 19, at the same effort as block B, before block C. When it's pushed, merge `codex/c2-journal` into each later branch in the stack in order (17, 18, 19), fix any conflicts, run the checks on each, and push. Then go straight on to 16d. Never rebase or force-push.
 
 Devin flagged 1 to 3 on PR #21 at 8b89979. Claude checked the code each one cites; the master alias bug is confirmed by reading `lowering.rs`, the other two are confirmed only as far as the code paths match.
 
