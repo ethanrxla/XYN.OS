@@ -3546,6 +3546,20 @@ fn full_journal_can_be_saved_at_the_model_limit() {
         ErrorCode::ResourceLimit,
         4097,
     );
+    let before = fs::read(&journal).unwrap();
+    let mut batch = tool_request(
+        "batch-full".into(),
+        "project.preview".into(),
+        json!({"commands":[{"command":"track.remove","args":heavy}]}),
+        Some(4097),
+    );
+    batch.transaction_id = Some("full".into());
+    let forecast = session.dispatch(batch.clone()).result.unwrap();
+    assert_eq!(forecast["wouldApply"], false);
+    batch.command = "project.transaction".into();
+    assert_eq!(forecast["error"], json!(session.dispatch(batch).error));
+    assert_eq!(forecast["error"]["code"], "RESOURCE_LIMIT");
+    assert_eq!(fs::read(&journal).unwrap(), before);
     applied(
         invoke(&mut session, "save", "project.save", path.clone()),
         4097,
@@ -3673,4 +3687,52 @@ fn preview_matches_generated_transactions_and_leaves_session_untouched() {
     stale.command = "project.transaction".into();
     let refusal = session.dispatch(stale);
     assert_eq!(reply.result.unwrap()["error"], json!(refusal.error));
+}
+
+#[test]
+fn preview_without_commands_returns_a_typed_forecast() {
+    let mut session = Session::new(MockEngine::default());
+    let mut request = tool_request(
+        "empty-preview".into(),
+        "project.preview".into(),
+        json!({}),
+        None,
+    );
+    request.transaction_id = Some("preview".into());
+    let reply = session.dispatch(request);
+    assert_eq!(reply.status, Status::Applied);
+    let forecast = reply.result.unwrap();
+    assert_eq!(forecast["wouldApply"], false);
+    assert_eq!(forecast["error"]["code"], "INVALID_ARGUMENT");
+    assert_eq!(forecast["diff"]["total"], 0);
+}
+
+#[test]
+fn preview_rejects_asset_verification_beyond_its_request_budget() {
+    use sha2::{Digest, Sha256};
+    use xyn_control::storage::RootedProjectStore;
+    let directory = TestDirectory::new();
+    fs::create_dir(&directory.0).unwrap();
+    let bytes = vec![0u8; 16 * 1024 * 1024 + 1];
+    fs::write(directory.0.join("large.wav"), &bytes).unwrap();
+    let sha = format!("{:x}", Sha256::digest(&bytes));
+    let mut session = Session::new(MockEngine::default())
+        .with_project_store(RootedProjectStore::new(&directory.0).unwrap());
+    let mut request = tool_request(
+        "asset-preview".into(),
+        "project.preview".into(),
+        json!({
+            "commands":[{"command":"asset.register","args":{"sha256":sha,
+                "path":"large.wav","frames":1000,"sampleRate":48000}}]
+        }),
+        None,
+    );
+    request.transaction_id = Some("asset".into());
+    let reply = session.dispatch(request.clone());
+    let forecast = reply.result.unwrap();
+    assert_eq!(forecast["wouldApply"], false, "{forecast}");
+    assert_eq!(forecast["error"]["code"], "RESOURCE_LIMIT");
+    assert_eq!(reply.revision, 0);
+    request.command = "project.transaction".into();
+    applied(session.dispatch(request), 1);
 }

@@ -20,6 +20,7 @@ use crate::project::{MAX_LABEL_CHARS, Project, error};
 use crate::storage::{ProjectFileAccess, ProjectStore, validate_path};
 
 const MAX_ERROR_MESSAGE_BYTES: usize = 512;
+const MAX_PREVIEW_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
 const MAX_POINT_RECEIPT_BYTES: usize = 16 * 1024;
@@ -269,7 +270,9 @@ impl<E: EngineControl> Session<E> {
             self.check_context(&request, true)?;
             let next = self.next_revision()?;
             self.require_writer()?;
-            let (staged, _) = self.stage_transaction(&request, transaction)?;
+            let (staged, commands) =
+                self.stage_transaction(&request, transaction, Some(MAX_PREVIEW_ASSET_BYTES))?;
+            self.prepare_commands(next, &commands)?;
             let diff =
                 crate::preview::diff(&project_payload(&self.project)?, &project_payload(&staged)?);
             Ok::<_, Error>(serde_json::json!({"wouldApply":true, "revision":next, "diff":diff}))
@@ -512,7 +515,7 @@ impl<E: EngineControl> Session<E> {
             return Ok(outcome);
         }
         if let Command::ProjectTransaction(transaction) = command {
-            let (staged, commands) = self.stage_transaction(request, transaction)?;
+            let (staged, commands) = self.stage_transaction(request, transaction, None)?;
             let (record, delta) = self.prepare_commands(next, &commands)?;
             self.engine
                 .apply_transaction(&commands)
@@ -530,7 +533,7 @@ impl<E: EngineControl> Session<E> {
             .normalize_edit(&self.project, command.clone())?;
         let mut staged = self.project.clone();
         staged.apply(command)?;
-        self.check_asset(command)?;
+        self.check_asset(command, None)?;
         checkpoint::check_history_size(&staged)?;
         let (record, delta) = self.prepare_commands(next, std::slice::from_ref(command))?;
         self.engine.apply(command)?;
@@ -602,6 +605,9 @@ impl<E: EngineControl> Session<E> {
     /// O(model bytes) serialization plus atomic replacement and journal I/O.
     /// An existing destination also requires bounded checkpoint parsing and model validation.
     fn save_project(&mut self, active: &mut ActiveFile) -> Result<Option<Value>, Error> {
+        if let Some(journal) = &active.journal {
+            journal.check_recovery_complete()?;
+        }
         match active.files.read_checkpoint() {
             Ok(bytes) if checkpoint::decode(&bytes).is_ok() => {}
             Ok(_) => {
@@ -656,13 +662,22 @@ impl<E: EngineControl> Session<E> {
     }
 
     /// Verify newly supplied assets on the control thread, before engine application.
-    fn check_asset(&self, command: &Command) -> Result<(), Error> {
+    fn check_asset(&self, command: &Command, remaining: Option<&mut u64>) -> Result<(), Error> {
         if let Command::AssetRegister(asset) = command {
-            self.store
-                .as_deref()
-                .ok_or_else(|| error(ErrorCode::Unsupported, "project storage is not configured"))?
-                .verify_asset(&asset.path, &asset.sha256)
-                .map_err(|err| file_error(err, ErrorCode::InvalidArgument))?;
+            let store = self.store.as_deref().ok_or_else(|| {
+                error(ErrorCode::Unsupported, "project storage is not configured")
+            })?;
+            let result = match remaining {
+                Some(budget) => store.verify_asset_bounded(&asset.path, &asset.sha256, budget),
+                None => store.verify_asset(&asset.path, &asset.sha256),
+            };
+            result.map_err(|err| {
+                if err.kind() == io::ErrorKind::FileTooLarge {
+                    error(ErrorCode::ResourceLimit, err.to_string())
+                } else {
+                    file_error(err, ErrorCode::InvalidArgument)
+                }
+            })?;
         }
         Ok(())
     }
@@ -772,6 +787,7 @@ impl<E: EngineControl> Session<E> {
         &self,
         request: &Request,
         transaction: &Transaction,
+        mut asset_budget: Option<u64>,
     ) -> Result<(Project, Vec<Command>), Error> {
         if !request
             .transaction_id
@@ -822,7 +838,7 @@ impl<E: EngineControl> Session<E> {
             staged
                 .apply(&command)
                 .map_err(|err| indexed_error(index, err))?;
-            self.check_asset(&command)
+            self.check_asset(&command, asset_budget.as_mut())
                 .map_err(|err| indexed_error(index, err))?;
             commands.push(command);
         }

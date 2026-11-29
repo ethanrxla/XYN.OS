@@ -220,6 +220,27 @@ fn linked_and_independent_pattern_clips_use_the_expected_note_identity() {
         state["clips"][ids(11)]["patternId"]
     );
     assert_eq!(state["clips"][ids(12)]["patternId"], ids(13));
+    assert_eq!(state["patterns"][PATTERN]["name"], "Verse");
+    assert_eq!(state["patterns"][ids(13)]["name"], "Verse Copy");
+    edit(
+        &mut session,
+        "pattern.create",
+        "existing",
+        json!({"patternId":ids(14),"name":"VERSE COPY 2"}),
+    );
+    edit(
+        &mut session,
+        "pattern.duplicate",
+        "second-copy",
+        json!({
+            "clipId":ids(10),"newClipId":ids(15),"newPatternId":ids(16),"startTick":23040,"mode":"independent"
+        }),
+    );
+    assert_eq!(
+        model(&mut session)["patterns"][ids(16)]["name"],
+        "Verse Copy 3"
+    );
+
     assert_ne!(state["patterns"][ids(13)]["notes"][0]["noteId"], A);
     assert_eq!(state["patterns"][ids(13)]["notes"][0]["velocity"], 96);
     assert_eq!(state["patterns"][PATTERN]["notes"][0]["velocity"], 32);
