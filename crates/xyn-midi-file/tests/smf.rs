@@ -231,3 +231,16 @@ fn rejects_invalid_explicit_track_end() {
     };
     assert!(matches!(write(&[late]), Err(Error::Limit(_))));
 }
+
+#[test]
+fn truncated_tempo_and_meter_payloads_are_malformed() {
+    for track in [
+        &[0, 0xff, 0x51, 2, 1, 2, 0, 0xff, 0x2f, 0][..],
+        &[0, 0xff, 0x58, 3, 4, 2, 24, 0, 0xff, 0x2f, 0][..],
+    ] {
+        assert!(matches!(
+            read(&fixture(0, 960, &[track])),
+            Err(Error::Malformed(_))
+        ));
+    }
+}

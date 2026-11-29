@@ -208,6 +208,9 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Track>, Error> {
                         thirty_seconds_per_quarter,
                     });
                 }
+                TrackEventKind::Meta(MetaMessage::Unknown(0x51 | 0x58, _)) => {
+                    return Err(Error::Malformed("short tempo or meter payload"));
+                }
                 TrackEventKind::Meta(MetaMessage::EndOfTrack) => {
                     for mut note in pending.into_values().flatten() {
                         note.length = tick - note.start;
