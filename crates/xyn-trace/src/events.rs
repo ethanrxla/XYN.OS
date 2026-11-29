@@ -433,10 +433,16 @@ impl Registry {
 
     /// Read a complete JSON-lines log within the same byte bound as a pw-dump.
     pub fn replay(bytes: &[u8], pending_limit: usize) -> Result<Self, EventError> {
+        let mut registry = Self::new(pending_limit);
+        registry.apply_log(bytes)?;
+        Ok(registry)
+    }
+
+    /// Apply a bounded JSON-lines log to the currently indexed objects.
+    pub fn apply_log(&mut self, bytes: &[u8]) -> Result<(), EventError> {
         if bytes.len() > MAX_DUMP_BYTES {
             return Err(EventError::TooLarge);
         }
-        let mut registry = Self::new(pending_limit);
         for (i, bytes) in bytes.split(|&b| b == b'\n').enumerate() {
             if bytes.iter().all(u8::is_ascii_whitespace) {
                 continue;
@@ -446,9 +452,9 @@ impl Registry {
                 column: e.column(),
             })?;
             let event = Event::from_json(value).ok_or(EventError::Shape { line: i + 1 })?;
-            registry.apply(event)?;
+            self.apply(event)?;
         }
-        Ok(registry)
+        Ok(())
     }
 }
 
