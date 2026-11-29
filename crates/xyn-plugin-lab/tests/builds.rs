@@ -314,3 +314,29 @@ fn registry_rejects_records_that_would_exceed_the_store_budget() {
     );
     registry.save(&dir.0).unwrap();
 }
+
+#[test]
+fn loading_at_lower_record_capacity_preserves_the_active_file() {
+    let dir = Dir::new();
+    let bundle = dir.bundle("Saved.vst3");
+    let mut registry = new_registry();
+    register(&mut registry, &bundle, 0);
+    registry.save(&dir.0).unwrap();
+    let store = dir.0.join("lab-builds.json");
+    let before = fs::read(&store).unwrap();
+    let result = Registry::load(
+        &dir.0,
+        Limits {
+            max_records: 0,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(fs::read(&store).unwrap(), before);
+    assert!(matches!(
+        result,
+        Err(xyn_plugin_lab::StoreError::RecordCapacity {
+            records: 1,
+            limit: 0
+        })
+    ));
+}

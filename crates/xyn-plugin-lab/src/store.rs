@@ -33,6 +33,7 @@ pub struct StoreWarning {
 
 #[derive(Debug)]
 pub enum StoreError {
+    RecordCapacity { records: usize, limit: usize },
     Io(io::Error),
     TooLarge,
     Encode(serde_json::Error),
@@ -104,8 +105,14 @@ impl Registry {
         }
         let mut bytes = Vec::new();
         file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-        let warning = match decode(&bytes, limits.max_records) {
+        let warning = match decode(&bytes) {
             Ok(records) => {
+                if records.len() > limits.max_records {
+                    return Err(StoreError::RecordCapacity {
+                        records: records.len(),
+                        limit: limits.max_records,
+                    });
+                }
                 // Continue the persisted clock epoch so newest-first ordering is stable.
                 for record in records {
                     registry.tick = registry.tick.max(record.registered_at);
@@ -239,7 +246,7 @@ fn preserve(dir: &impl std::os::fd::AsFd) -> Result<String, StoreError> {
     unreachable!("unbounded suffix range")
 }
 
-fn decode(bytes: &[u8], limit: usize) -> Result<Vec<BuildRecord>, WarningReason> {
+fn decode(bytes: &[u8]) -> Result<Vec<BuildRecord>, WarningReason> {
     use std::collections::BTreeSet;
     if bytes.len() > MAX_BYTES {
         return Err(WarningReason::TooLarge);
@@ -252,7 +259,7 @@ fn decode(bytes: &[u8], limit: usize) -> Result<Vec<BuildRecord>, WarningReason>
         return Err(WarningReason::Version(header.version));
     }
     let document: Document = serde_json::from_slice(bytes).map_err(|_| WarningReason::Malformed)?;
-    if document.version != VERSION || document.builds.len() > limit {
+    if document.version != VERSION {
         return Err(WarningReason::Malformed);
     }
     let mut hashes = BTreeSet::new();
