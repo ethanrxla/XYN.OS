@@ -2,7 +2,7 @@ Effort: high (block G3, prompt 20b)
 
 # 20b: Devin review fixes for #59 and #61 to #63
 
-Branches: put each fix on the branch its PR lives on, one commit per item with its test, then merge forward to the stack tip in order: `codex/c3-lab-builds` (#59), `codex/c3-lab-ab`, `codex/c3-scan-sandbox` (#61), `codex/c3-review-fixes` (#62), `codex/c3-lab-measure` (#63), `codex/c3-validator`, `codex/c3-trace-stats`, `codex/c3-recall-consent` (20a). Push each. Never rebase or force-push. Run the suite under `umask 022`. Each test must fail before its fix and pass after. Block H (21) is cut from `codex/c3-recall-consent` after this.
+Branches: put each fix on the branch its PR lives on, one commit per item with its test, then merge forward to the stack tip in order: `codex/c3-lab-builds` (#59), `codex/c3-lab-ab`, `codex/c3-scan-sandbox` (#61), `codex/c3-review-fixes` (#62), `codex/c3-lab-measure` (#63), `codex/c3-validator`, `codex/c3-trace-stats`, `codex/c3-recall-consent` (20a), then every block H branch already pushed (`codex/c3-recall-timeline` from 21 is; 22 and 23 if they exist). Push each. Never rebase or force-push. Run the suite under `umask 022`. Each test must fail before its fix and pass after. 21 already ran before this prompt, so merge forward into it instead of re-cutting it. If 22 and 23 haven't run yet, run them after this, cut from the tip as usual.
 
 Items marked (verified) Claude traced in the code. The rest are Devin's claims: confirm each first, and if one is wrong, skip it and say why in the notes file. Do the red items first.
 
@@ -46,4 +46,4 @@ S2. When `block_sockets` is `Unavailable`, `confine` still launches the scanner,
 
 Devin has 11 more flags visible only on its own site. Don't go looking for them.
 
-Done when every confirmed item has its test, the eight branches are merged forward and pushed, the notes file lists the commit per item, any skipped item with the reason, and the two proposals.
+Done when every confirmed item has its test, every branch up to the stack tip is merged forward and pushed, the notes file lists the commit per item, any skipped item with the reason, and the two proposals.
