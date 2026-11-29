@@ -244,3 +244,8 @@ gain inserts and delay on alternate tracks, with plan preparation outside
 the timing. MIDI schedules a one-beat loop at 120 BPM with one note every
 100 samples, alongside its note-off. These runs exclude hardware and
 engine integration.
+
+### Chain 26 done
+
+- Branch `codex/c1-contracts`, implementation `1c97f8d`. Documented six built contracts under contracts/ and checked public declarations against the source. Recorded limits, errors, defaults, complexity, thread boundaries, unverified engine and device behavior, and architect integration questions.
+- Rust 1.99.1 formatting and Clippy passed. Locked workspace tests passed 181 with zero failures, and four separate FFmpeg cases also passed. Pending: Claude runs scripts/check and opens the stacked draft PR for architect review. Block F ends here.
