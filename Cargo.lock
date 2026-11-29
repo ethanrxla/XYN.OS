@@ -1170,6 +1170,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "xyn-take"
+version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "rtrb",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "xyn-test-signals"
 version = "0.0.0"
 dependencies = [
