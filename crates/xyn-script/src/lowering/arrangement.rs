@@ -26,7 +26,7 @@ impl<F: FnMut() -> String> Planner<'_, F> {
         tap: &str,
         span: Span,
     ) -> Result<(), LowerError> {
-        let bus = self.track(target)?;
+        let bus = self.track_matching(target, true)?;
         if self.model.tracks[&bus].kind.as_deref() != Some("bus") {
             return Err(at(target.span, "send target must be a bus"));
         }
@@ -152,6 +152,7 @@ impl<F: FnMut() -> String> Planner<'_, F> {
             object: chain,
             index,
         } = &object.kind
+            && matches!(chain.kind, ExprKind::Member { name: "fx", .. })
         {
             let track = self.track(fx_chain(chain)?)?;
             let instance = self.effect(&track, index)?;

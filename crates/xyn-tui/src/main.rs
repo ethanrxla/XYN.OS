@@ -14,7 +14,7 @@ use crossterm::{
 };
 use unicode_width::UnicodeWidthChar;
 use xyn_cli::{Result, SocketClient, socket_path};
-use xyn_tui::{Action, Mixer};
+use xyn_tui::{Action, Effect, Mixer, Track};
 
 fn main() -> ExitCode {
     match run() {
@@ -47,10 +47,19 @@ fn run() -> Result<()> {
     let client = SocketClient::new(socket_path(socket)?);
     let mut terminal = Terminal::enter()?;
     let mut mixer = Mixer::connect(client)?;
+    // Initialize the resize event source before the first visible frame.
+    event::poll(std::time::Duration::ZERO)?;
+    let mut insert_page = 0;
     let mut prompt = None;
     let mut status = String::new();
     loop {
-        draw(&mut terminal.0, &mixer, prompt.as_ref(), &status)?;
+        draw(
+            &mut terminal.0,
+            &mixer,
+            &mut insert_page,
+            prompt.as_ref(),
+            &status,
+        )?;
         let Event::Key(key) = event::read()? else {
             continue;
         };
@@ -91,10 +100,20 @@ fn run() -> Result<()> {
                 KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
                 KeyCode::Up | KeyCode::Char('k') => {
                     mixer.select(-1);
+                    insert_page = 0;
                     None
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
                     mixer.select(1);
+                    insert_page = 0;
+                    None
+                }
+                KeyCode::PageDown => {
+                    insert_page += 1;
+                    None
+                }
+                KeyCode::PageUp => {
+                    insert_page = insert_page.saturating_sub(1);
                     None
                 }
                 KeyCode::Char('+' | '=') => Some(Action::Gain(1.0)),
@@ -175,7 +194,13 @@ impl Drop for Terminal {
     }
 }
 
-fn draw(out: &mut Stdout, mixer: &Mixer, prompt: Option<&Prompt>, status: &str) -> io::Result<()> {
+fn draw(
+    out: &mut Stdout,
+    mixer: &Mixer,
+    page: &mut usize,
+    prompt: Option<&Prompt>,
+    status: &str,
+) -> io::Result<()> {
     let (width, height) = terminal::size()?;
     queue!(out, Clear(ClearType::All))?;
     if width == 0 || height == 0 {
@@ -200,44 +225,34 @@ fn draw(out: &mut Stdout, mixer: &Mixer, prompt: Option<&Prompt>, status: &str) 
         .take(usize::from(track_rows))
     {
         let marker = if index == mixer.selected { ">" } else { " " };
-        let mute = if track.muted { "muted" } else { "live" };
-        let arm = if track.armed {
-            "armed"
-        } else if matches!(track.kind.as_str(), "master" | "bus") {
-            "—"
-        } else {
-            "disarmed"
-        };
-        row(
-            out,
-            width,
-            y,
-            &format!(
-                "{marker} {}  {:+.1} dB  {mute}  {arm}",
-                track.name, track.gain_db
-            ),
-        )?;
+        row(out, width, y, &track_row(track, marker, width))?;
         y += 1;
     }
     if available > track_rows
         && let Some(track) = mixer.tracks.values().nth(mixer.selected)
     {
-        row(out, width, y, "Inserts")?;
+        let capacity = usize::from(available - track_rows - 1);
+        let last = last_insert_page(track, capacity);
+        *page = (*page).min(last);
+        row(
+            out,
+            width,
+            y,
+            &format!("Inserts {}/{} · PgUp/PgDn", *page + 1, last + 1),
+        )?;
         y += 1;
-        for (index, effect) in track
-            .effects()
-            .enumerate()
-            .take(usize::from(available - track_rows - 1))
-        {
+        for (slot, effect) in insert_rows(track, *page, capacity) {
             let state = if effect.bypass { "bypassed" } else { "active" };
             row(
                 out,
                 width,
                 y,
-                &format!("{}  {}  {state}", index + 1, effect.plugin_id),
+                &format!("{slot}  {}  {state}", effect.plugin_id),
             )?;
             y += 1;
         }
+    } else {
+        *page = 0;
     }
     if height >= 3 {
         row(
@@ -262,16 +277,103 @@ fn draw(out: &mut Stdout, mixer: &Mixer, prompt: Option<&Prompt>, status: &str) 
     out.flush()
 }
 
-/// Clip by terminal cell width and discard control characters from server data.
-fn row(out: &mut Stdout, width: u16, y: u16, text: &str) -> io::Result<()> {
-    let mut columns = 0;
-    let text: String = text
+fn track_row(track: &Track, marker: &str, width: u16) -> String {
+    let mute = if track.muted { "muted" } else { "live" };
+    let arm = if track.armed {
+        "armed"
+    } else if matches!(track.kind.as_str(), "master" | "bus") {
+        "—"
+    } else {
+        "disarmed"
+    };
+    let state = format!("{:+.1} dB  {mute}  {arm}", track.gain_db);
+    let width = usize::from(width);
+    let state_width = state
         .chars()
+        .filter_map(UnicodeWidthChar::width)
+        .sum::<usize>();
+    if width < state_width + 4 {
+        return clip_cells(&state, width);
+    }
+    let name = clip_cells(&track.name, width - state_width - 4);
+    format!("{marker} {name}  {state}")
+}
+
+/// O(inserts) over the bounded selected track.
+fn last_insert_page(track: &Track, capacity: usize) -> usize {
+    track.effects().count().saturating_sub(1) / capacity.max(1)
+}
+
+fn insert_rows(
+    track: &Track,
+    page: usize,
+    height: usize,
+) -> impl Iterator<Item = (usize, &Effect)> {
+    track
+        .effects()
+        .enumerate()
+        .skip(page * height)
+        .take(height)
+        .map(|(index, effect)| (index + 1, effect))
+}
+
+fn clip_cells(text: &str, width: usize) -> String {
+    let mut columns = 0;
+    text.chars()
         .filter(|ch| !ch.is_control())
         .take_while(|ch| {
             columns += ch.width().unwrap_or_default();
-            columns <= usize::from(width)
+            columns <= width
         })
-        .collect();
+        .collect()
+}
+
+/// Clip by terminal cell width and discard control characters from server data.
+fn row(out: &mut Stdout, width: u16, y: u16, text: &str) -> io::Result<()> {
+    let text = clip_cells(text, usize::from(width));
     queue!(out, MoveTo(0, y), Print(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use unicode_width::UnicodeWidthStr;
+
+    fn track(name: &str) -> Track {
+        let effects: serde_json::Map<_, _> = (1..=12)
+            .map(|slot| {
+                (
+                    slot.to_string(),
+                    json!({"pluginId":format!("effect-{slot}"),"bypass":false}),
+                )
+            })
+            .collect();
+        serde_json::from_value(json!({
+            "name":name,"kind":"audio","gainDb":-4.0,"armed":true,"muted":true,
+            "effects":effects,"effectChain":(1..=12).map(|slot| slot.to_string()).collect::<Vec<_>>()
+        })).unwrap()
+    }
+
+    #[test]
+    fn insert_page_exposes_the_absolute_slot_for_removal() {
+        let track = track("Track");
+        let (slot, effect) = insert_rows(&track, 1, 9).last().unwrap();
+        assert_eq!(effect.plugin_id, "effect-12");
+        let prompt = Prompt {
+            insert: false,
+            text: slot.to_string(),
+        };
+        assert!(matches!(prompt.submit().unwrap(), Action::Remove(12)));
+    }
+
+    #[test]
+    fn track_status_fits_with_long_ascii_and_wide_names() {
+        for name in ["Long name".repeat(14), "界".repeat(128)] {
+            let line = track_row(&track(&name), ">", 34);
+            assert!(line.ends_with("-4.0 dB  muted  armed"), "{line:?}");
+            assert!(line.width() <= 34);
+            assert!(line.starts_with("> "));
+        }
+    }
 }

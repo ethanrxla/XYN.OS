@@ -431,7 +431,10 @@ A zero fade length clears that edge. Quick sends are post-fader at 0 dB. An alia
 cannot shadow `master`, `mixer`, or a numbered `channel` selector. Scripts emit one
 revision-checked transaction. The REPL's `:latency` query displays track path and
 delay values and route/send compensation in samples. Tab offers bus targets in
-send calls and plugin parameter IDs from the configured manifests.
+send calls and plugin parameter IDs from the configured manifests. Send names
+resolve among buses, while explicit IDs and aliases must identify a bus.
+`mixer[n]` selects a track gain lane for automation.
+
 
 ### Keyboard mixer
 
@@ -444,5 +447,7 @@ acknowledgment or conflict and owns no transport state.
 `track.set` accepts optional boolean `muted` alongside `arm` and `gainDb`.
 A gain gesture may change only gain. The service applies mute through the
 engine's existing command interface and journals it as a reversible edit.
+The keyboard mixer pages inserts with PgUp/PgDn and keeps their absolute slot
+numbers. A gain nudge that clamps to the current value leaves history intact.
 Schema 7 stores muted tracks. Omitted mute is false, including in schema 6
 checkpoints and older journals. Clone retains mute and starts disarmed.
