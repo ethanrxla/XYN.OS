@@ -307,3 +307,33 @@ fn cli_regeneration_accepts_its_own_sidecar_but_not_the_fixture_itself() {
     assert!(!result.status.success());
     assert_eq!(fs::read(output).unwrap(), data);
 }
+
+#[test]
+fn cli_replays_unedited_high_precision_sine_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let recipe = dir.path().join("recipe.json");
+    let output = dir.path().join("tone.wav");
+    let copy = dir.path().join("copy.wav");
+    fs::write(&recipe, br#"{"format":"wav","sampleRate":48000,"channels":1,"frames":48000,"levelDbfs":-18,"generator":{"kind":"sine","hz":999.99999999999529}}"#).unwrap();
+    let tool = env!("CARGO_BIN_EXE_xyn-signal");
+    assert!(
+        Command::new(tool)
+            .arg(recipe)
+            .arg(&output)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let replay = Command::new(tool)
+        .arg("--regenerate")
+        .arg(manifest_path(&output))
+        .arg(&copy)
+        .output()
+        .unwrap();
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(fs::read(output).unwrap(), fs::read(copy).unwrap());
+}
