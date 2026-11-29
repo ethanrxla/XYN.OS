@@ -101,7 +101,10 @@ impl Mixer {
                     .iter()
                     .nth(self.selected)
                     .ok_or("select a track first")?;
-                edit(id, track, action)?
+                let Some(command) = edit(id, track, action)? else {
+                    return Ok(());
+                };
+                command
             }
         };
         let result = self.client.command(route, args, Some(self.revision));
@@ -120,10 +123,13 @@ impl Mixer {
     }
 }
 
-fn edit(id: &str, track: &Track, action: Action) -> Result<(&'static str, Value)> {
-    Ok(match action {
+fn edit(id: &str, track: &Track, action: Action) -> Result<Option<(&'static str, Value)>> {
+    Ok(Some(match action {
         Action::Gain(delta) => {
             let gain = GainDb::new((track.gain_db + delta).clamp(GainDb::MIN, GainDb::MAX))?;
+            if gain.db() == track.gain_db {
+                return Ok(None);
+            }
             ("track.set", json!({"trackId":id,"gainDb":gain.db()}))
         }
         Action::ToggleMute => ("track.set", json!({"trackId":id,"muted":!track.muted})),
@@ -140,5 +146,5 @@ fn edit(id: &str, track: &Track, action: Action) -> Result<(&'static str, Value)
             ("fx.remove", json!({"trackId":id,"instanceId":instance}))
         }
         Action::Undo | Action::Redo => unreachable!("history is handled before selection"),
-    })
+    }))
 }

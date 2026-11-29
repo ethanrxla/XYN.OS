@@ -11,6 +11,7 @@ The mixer uses the running Xyn control service at
 | + / − | Nudge gain by 1 dB |
 | m / a | Toggle mute / record arm |
 | i | Enter a plugin descriptor ID to insert |
+| PgUp / PgDn | Page through inserts with absolute slot numbers |
 | x | Enter the displayed effect slot to remove |
 | u / r | Undo / redo |
 | F5 | Refresh from the service |
