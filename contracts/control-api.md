@@ -501,7 +501,9 @@ O(log n + k) for k candidate starting ticks read in the interval.
 `startTick`, optional `trackId` and a `mode`. A `linked` copy points to
 the same pattern. An `independent` copy requires `newPatternId` and generates
 fresh note IDs from that pattern ID. Clip `patternId` values show sharing in
-snapshots. Clip overlap rules still apply.
+snapshots. Clip overlap rules still apply. Independent copies default to
+`<source> Copy`, with a numeric suffix to avoid existing names even under
+case-insensitive selectors.
 
 XynScript quick forms emit revision-checked transactions, for example
 `notes Verse add("<note UUID>", 0, 120, 60, 96)`,

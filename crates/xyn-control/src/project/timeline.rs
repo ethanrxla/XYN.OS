@@ -1,5 +1,5 @@
 use super::{Project, error, invalid, require_space, validate_id, validate_label};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use xyn_protocol::{
@@ -99,6 +99,32 @@ impl Project {
         self.replace_notes(&args.pattern_id, notes)
     }
 
+    /// O(patterns log patterns) on bounded labels. Match bare script selectors
+    /// case-insensitively and leave enough characters for the copy suffix.
+    fn copy_pattern_name(&self, source: &str) -> String {
+        let names: BTreeSet<_> = self
+            .patterns
+            .values()
+            .map(|pattern| pattern.name.to_ascii_lowercase())
+            .collect();
+        for index in 1..=MAX_PATTERNS + 1 {
+            let suffix = if index == 1 {
+                " Copy".into()
+            } else {
+                format!(" Copy {index}")
+            };
+            let base: String = source
+                .chars()
+                .take(super::MAX_LABEL_CHARS - suffix.len())
+                .collect();
+            let name = format!("{}{suffix}", base.trim_end());
+            if !names.contains(&name.to_ascii_lowercase()) {
+                return name;
+            }
+        }
+        unreachable!("there are more candidate suffixes than patterns")
+    }
+
     /// O(notes log notes + clip validation) for independent copies and O(clip
     /// validation) for a linked instance of the same pattern.
     pub(super) fn duplicate_pattern(&mut self, args: &PatternDuplicate) -> Result<(), Error> {
@@ -113,7 +139,7 @@ impl Project {
                 let source = self.pattern(&source.pattern_id)?.clone();
                 self.create_pattern(&PatternCreate {
                     pattern_id: new.into(),
-                    name: source.name,
+                    name: self.copy_pattern_name(&source.name),
                     length_steps: None,
                 })?;
                 self.patterns.get_mut(new).expect("created pattern").steps = source.steps;
