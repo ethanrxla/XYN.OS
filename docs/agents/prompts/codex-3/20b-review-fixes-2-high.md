@@ -34,7 +34,7 @@ Items marked (verified) Claude traced in the code. The rest are Devin's claims: 
 
 ## For Ethan: two sandbox security findings (#61), confirm and propose only
 
-Don't change code for these. Confirm each against the code, then write a short proposed fix in the notes file (what, where, and what it costs, such as needing a PID namespace or a new dependency). Ethan decides whether to keep them.
+Ethan chose to keep these (2026-11-29). Don't change code for them yet. Confirm each against the code, then write a short proposed fix in the notes file (what, where, and what it costs, such as needing a PID namespace or a new dependency). The fix itself comes in a later prompt once Ethan has read the proposal.
 
 S1. Code under `block_sockets` can still signal the same-user supervisor, and the filesystem policy doesn't isolate signals either, yet both report `Applied`.
 S2. When `block_sockets` is `Unavailable`, `confine` still launches the scanner, so plugin code keeps sockets and process-group cleanup can't be enforced.
