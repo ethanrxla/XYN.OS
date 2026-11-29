@@ -333,3 +333,19 @@ fn same_sample_controller_precedes_its_release() {
         ]
     );
 }
+
+#[test]
+fn pending_release_allows_start_with_a_free_output_slot() {
+    let mut s = scheduler(vec![on(0, 60), on(0, 61), on(4, 62), off(5, 60)]);
+    let mut out = [ScheduledEvent::default(); 2];
+    assert_eq!(s.process_block(0, 100, &mut out).unwrap().written, 2);
+    let next = s.process_block(100, 50, &mut out).unwrap();
+    assert_eq!(next.dropped_note_ons, 0);
+    assert_eq!(next.written, 2);
+    assert_eq!(
+        out.map(|event| (event.offset, event.message)),
+        [(0, on(4, 62).message), (25, off(5, 60).message)]
+    );
+    s.stop();
+    assert_eq!(s.process_block(150, 1, &mut out).unwrap().written, 2);
+}
