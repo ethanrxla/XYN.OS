@@ -396,7 +396,7 @@ fn active_format_rate_changes_and_client_owner_resolves_after_node() {
 
 #[test]
 fn ambiguous_members_cannot_splice_paths_and_rewiring_changes_the_diff() {
-    use xyn_trace::patch::{Edit, LinkOptions};
+    use xyn_trace::patch::{DestinationRefusal, DestinationStatus, Edit, LinkOptions};
     let mut dump = combine(&[ENGINE]);
     let mut left = dump[1].clone();
     left["info"]["props"]["node.name"] = json!("member");
@@ -416,6 +416,27 @@ fn ambiguous_members_cannot_splice_paths_and_rewiring_changes_the_diff() {
     dump.push(json!({"id":93,"type":"PipeWire:Interface:Link","info":{"output-port-id":44,"input-port-id":91}}));
     let original = parse(&dump);
     let close = proposal(output("b", "out"), input("engine", "return"));
+    let classify = |graph: &Graph, port: &PortKey| {
+        graph
+            .patch_destinations(&close.output, &LinkOptions::default())
+            .unwrap()
+            .into_iter()
+            .find(|item| &item.port == port)
+            .unwrap()
+            .status
+    };
+    assert_eq!(
+        classify(&original, &close.input),
+        DestinationStatus::Allowed
+    );
+    let ambiguous_port = PortKey {
+        node: original.ambiguous_nodes().keys().next().unwrap().clone(),
+        ..input("member", "plugin-in")
+    };
+    assert_eq!(
+        classify(&original, &ambiguous_port),
+        DestinationStatus::Refused(DestinationRefusal::Route(LinkError::AmbiguousNode))
+    );
     assert!(original.validate_link(&close).is_ok());
     assert!(
         original
@@ -427,11 +448,15 @@ fn ambiguous_members_cannot_splice_paths_and_rewiring_changes_the_diff() {
     );
     dump[3]["info"]["props"]["node.id"] = json!(99);
     let rewired = parse(&dump);
+    assert_eq!(
+        classify(&rewired, &close.input),
+        DestinationStatus::NeedsDelay
+    );
     assert_eq!(original.diff(&rewired).ambiguous_links.changed.len(), 1);
     assert!(
         rewired
             .plan_patch(&[Edit::Add {
-                link: close,
+                link: close.clone(),
                 options: LinkOptions::default()
             }])
             .is_err()

@@ -5,8 +5,8 @@ use serde_json::json;
 use xyn_trace::{
     Direction, Graph, LinkError, LinkKey, NodeKey, PortKey,
     patch::{
-        ChannelError, ChannelMap, Edit, LinkOptions, Operation, PlanError, SourceKind,
-        StaleSnapshot,
+        ChannelError, ChannelMap, DestinationError, DestinationRefusal, DestinationStatus, Edit,
+        LinkOptions, Operation, PlanError, SourceKind, StaleSnapshot,
     },
 };
 
@@ -437,4 +437,105 @@ fn negotiated_positions_ignore_stale_declared_channel_count() {
         result.links()[&route].channel_map,
         Some(ChannelMap::Direct(vec![1, 0]))
     );
+}
+
+#[test]
+fn destinations_show_route_and_consent_requirements() {
+    let graph = fixture();
+    let mono_out = port("mono", "out", Direction::Output);
+    let stereo_out = port("stereo", "out", Direction::Output);
+    let stereo_in = port("stereo", "in", Direction::Input);
+    let mono_in = port("mono", "in", Direction::Input);
+    let recall = port("xyn.recall.capture", "in", Direction::Input);
+    let graph = applied(&graph, &[add(route("mono", "stereo"))]);
+    let destinations = |source: &PortKey, options| {
+        graph
+            .patch_destinations(source, &options)
+            .unwrap()
+            .into_iter()
+            .map(|candidate| (candidate.port, candidate.status))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let stereo = destinations(&stereo_out, LinkOptions::default());
+    assert_eq!(stereo[&stereo_in], DestinationStatus::NeedsDelay);
+    assert_eq!(
+        stereo[&mono_in],
+        DestinationStatus::Refused(DestinationRefusal::Channels(ChannelError::DownmixRequired))
+    );
+    assert_eq!(
+        stereo[&recall],
+        DestinationStatus::NeedsConsent(SourceKind::Unknown)
+    );
+    assert_eq!(
+        stereo[&mono_out],
+        DestinationStatus::Refused(DestinationRefusal::Route(LinkError::WrongDirection))
+    );
+    assert_eq!(
+        stereo[&port("stereo", "notes", Direction::Input)],
+        DestinationStatus::Refused(DestinationRefusal::Route(LinkError::MediaMismatch))
+    );
+    let mono = destinations(&mono_out, LinkOptions::default());
+    assert_eq!(mono[&recall], DestinationStatus::Allowed);
+    assert_eq!(
+        mono[&stereo_in],
+        DestinationStatus::Refused(DestinationRefusal::Route(LinkError::AlreadyLinked))
+    );
+
+    let downmix = LinkOptions {
+        allow_downmix: true,
+        consent: Some(stereo_out.node.clone()),
+        ..LinkOptions::default()
+    };
+    let immediate = destinations(&stereo_out, downmix.clone());
+    assert_eq!(immediate[&recall], DestinationStatus::Allowed);
+    assert_eq!(immediate[&mono_in], DestinationStatus::NeedsDelay);
+    let delayed = destinations(
+        &stereo_out,
+        LinkOptions {
+            delay_frames: NonZeroU32::new(16),
+            ..downmix
+        },
+    );
+    assert_eq!(delayed[&mono_in], DestinationStatus::Allowed);
+    assert_eq!(delayed[&stereo_in], DestinationStatus::Allowed);
+    assert_eq!(
+        mock_graph(&[(0, 1), (1, 0)]).patch_destinations(
+            &port("e", "out", Direction::Output),
+            &LinkOptions::default()
+        ),
+        Err(DestinationError::ExistingCycle {
+            path: vec![route("b", "a"), route("a", "b")]
+        })
+    );
+}
+
+proptest! {
+    #[test]
+    fn destinations_agree_with_the_single_edit_planner(
+        initial in prop::collection::btree_set((0usize..5, 0usize..5), 0..16),
+        delay in any::<bool>(),
+    ) {
+        let links = initial.into_iter().filter(|&(a, b)| a < b).collect::<Vec<_>>();
+        let graph = mock_graph(&links);
+        let options = LinkOptions { delay_frames: NonZeroU32::new(u32::from(delay)), ..LinkOptions::default() };
+        for name in NAMES {
+            let output = port(name, "out", Direction::Output);
+            let destinations = graph.patch_destinations(&output, &options).unwrap();
+            prop_assert_eq!(destinations.len(), graph.ports().len());
+            for destination in destinations {
+                let link = LinkKey { output: output.clone(), input: destination.port };
+                let result = graph.plan_patch(&[add_with(link, options.clone())]);
+                let expected = match result {
+                    Ok(plan) if plan.operations().is_empty() => DestinationStatus::Refused(DestinationRefusal::Route(LinkError::AlreadyLinked)),
+                    Ok(_) => DestinationStatus::Allowed,
+                    Err(PlanError::Route { reason, .. }) => DestinationStatus::Refused(DestinationRefusal::Route(reason)),
+                    Err(PlanError::Channels { reason, .. }) => DestinationStatus::Refused(DestinationRefusal::Channels(reason)),
+                    Err(PlanError::ConsentRequired { source, .. }) => DestinationStatus::NeedsConsent(source),
+                    Err(PlanError::InstantaneousCycle { .. }) => DestinationStatus::NeedsDelay,
+                    Err(other) => return Err(TestCaseError::fail(format!("unexpected planner result: {other:?}"))),
+                };
+                prop_assert_eq!(destination.status, expected);
+            }
+        }
+    }
 }

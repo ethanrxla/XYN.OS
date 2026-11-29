@@ -1,6 +1,6 @@
 //! Incremental topological order for instantaneous edges.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::{LinkKey, NodeKey, Vertex, patch::PlanError};
 
@@ -21,24 +21,8 @@ impl<'a> Topology<'a> {
         nodes: impl Iterator<Item = &'a NodeKey>,
         links: impl Iterator<Item = (&'a LinkKey, Vertex<'a>, Vertex<'a>)>,
     ) -> Result<Self, PlanError> {
-        let mut index: HashMap<_, _> = nodes
-            .enumerate()
-            .map(|(i, key)| (Vertex(key, None), i))
-            .collect();
-        let mut edges: Vec<_> = (0..index.len()).map(|_| Vec::new()).collect();
-        for (link, out, input) in links {
-            let mut get = |vertex| {
-                let next = index.len();
-                *index.entry(vertex).or_insert_with(|| {
-                    edges.push(Vec::new());
-                    next
-                })
-            };
-            let source = get(out);
-            let target = get(input);
-            edges[source].push(Edge { target, link });
-        }
-        let order = initial_order(&edges)?;
+        let Indexed { index, edges } = Indexed::new(nodes, links);
+        let order = initial_order(&edges, &mut [])?;
         let mut rank = vec![0; order.len()];
         for (position, &node) in order.iter().enumerate() {
             rank[node] = position;
@@ -96,8 +80,59 @@ impl<'a> Topology<'a> {
     }
 }
 
+struct Indexed<'a> {
+    index: HashMap<Vertex<'a>, usize>,
+    edges: Vec<Vec<Edge<'a>>>,
+}
+
+impl<'a> Indexed<'a> {
+    fn new(
+        nodes: impl Iterator<Item = &'a NodeKey>,
+        links: impl Iterator<Item = (&'a LinkKey, Vertex<'a>, Vertex<'a>)>,
+    ) -> Self {
+        let mut index: HashMap<_, _> = nodes
+            .enumerate()
+            .map(|(i, key)| (Vertex(key, None), i))
+            .collect();
+        let mut edges: Vec<_> = (0..index.len()).map(|_| Vec::new()).collect();
+        for (link, out, input) in links {
+            let mut get = |vertex| {
+                let next = index.len();
+                *index.entry(vertex).or_insert_with(|| {
+                    edges.push(Vec::new());
+                    next
+                })
+            };
+            let source = get(out);
+            let target = get(input);
+            edges[source].push(Edge { target, link });
+        }
+        Self { index, edges }
+    }
+}
+
+/// O(V + E) expected time and space. Use the same traversal to reject
+/// existing cycles and accumulate reachability to one stable source.
+pub(super) fn reaches_source<'a>(
+    nodes: impl Iterator<Item = &'a NodeKey>,
+    links: impl Iterator<Item = (&'a LinkKey, Vertex<'a>, Vertex<'a>)>,
+    source: &NodeKey,
+) -> Result<HashSet<&'a NodeKey>, PlanError> {
+    let Indexed { index, edges } = Indexed::new(nodes, links);
+    let mut reaches = vec![false; edges.len()];
+    reaches[index[&Vertex(source, None)]] = true;
+    initial_order(&edges, &mut reaches)?;
+    Ok(index
+        .into_iter()
+        .filter_map(|(Vertex(key, member), i)| (member.is_none() && reaches[i]).then_some(key))
+        .collect())
+}
+
 // An explicit stack avoids recursion on large PipeWire snapshots.
-fn initial_order<'a>(edges: &[Vec<Edge<'a>>]) -> Result<Vec<usize>, PlanError> {
+fn initial_order<'a>(
+    edges: &[Vec<Edge<'a>>],
+    reaches: &mut [bool],
+) -> Result<Vec<usize>, PlanError> {
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Visit {
         Unseen,
@@ -126,12 +161,20 @@ fn initial_order<'a>(edges: &[Vec<Edge<'a>>]) -> Result<Vec<usize>, PlanError> {
                         incoming[edge.target] = Some((*node, edge.link));
                         stack.push((edge.target, edges[edge.target].iter()));
                     }
-                    Visit::Done => {}
+                    Visit::Done => {
+                        if reaches.get(edge.target) == Some(&true) {
+                            reaches[*node] = true;
+                        }
+                    }
                 }
             } else {
                 marks[*node] = Visit::Done;
                 order.push(*node);
+                let inherited = reaches.get(*node) == Some(&true);
                 stack.pop();
+                if inherited && let Some((parent, _)) = stack.last() {
+                    reaches[*parent] = true;
+                }
             }
         }
     }

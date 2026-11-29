@@ -7,7 +7,10 @@ use std::{
 
 use serde_json::Value;
 
-use crate::{Graph, Link, LinkError, LinkKey, Media, NodeKey, Port, topology::Topology};
+use crate::{
+    Direction, Graph, Link, LinkError, LinkKey, Media, NodeKey, Port, PortKey,
+    topology::{Topology, reaches_source},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SourceKind {
@@ -115,6 +118,37 @@ pub enum PlanError {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum DestinationRefusal {
+    Route(LinkError),
+    Channels(ChannelError),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DestinationStatus {
+    Allowed,
+    NeedsConsent(SourceKind),
+    NeedsDelay,
+    Refused(DestinationRefusal),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Destination {
+    pub port: PortKey,
+    pub status: DestinationStatus,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DestinationError {
+    Source(LinkError),
+    ExistingCycle { path: Vec<LinkKey> },
+}
+
+enum RouteProblem {
+    Refused(DestinationRefusal),
+    Consent(SourceKind),
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct Plan<'a> {
     base: &'a Graph,
     operations: Vec<Operation>,
@@ -193,32 +227,18 @@ impl Graph {
                     link: Box::new(link.clone()),
                 });
             }
-            let (output, input) = self.typed_ports(link).map_err(|reason| PlanError::Route {
-                link: Box::new(link.clone()),
-                reason,
+            let channel_map = self.check_route(link, options).map_err(|error| {
+                let link = Box::new(link.clone());
+                match error {
+                    RouteProblem::Refused(DestinationRefusal::Route(reason)) => {
+                        PlanError::Route { link, reason }
+                    }
+                    RouteProblem::Refused(DestinationRefusal::Channels(reason)) => {
+                        PlanError::Channels { link, reason }
+                    }
+                    RouteProblem::Consent(source) => PlanError::ConsentRequired { link, source },
+                }
             })?;
-            let source = self.nodes[&link.output.node].source_kind;
-            if self.nodes[&link.input.node].recall_capture
-                && source != SourceKind::Known
-                && options.consent.as_ref() != Some(&link.output.node)
-            {
-                return Err(PlanError::ConsentRequired {
-                    link: Box::new(link.clone()),
-                    source,
-                });
-            }
-            let channel_map = if output.media == Media::Audio {
-                Some(
-                    channel_map(output, input, options.allow_downmix).map_err(|reason| {
-                        PlanError::Channels {
-                            link: Box::new(link.clone()),
-                            reason,
-                        }
-                    })?,
-                )
-            } else {
-                None
-            };
             operations.push(Operation::Add {
                 link: link.clone(),
                 route: Link {
@@ -245,6 +265,97 @@ impl Graph {
             base: self,
             operations,
         })
+    }
+    fn check_route(
+        &self,
+        link: &LinkKey,
+        options: &LinkOptions,
+    ) -> Result<Option<ChannelMap>, RouteProblem> {
+        let (output, input) = self
+            .typed_ports(link)
+            .map_err(|reason| RouteProblem::Refused(DestinationRefusal::Route(reason)))?;
+        let source = self.nodes[&link.output.node].source_kind;
+        if self.nodes[&link.input.node].recall_capture
+            && source != SourceKind::Known
+            && options.consent.as_ref() != Some(&link.output.node)
+        {
+            return Err(RouteProblem::Consent(source));
+        }
+        if output.media == Media::Audio {
+            channel_map(output, input, options.allow_downmix)
+                .map(Some)
+                .map_err(|reason| RouteProblem::Refused(DestinationRefusal::Channels(reason)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// O(V + E + P log(V + E + P + 2)) expected time and O(V + E + P) space for V vertices,
+    /// E instantaneous links and P port observations. One graph traversal, then
+    /// one bounded channel-layout check per stable candidate. Results use port-key order.
+    pub fn patch_destinations(
+        &self,
+        output: &PortKey,
+        options: &LinkOptions,
+    ) -> Result<Vec<Destination>, DestinationError> {
+        let error = DestinationError::Source;
+        if self.ambiguous_nodes.contains_key(&output.node) {
+            return Err(error(LinkError::AmbiguousNode));
+        }
+        let port = self
+            .ports
+            .get(output)
+            .ok_or_else(|| error(LinkError::UnknownPort))?;
+        if output.direction != Direction::Output {
+            return Err(error(LinkError::WrongDirection));
+        }
+        if port.media == Media::Unknown {
+            return Err(error(LinkError::UnknownMedia));
+        }
+        let reaches = reaches_source(self.nodes.keys(), self.instantaneous_links(), &output.node)
+            .map_err(|err| match err {
+            PlanError::InstantaneousCycle { path } => DestinationError::ExistingCycle { path },
+            _ => unreachable!("topology initialization only reports existing cycles"),
+        })?;
+        let candidates: BTreeSet<_> = self
+            .ports
+            .keys()
+            .chain(
+                self.ambiguous_nodes
+                    .values()
+                    .flatten()
+                    .flat_map(|node| node.ports.keys()),
+            )
+            .collect();
+        Ok(candidates
+            .into_iter()
+            .map(|input| {
+                let link = LinkKey {
+                    output: output.clone(),
+                    input: input.clone(),
+                };
+                let status = if self.links.contains_key(&link) {
+                    DestinationStatus::Refused(DestinationRefusal::Route(LinkError::AlreadyLinked))
+                } else {
+                    match self.check_route(&link, options) {
+                        Err(RouteProblem::Refused(reason)) => DestinationStatus::Refused(reason),
+                        Err(RouteProblem::Consent(source)) => {
+                            DestinationStatus::NeedsConsent(source)
+                        }
+                        Ok(_)
+                            if options.delay_frames.is_none() && reaches.contains(&input.node) =>
+                        {
+                            DestinationStatus::NeedsDelay
+                        }
+                        Ok(_) => DestinationStatus::Allowed,
+                    }
+                };
+                Destination {
+                    port: link.input,
+                    status,
+                }
+            })
+            .collect())
     }
 }
 
