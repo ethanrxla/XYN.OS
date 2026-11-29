@@ -1,3 +1,5 @@
+mod strict_json;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use xyn_protocol::{Error, ErrorCode, MAX_MESSAGE_BYTES};
@@ -34,7 +36,20 @@ pub(crate) fn encode(project: &Project) -> Result<Vec<u8>, Error> {
 /// O(file size) decoding plus model validation before an engine restore is attempted.
 pub(crate) fn decode(bytes: &[u8]) -> Result<Project, Error> {
     check_size(bytes)?;
-    let mut checkpoint: Checkpoint = serde_json::from_slice(bytes).map_err(load_error)?;
+    let doc = strict_json::read(bytes).map_err(load_error)?;
+    if !doc.is_object() {
+        return Err(error(
+            ErrorCode::LoadFailed,
+            "checkpoint must be a JSON object",
+        ));
+    }
+    let mut checkpoint: Checkpoint = serde_json::from_value(doc).map_err(load_error)?;
+    if !checkpoint.project.is_object() {
+        return Err(error(
+            ErrorCode::LoadFailed,
+            "project must be a JSON object",
+        ));
+    }
     if !matches!(checkpoint.schema_version, 1..=SCHEMA_VERSION) {
         return Err(error(
             ErrorCode::Unsupported,

@@ -64,7 +64,7 @@ The host enables both routes with `Session::with_project_store(RootedProjectStor
 
 Save serializes tracks, effects, normalized parameters, bypass, effect order and routes under `project` and the timeline in a JSON envelope with `schemaVersion: 3`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
-Open rejects corrupt files, unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes version 3. Undo history, request receipts and opaque plugin state are outside this model format.
+Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes version 3. Undo history, request receipts and opaque plugin state are outside this model format.
 
 ### Transport and integration
 
@@ -113,7 +113,7 @@ Snapshots and checkpoints contain `patterns` and `clips` maps keyed by ID. Clips
 
 `transport.play`, `transport.stop` and `transport.record` take empty arguments. Record requires at least one armed track. `transport.seek` takes an integer `tick` from 0 through 4294967295 at 960 PPQ. `transport.setTempo` takes a finite `bpm` from 20 through 400, inclusive.
 
-`EngineControl::transport` returns the acknowledged `mode`, `positionTicks` and `bpm`. The response and `project.get` expose the state the engine actually applied, including a potentially adjusted seek position. This is the last acknowledged position, not a live playhead feed. A refusal preserves the previous state and revision. Successful actions advance the revision once and use normal request ID receipts. Transport is outside undo/redo, transactions and project checkpoints. The adapter's graph restore must preserve transport and may refuse a graph replacement it cannot safely perform. Engine implementation and audio capture are outside the mock preview.
+`EngineControl::transport` returns the acknowledged `mode`, `positionTicks` and `bpm`. The response and `project.get` expose the state the engine actually applied, including a potentially adjusted seek position. Until the first acknowledgment, `project.get` reports `transport: null`. This is the last acknowledged position, not a live playhead feed. A refusal preserves the previous state and revision. Successful actions advance the revision once and use normal request ID receipts. Transport is outside undo/redo, transactions and project checkpoints. The adapter's graph restore must preserve transport and may refuse a graph replacement it cannot safely perform. Engine implementation and audio capture are outside the mock preview.
 
 ### Robustness checks
 
@@ -146,7 +146,7 @@ The parser records half-open UTF-8 byte spans. It treats compact fractions as du
 The `xyn` client uses the native socket and the current `project.get`
 snapshot. `xyn run` and `xyn -c` dispatch the planner's revision-checked
 request once. REPL undo and redo use `project.undo` and `project.redo` on the
-same live session. Quoted track labels resolve by unique snapshot name.
+same live session. Quoted track references resolve by ID first, then by unique case-sensitive snapshot name.
 For socket selection and the host-supplied bindings format, see the
 [Xyn CLI guide](../crates/xyn-cli/README.md).
 
