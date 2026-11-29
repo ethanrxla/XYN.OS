@@ -295,3 +295,8 @@ They exercise native request framing, the mixer, project open, asset, clip, temp
 and automation routes, checkpoint and journal decoding, and XynScript
 lexing, parsing and lowering. Deterministic tests cover resource-limit edges and
 load the regression corpus from `tests/fixtures/hardening/`.
+
+Native response parsing allows up to 4,128 entries per array or object to
+cover 32 plugin inserts on each of 128 tracks and the master. Requests and
+stored files retain the 4,096-entry cap. Both scans remain O(bytes) with
+a fixed 64-entry stack, and the native 1 MiB frame limit is unchanged.

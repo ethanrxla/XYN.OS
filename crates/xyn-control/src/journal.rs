@@ -453,7 +453,12 @@ mod tests {
         line.push(b'\n');
         assert!(decode_line(&line).is_ok());
         line.push(b'\n');
-        assert!(decode_line(&line).unwrap_err().reason.contains("size limit"));
+        assert!(
+            decode_line(&line)
+                .unwrap_err()
+                .reason
+                .contains("size limit")
+        );
         journal.bytes = MAX_JOURNAL_BYTES - record.len();
         journal.records = MAX_RECORDS - 1;
         assert!(journal.prepare(1, edit()).is_ok());

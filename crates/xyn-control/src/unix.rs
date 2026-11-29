@@ -133,7 +133,7 @@ pub fn call(path: &Path, request: &Request) -> io::Result<Response> {
     let mut stream = UnixStream::connect(path)?;
     write_frame(&mut stream, request)?;
     let response = read_frame(&mut stream)?;
-    xyn_protocol::check_json_limits(&response).map_err(io::Error::other)?;
+    xyn_protocol::check_response_json_limits(&response).map_err(io::Error::other)?;
     serde_json::from_slice(&response).map_err(io::Error::other)
 }
 
