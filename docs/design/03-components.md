@@ -92,7 +92,7 @@ A grey tool window. **Slim** (36 wide, default), top to bottom: colour cap · st
 
 ## Fader and meter
 
-- **Fader cap:** rendered (`fader_cap@3x.png`), 18 × 28: a satin metal cap with two finger ridges and a black index line across the middle, casting a shadow into the slot. It is the one light-coloured cap in the system, so the fader position can be read from across the room.
+- **Fader cap:** rendered (`fader_cap@3x.png`), 18 × 28: a satin metal cap with two finger ridges and a black index line across the middle, casting a shadow into the slot. It is the one light-coloured cap in the system, so the fader position reads at a glance.
 - **Slot:** 4 px wide, in a sunk dark panel, with an amber fill from the bottom to the cap. 0 dB at 75% of travel, +6 at the top. Double-click resets; Shift for fine; the level field is editable.
 - **Meter:** two 4 px bars the height of the fader travel. Green below −12, yellow to −3, amber to 0. A 1 px peak line holds 1.5 s; a red clip block latches until clicked. The numeric peak is under the strip.
 - The output meter in the top bar is the same thing laid on its side, next to a scope.

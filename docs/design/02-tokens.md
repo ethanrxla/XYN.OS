@@ -70,7 +70,7 @@ Things you grab or press that are rendered as objects.
 |---|---|---|
 | `color.cap.base` | `#1C2228` | Black satin: knob bodies and transport buttons. Also the body of the vector knob |
 | `color.cap.pressed` | `#11161A` | The same cap held down; the skirt of a knob; the bezel of a light |
-| `color.cap.metal` | `#9CA7AF` | Satin metal fader cap. Light on purpose, so a fader's position reads at a glance against its dark slot (5.2:1) |
+| `color.cap.metal` | `#9CA7AF` | Satin metal fader cap. Light on purpose, so a fader's position reads at a glance against its dark slot (5.5:1) |
 | `color.cap.index` | `#0C1014` | The engraved line across a fader cap |
 
 ### Grid and keys
