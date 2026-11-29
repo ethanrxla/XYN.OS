@@ -240,3 +240,290 @@ fn store_restores_records_and_preserves_bad_files_without_following_symlinks() {
     assert!(registry.save(&store.0).is_err());
     assert_eq!(fs::read_to_string(&outside).unwrap(), "protected");
 }
+
+mod comparisons {
+    use super::*;
+    use xyn_plugin_lab::session::{
+        self, Boundary, Config, Decision, Deferral, Difference, Fixture, LevelMatch, Operation,
+        ParameterSpec, ParameterValue, Schema, Session, Side, State, StateTransfer, SwapRequest,
+        Transport,
+    };
+
+    fn comparison(dir: &Dir) -> (Registry, Config, PathBuf) {
+        let first = dir.bundle("a.vst3");
+        let next = dir.bundle("b.vst3");
+        fs::write(
+            next.join("Contents/x86_64-linux/module.so"),
+            "another fake module",
+        )
+        .unwrap();
+        let workspace = dir.0.join("test");
+        let production = dir.0.join("production");
+        fs::create_dir(&workspace).unwrap();
+        fs::create_dir(&production).unwrap();
+        let mut registry = new_registry();
+        let a = register(&mut registry, &first, 0).hash;
+        let b = register(&mut registry, &next, 11).hash;
+        (
+            registry,
+            Config {
+                session_id: "Compare gain".into(),
+                workspace,
+                fixtures: vec![Fixture {
+                    id: "impulse".into(),
+                    hash: [7; 32],
+                }],
+                a,
+                b,
+            },
+            production,
+        )
+    }
+
+    fn schema() -> Schema {
+        Schema::from([(
+            "gain".into(),
+            ParameterSpec::Float {
+                min: 0.0,
+                max: 1.0,
+                default: 0.5,
+            },
+        )])
+    }
+
+    #[test]
+    fn stopped_and_bar_boundary_swaps_require_fresh_workers_and_recheck_transport() {
+        let dir = Dir::new();
+        let (registry, config, production) = comparison(&dir);
+        let (a, b) = (config.a, config.b);
+        let mut session = Session::new(config, &production, &registry, 40).unwrap();
+        let schema = schema();
+        let values = State::from([("gain".into(), ParameterValue::Float(0.8))]);
+        let request = SwapRequest {
+            from: Side::A,
+            loaded: &schema,
+            destination: &schema,
+            values: &values,
+            confirm_carry: true,
+            level_match: LevelMatch::default(),
+        };
+        assert_eq!(
+            session.request(Transport::Recording, &request, 41).unwrap(),
+            Decision::Deferred(Deferral::Recording)
+        );
+        assert_eq!(
+            session
+                .request(
+                    Transport::Playing {
+                        bar: 6,
+                        at_boundary: false
+                    },
+                    &request,
+                    42
+                )
+                .unwrap(),
+            Decision::Deferred(Deferral::NextBar(7))
+        );
+        let boundary = Transport::Playing {
+            bar: 7,
+            at_boundary: true,
+        };
+        let Decision::Ready(at_bar) = session.request(boundary, &request, 43).unwrap() else {
+            panic!("bar must be safe");
+        };
+        assert_eq!(at_bar.boundary, Boundary::Bar(7));
+        assert!(at_bar.valid_at(boundary));
+        assert!(!at_bar.valid_at(Transport::Recording));
+        assert!(!at_bar.valid_at(Transport::Playing {
+            bar: 8,
+            at_boundary: true
+        }));
+        let Decision::Ready(plan) = session.request(Transport::Stopped, &request, 44).unwrap()
+        else {
+            panic!("stopped");
+        };
+        assert!(plan.valid_at(Transport::Stopped));
+        assert_eq!(
+            plan.operations,
+            [
+                Operation::Unload { build: a },
+                Operation::LoadFreshWorker {
+                    build: b,
+                    parameters: values.clone()
+                }
+            ]
+        );
+        assert_eq!(plan.transfer, StateTransfer::Carried);
+        assert!(plan.differences.is_empty());
+        assert!(!plan.level_match.enabled);
+    }
+
+    #[test]
+    fn parameter_carry_is_confirmed_and_exact_and_a_is_untouched() {
+        let dir = Dir::new();
+        let (registry, config, production) = comparison(&dir);
+        let mut session = Session::new(config, &production, &registry, 40).unwrap();
+        let mut loaded = schema();
+        loaded.insert("type".into(), ParameterSpec::Toggle { default: false });
+        loaded.insert(
+            "removed".into(),
+            ParameterSpec::Integer {
+                min: 1,
+                max: 4,
+                default: 2,
+            },
+        );
+        let values = State::from([
+            ("gain".into(), ParameterValue::Float(0.9)),
+            ("type".into(), ParameterValue::Toggle(true)),
+            ("removed".into(), ParameterValue::Integer(4)),
+        ]);
+        let before = values.clone();
+        let level = LevelMatch {
+            enabled: true,
+            measured_gain_db: Some(-3.0),
+        };
+        let no_confirm = SwapRequest {
+            from: Side::A,
+            loaded: &loaded,
+            destination: &loaded,
+            values: &values,
+            confirm_carry: false,
+            level_match: level,
+        };
+        let Decision::Ready(plan) = session
+            .request(Transport::Stopped, &no_confirm, 40)
+            .unwrap()
+        else {
+            panic!("stopped");
+        };
+        assert_eq!(plan.transfer, StateTransfer::Defaults);
+        assert!(plan.differences.is_empty());
+        assert_eq!(plan.level_match, level);
+        let Operation::LoadFreshWorker { parameters, .. } = &plan.operations[1] else {
+            panic!("load");
+        };
+        assert_eq!(parameters["gain"], ParameterValue::Float(0.5));
+
+        let destination = Schema::from([
+            (
+                "gain".into(),
+                ParameterSpec::Float {
+                    min: 0.0,
+                    max: 2.0,
+                    default: 1.0,
+                },
+            ),
+            (
+                "type".into(),
+                ParameterSpec::Integer {
+                    min: 0,
+                    max: 4,
+                    default: 3,
+                },
+            ),
+            ("new".into(), ParameterSpec::Toggle { default: false }),
+        ]);
+        let req = SwapRequest {
+            destination: &destination,
+            confirm_carry: true,
+            ..no_confirm
+        };
+        let Decision::Ready(plan) = session.request(Transport::Stopped, &req, 41).unwrap() else {
+            panic!("stopped");
+        };
+        assert_eq!(plan.transfer, StateTransfer::Defaults);
+        assert_eq!(
+            plan.differences
+                .iter()
+                .map(|d| (d.id.as_str(), d.reason))
+                .collect::<Vec<_>>(),
+            [
+                ("gain", Difference::Range),
+                ("new", Difference::MissingFromLoaded),
+                ("removed", Difference::MissingFromDestination),
+                ("type", Difference::Type),
+            ]
+        );
+        let Operation::LoadFreshWorker { parameters, .. } = &plan.operations[1] else {
+            panic!("load");
+        };
+        assert_eq!(
+            parameters,
+            &State::from([
+                ("gain".into(), ParameterValue::Float(1.0)),
+                ("type".into(), ParameterValue::Integer(3)),
+                ("new".into(), ParameterValue::Toggle(false)),
+            ])
+        );
+        assert_eq!(values, before);
+    }
+
+    #[test]
+    fn production_alias_and_same_content_are_refused() {
+        let dir = Dir::new();
+        let (registry, mut config, production) = comparison(&dir);
+        let alias = dir.0.join("alias");
+        symlink(&production, &alias).unwrap();
+        config.workspace = alias;
+        assert!(matches!(
+            Session::new(config, &production, &registry, 0),
+            Err(session::Error::ProductionWorkspace)
+        ));
+        let dir = Dir::new();
+        let (registry, mut config, production) = comparison(&dir);
+        config.b = config.a;
+        assert!(matches!(
+            Session::new(config, &production, &registry, 0),
+            Err(session::Error::SameBuild)
+        ));
+    }
+
+    #[test]
+    fn report_json_captures_fixture_hashes_and_all_decisions_in_order() {
+        let dir = Dir::new();
+        let (registry, config, production) = comparison(&dir);
+        let (a, b) = (config.a, config.b);
+        let mut session = Session::new(config, &production, &registry, 10).unwrap();
+        let schema = Schema::new();
+        let values = State::new();
+        let request = SwapRequest {
+            from: Side::A,
+            loaded: &schema,
+            destination: &schema,
+            values: &values,
+            confirm_carry: false,
+            level_match: LevelMatch::default(),
+        };
+        session
+            .request(
+                Transport::Playing {
+                    bar: 2,
+                    at_boundary: false,
+                },
+                &request,
+                11,
+            )
+            .unwrap();
+        session.request(Transport::Recording, &request, 12).unwrap();
+        session.request(Transport::Stopped, &request, 13).unwrap();
+        let report = session.report(20).unwrap().json().unwrap();
+        let actual: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(
+            actual,
+            serde_json::json!({
+                "session_id":"Compare gain", "a":a, "b":b, "reported_at":20,
+                "fixtures":[{"id":"impulse","hash":vec![7u8;32]}],
+                "decisions":[
+                    {"tick":11,"decision":{"Deferred":{"NextBar":3}}},
+                    {"tick":12,"decision":{"Deferred":"Recording"}},
+                    {"tick":13,"decision":{"Ready":{
+                        "boundary":"Stopped","operations":[{"Unload":{"build":a}},
+                            {"LoadFreshWorker":{"build":b,"parameters":{}}}],"transfer":"Defaults",
+                        "differences":[],"level_match":{"enabled":false,"measured_gain_db":null}
+                    }}}
+                ]
+            })
+        );
+    }
+}
