@@ -148,9 +148,9 @@ fn block_sizes_preserve_absolute_offsets_and_same_sample_release_order() {
         expected,
         [
             (0, on(0, 60).message),
+            (100, cc(4, 10, 75).message),
             (100, off(4, 60).message),
             (100, on(4, 61).message),
-            (100, cc(4, 10, 75).message),
             (100, on(4, 62).message),
             (200, off(8, 61).message),
             (200, off(8, 62).message),
@@ -302,4 +302,50 @@ fn allocation_counter_covers_loop_wrap_seek_and_stop() {
     assert_eq!(usage.bytes_total, 0, "{usage:?}");
     assert_eq!(usage.count_current, 0, "{usage:?}");
     assert_eq!(usage.bytes_current, 0, "{usage:?}");
+}
+
+#[test]
+fn all_notes_off_breaks_pairing_across_seeks() {
+    let mut s = scheduler(vec![on(0, 60), cc(4, 123, 0), on(8, 60), off(12, 60)]);
+    s.seek_tick(8).unwrap();
+    let mut out = [ScheduledEvent::default(); 4];
+    assert_eq!(s.process_block(0, 101, &mut out).unwrap().written, 2);
+    assert_eq!(out[1].message, off(12, 60).message);
+
+    let mut s = scheduler(vec![on(0, 60), cc(4, 123, 0)]);
+    assert_eq!(s.process_block(0, 101, &mut out).unwrap().written, 2);
+    assert_eq!(out[1].message, cc(4, 123, 0).message);
+    s.stop();
+    assert_eq!(s.process_block(101, 1, &mut out).unwrap().written, 0);
+}
+
+#[test]
+fn same_sample_controller_precedes_its_release() {
+    let mut s = scheduler(vec![on(0, 60), on(4, 61), cc(4, 64, 127), off(4, 60)]);
+    let mut out = [ScheduledEvent::default(); 8];
+    assert_eq!(s.process_block(0, 101, &mut out).unwrap().written, 4);
+    assert_eq!(
+        [out[1], out[2], out[3]].map(|event| event.message),
+        [
+            cc(4, 64, 127).message,
+            off(4, 60).message,
+            on(4, 61).message
+        ]
+    );
+}
+
+#[test]
+fn pending_release_allows_start_with_a_free_output_slot() {
+    let mut s = scheduler(vec![on(0, 60), on(0, 61), on(4, 62), off(5, 60)]);
+    let mut out = [ScheduledEvent::default(); 2];
+    assert_eq!(s.process_block(0, 100, &mut out).unwrap().written, 2);
+    let next = s.process_block(100, 50, &mut out).unwrap();
+    assert_eq!(next.dropped_note_ons, 0);
+    assert_eq!(next.written, 2);
+    assert_eq!(
+        out.map(|event| (event.offset, event.message)),
+        [(0, on(4, 62).message), (25, off(5, 60).message)]
+    );
+    s.stop();
+    assert_eq!(s.process_block(150, 1, &mut out).unwrap().written, 2);
 }

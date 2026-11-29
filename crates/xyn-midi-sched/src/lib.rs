@@ -141,11 +141,13 @@ struct Timed {
     id: usize,
     note_on: Option<usize>,
     end_frame: Option<u64>,
+    ends_by_controller: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Sounding {
     id: usize,
+    started: u64,
     channel: u8,
     key: u8,
 }
@@ -301,6 +303,20 @@ impl Scheduler {
                     }
                     origin
                 }
+                Message::ControlChange {
+                    channel,
+                    controller: 123,
+                    ..
+                } => {
+                    let first = usize::from(channel) * 128;
+                    for pending in &mut pairing[first..first + 128] {
+                        for origin in pending.drain(..) {
+                            timed[origin].end_frame = Some(frame);
+                            timed[origin].ends_by_controller = true;
+                        }
+                    }
+                    None
+                }
                 Message::ControlChange { .. } => None,
             };
             timed.push(Timed {
@@ -309,13 +325,22 @@ impl Scheduler {
                 id,
                 note_on,
                 end_frame: None,
+                ends_by_controller: false,
             });
         }
         // An interval quantized to zero samples has no sounding note.
         timed.retain(|event| event.end_frame != Some(event.frame));
-        // Sort stably so releases precede starts at the same sample while
-        // original order within each class is preserved.
-        timed.sort_by_key(|event| (event.frame, !event.message.note_off()));
+        // Only starts ahead of a same-sample release need to move.
+        // Keep the relative order of controllers and releases.
+        for same_sample in timed.chunk_by_mut(|left, right| left.frame == right.frame) {
+            if let Some(last_off) = same_sample
+                .iter()
+                .rposition(|event| event.message.note_off())
+            {
+                same_sample[..=last_off]
+                    .sort_by_key(|event| matches!(event.message, Message::NoteOn { .. }));
+            }
+        }
         Ok(Self {
             tempo,
             events: timed,
@@ -381,7 +406,7 @@ impl Scheduler {
     /// is controlled separately by play/stop/seek and the loop.
     ///
     /// O(spans * log(events + 1) + visited events + emitted releases)
-    /// time and O(1) scratch memory. No allocation, locks or syscalls.
+    /// time, plus O(active notes) per All Notes Off. Uses O(1) scratch memory. No allocation, locks or syscalls.
     /// An insufficient mandatory output buffer leaves the block untouched.
     pub fn process_block(
         &mut self,
@@ -414,7 +439,7 @@ impl Scheduler {
             offset: 0,
             bounds: self.bounds,
         };
-        let required = self.mandatory_slots(spans);
+        let (required, mut pending_prior_releases) = self.mandatory_slots(spans);
         let mut budget = out
             .len()
             .checked_sub(required)
@@ -430,6 +455,7 @@ impl Scheduler {
         for span in spans {
             if span.wrap_before {
                 self.release_all(span.offset, out, &mut report.written);
+                pending_prior_releases = 0;
             }
             for index in self.event_range(span) {
                 let event = self.events[index];
@@ -437,10 +463,13 @@ impl Scheduler {
                 match event.message {
                     Message::NoteOn { channel, key, .. } => {
                         // Reserve its own release slot if it will end in this block.
-                        let ends_here =
-                            span.wrap_after || event.end_frame.is_some_and(|end| end < span.end);
+                        let ends_here = span.wrap_after
+                            || (!event.ends_by_controller
+                                && event.end_frame.is_some_and(|end| end < span.end));
                         let slots = 1 + usize::from(ends_here);
-                        if budget < slots || self.active.len() >= out.len() {
+                        if budget < slots
+                            || self.active.len().saturating_sub(pending_prior_releases) >= out.len()
+                        {
                             report.dropped_note_ons += 1;
                             continue;
                         }
@@ -448,18 +477,31 @@ impl Scheduler {
                         self.slots[event.id] = Some(self.active.len());
                         self.active.push(Sounding {
                             id: event.id,
+                            started: event.frame,
                             channel,
                             key,
                         });
                     }
                     Message::NoteOff { .. } => {
-                        if let Some(origin) = event.note_on
-                            && !self.remove_sounding(origin)
-                        {
-                            continue;
+                        if let Some(origin) = event.note_on {
+                            let Some(note) = self.remove_sounding(origin) else {
+                                continue;
+                            };
+                            if note.started < span.start {
+                                pending_prior_releases = pending_prior_releases.saturating_sub(1);
+                            }
                         }
                     }
-                    Message::ControlChange { .. } => self.pedals.apply(event.message),
+                    Message::ControlChange {
+                        channel,
+                        controller,
+                        ..
+                    } => {
+                        if controller == 123 {
+                            self.clear_channel(channel);
+                        }
+                        self.pedals.apply(event.message);
+                    }
                 }
                 emit(out, &mut report.written, offset, event.message);
             }
@@ -483,7 +525,8 @@ impl Scheduler {
     // Count mandatory emissions before mutating playback. A note that was
     // already sounding can require only one off. Count its scheduled off
     // on the first span, or reserve all sounding notes if that span wraps.
-    fn mandatory_slots(&self, spans: Spans) -> usize {
+    fn mandatory_slots(&self, spans: Spans) -> (usize, usize) {
+        let mut prior_releases = 0;
         let mut pedals = self.pedals;
         let mut required = if self.release_pending {
             self.active
@@ -506,7 +549,12 @@ impl Scheduler {
                 let mandatory = match event.message {
                     Message::NoteOn { .. } => false,
                     Message::NoteOff { .. } => event.note_on.is_none_or(|origin| {
-                        first && !release_prior && self.slots[origin].is_some()
+                        let prior = first
+                            && !self.release_pending
+                            && !span.wrap_before
+                            && self.slots[origin].is_some();
+                        prior_releases += usize::from(prior);
+                        prior && !release_prior
                     }),
                     Message::ControlChange { .. } => {
                         pedals.apply(event.message);
@@ -516,18 +564,28 @@ impl Scheduler {
                 required = required.saturating_add(usize::from(mandatory));
             }
         }
-        required
+        (required, prior_releases)
     }
 
-    fn remove_sounding(&mut self, id: usize) -> bool {
-        let Some(slot) = self.slots[id].take() else {
-            return false;
-        };
-        self.active.swap_remove(slot);
+    // O(active notes). Each removal updates the reverse slot index.
+    fn clear_channel(&mut self, channel: u8) {
+        let mut index = 0;
+        while let Some(note) = self.active.get(index) {
+            if note.channel == channel {
+                self.remove_sounding(note.id);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    fn remove_sounding(&mut self, id: usize) -> Option<Sounding> {
+        let slot = self.slots[id].take()?;
+        let note = self.active.swap_remove(slot);
         if let Some(other) = self.active.get(slot) {
             self.slots[other.id] = Some(slot);
         }
-        true
+        Some(note)
     }
 
     fn release_all(&mut self, offset: usize, out: &mut [ScheduledEvent], written: &mut usize) {

@@ -40,7 +40,7 @@ struct Asset {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Channel {
-    id: String,
+    id: Option<String>,
     #[serde(default)]
     kind: Kind,
     #[serde(default)]
@@ -151,9 +151,14 @@ enum Insert {
 }
 
 impl Channel {
-    fn into_track(self, master: bool) -> Track {
-        Track {
-            id: self.id,
+    fn into_track(self, master: bool) -> Result<Track> {
+        let id = match self.id {
+            Some(id) => id,
+            None if master => "master".into(),
+            None => return Err("track requires an id".into()),
+        };
+        Ok(Track {
+            id,
             clips: self
                 .clips
                 .into_iter()
@@ -199,7 +204,7 @@ impl Channel {
                     }
                 })
                 .collect(),
-        }
+        })
     }
 }
 
@@ -209,7 +214,8 @@ pub(super) fn directory(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-pub(super) fn load(path: &Path) -> Result<RenderPlan> {
+pub(super) fn load(path: &Path) -> Result<(RenderPlan, Vec<PathBuf>)> {
+    let mut inputs = vec![path.canonicalize()?];
     let document: Document = serde_json::from_reader(BufReader::new(File::open(path)?))?;
     if document.schema_version != 1 {
         return Err(format!(
@@ -233,22 +239,28 @@ pub(super) fn load(path: &Path) -> Result<RenderPlan> {
         plan.pan_law = PanLaw { centre_db };
     }
     for (id, asset) in document.sources {
-        let source = load_source(asset, &base, &root, document.sample_rate)
+        let (source, resolved) = load_source(asset, &base, &root, document.sample_rate)
             .map_err(|error| format!("source {id}: {error}"))?;
+        inputs.push(resolved);
         plan.sources.insert(id, source);
     }
     plan.tracks = document
         .tracks
         .into_iter()
         .map(|track| track.into_track(false))
-        .collect();
+        .collect::<Result<_>>()?;
     if let Some(master) = document.master {
-        plan.master = master.into_track(true);
+        plan.master = master.into_track(true)?;
     }
-    Ok(plan)
+    Ok((plan, inputs))
 }
 
-fn load_source(asset: Asset, base: &Path, root: &rustix::fd::OwnedFd, rate: u32) -> Result<Source> {
+fn load_source(
+    asset: Asset,
+    base: &Path,
+    root: &rustix::fd::OwnedFd,
+    rate: u32,
+) -> Result<(Source, PathBuf)> {
     let non_relative = asset
         .path
         .components()
@@ -303,10 +315,13 @@ fn load_source(asset: Asset, base: &Path, root: &rustix::fd::OwnedFd, rate: u32)
         samples.extend_from_slice(block);
         Ok(())
     })?;
-    Ok(Source {
-        channels: info.spec.channels,
-        samples: samples.into(),
-    })
+    Ok((
+        Source {
+            channels: info.spec.channels,
+            samples: samples.into(),
+        },
+        resolved,
+    ))
 }
 
 fn parse_hash(input: &str) -> Result<AssetHash> {

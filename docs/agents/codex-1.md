@@ -212,6 +212,13 @@ Reproduced the eight prompt 20 findings on the merged block A/B code. Block E ow
 - Generation, block-size invariance, roughly 24-hour drift, looping, transport releases, overflows, and zero heap allocation/free passed in all eight optimized scheduler tests. The renderer publication follow-up `ad22b1b` passed six CLI fixture tests and is included via `9194628`.
 - Rust 1.99.1 passed workspace formatting, Clippy with warnings denied, and the locked build and test suite (176 passed, zero failed, four FFmpeg cases skipped by default). All four separate FFmpeg cases passed. Pending: Claude runs scripts/check and opens the stacked draft PR for architect review. Roll back the scheduler by reverting `f79be84`. Block E ends here.
 
+### Chain 23a done
+
+- PR #38 on `codex/c1-media-fixes`: `67ab812` invalidates old short waveform caches, and `c3c8fc6` keeps trailing tags outside the MP3 decoder's byte range.
+- PR #40 on `codex/c1-render-export`: `9248dce` protects plan and source paths, `22bd290` streams PCM directly into the resampler, and `8f43e9e` defaults the master ID.
+- PR #41 on `codex/c1-midi-sched`: `760caaa` clears active keys and pairing on CC 123, `e607f8b` preserves same-sample controller ordering, and `9f3cfcd` credits pending note releases during admission.
+- All eight regressions failed before their fixes and passed afterward. Formatting, Clippy with warnings denied, and locked workspace tests passed on all three branches (149 media, 171 render export, 182 MIDI scheduler). All six separate FFmpeg cases and eleven release-mode scheduler tests passed. No new dependencies. Pending: Claude runs scripts/check. Block E2 ends here.
+
 ### Chain 24 done
 
 - Branch `codex/c1-test-signals`, implementation `f358c4b`. Added nine generated fixture types, xyn-signal, versioned CC0-1.0 manifests and reproducible SHA-256 verification. Audio uses float WAV with peak-level scaling. MIDI uses ticks, tempo, channel and velocity.
