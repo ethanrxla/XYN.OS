@@ -841,9 +841,11 @@ mod publication_tests {
                     result,
                     cancelled.load(Ordering::Acquire),
                     sandbox::Report::default(),
+                    true,
                 );
             }
             assert_eq!(supervisor.status(&path), Some(Status::Cancelled));
+            assert!(supervisor.result(&path).unwrap().launched);
             assert_eq!(supervisor.quarantine_reason(&path), prior);
         }
     }
