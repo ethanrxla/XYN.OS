@@ -96,7 +96,9 @@ the output while streaming rendered float PCM through the resampler.
 The report is written to `out.wav.json`. It measures the output-rate
 signal before quantization. Silent or unavailable loudness is JSON
 `null`. Samples at full scale or a true peak above full scale mark the
-render as clipped. A clipped render writes its report and exits with an
-error unless `--allow-clip` is set. Successful reports and audio files
+render as clipped. A clipping rejection writes `out.wav.rejected.json` and exits with an
+error, preserving the last successful `out.wav` and `out.wav.json`.
+The next successful render clears the rejected report, including a render
+accepted with `--allow-clip`. Successful reports and audio files
 are each published by atomic rename, with the WAV published last.
 Concurrent CLI publications in one output directory are serialized.
