@@ -1,4 +1,9 @@
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 use xyn_test_signals::{
     Audio, Error, LICENSE, Manifest, Midi, Spec, generate, manifest_path, regenerate,
@@ -336,4 +341,35 @@ fn cli_replays_unedited_high_precision_sine_manifest() {
         String::from_utf8_lossy(&replay.stderr)
     );
     assert_eq!(fs::read(output).unwrap(), fs::read(copy).unwrap());
+}
+
+#[test]
+fn cli_reads_a_recipe_from_stdin_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("tone.wav");
+    let spec = wav(Audio::Sine { hz: 1000.0 }, 480);
+    let run = |args: &[&str], path: &Path, input: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_xyn-signal"))
+            .args(args)
+            .arg("/dev/stdin")
+            .arg(path)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    run(&[], &output, &serde_json::to_vec(&spec).unwrap());
+    let manifest = fs::read(manifest_path(&output)).unwrap();
+    let decoded: Manifest = serde_json::from_slice(&manifest).unwrap();
+    assert_eq!(decoded.spec, spec);
+    let copy = dir.path().join("copy.wav");
+    run(&["--regenerate"], &copy, &manifest);
+    assert_eq!(fs::read(copy).unwrap(), fs::read(output).unwrap());
 }
