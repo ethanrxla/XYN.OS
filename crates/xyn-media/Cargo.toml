@@ -14,7 +14,12 @@ symphonia = { version = "=0.6.1", default-features = false, features = ["aiff", 
 tempfile = "3"
 
 [dev-dependencies]
+criterion = { version = "0.8", default-features = false }
 allocation-counter = "0.8"
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "processing"
+harness = false

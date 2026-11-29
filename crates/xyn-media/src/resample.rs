@@ -1,9 +1,9 @@
 use std::io;
 use std::path::Path;
 
-use rubato::{
-    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
-};
+use rubato::{Resampler, SincFixedIn};
+
+mod kernel;
 
 use crate::{AudioInfo, AudioSpec, Error, decode_file};
 
@@ -22,26 +22,7 @@ struct Conversion {
 
 impl Conversion {
     fn new(channels: usize, ratio: f64) -> io::Result<Self> {
-        if !(0.0625..=16.0).contains(&ratio) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "resampling ratio outside 1/16–16",
-            ));
-        }
-        let filter = SincFixedIn::new(
-            ratio,
-            1.0,
-            SincInterpolationParameters {
-                sinc_len: 128,
-                f_cutoff: 0.95,
-                interpolation: SincInterpolationType::Linear,
-                oversampling_factor: 128,
-                window: WindowFunction::BlackmanHarris2,
-            },
-            BLOCK,
-            channels,
-        )
-        .map_err(io::Error::other)?;
+        let filter = kernel::new_filter(channels, ratio, BLOCK)?;
         Ok(Self {
             delay: filter.output_delay(),
             output: filter.output_buffer_allocate(true),

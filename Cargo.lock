@@ -1093,6 +1093,7 @@ name = "xyn-media"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
+ "criterion",
  "rubato",
  "sha2",
  "symphonia",
@@ -1104,6 +1105,7 @@ name = "xyn-meter"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
+ "criterion",
  "ebur128",
 ]
 
@@ -1119,6 +1121,7 @@ name = "xyn-midi-sched"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
+ "criterion",
 ]
 
 [[package]]
@@ -1146,6 +1149,7 @@ name = "xyn-render"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
+ "criterion",
  "rustix",
  "serde",
  "serde_json",

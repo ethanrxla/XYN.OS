@@ -16,7 +16,12 @@ xyn-media = { path = "../xyn-media" }
 xyn-meter = { path = "../xyn-meter" }
 
 [dev-dependencies]
+criterion = { version = "0.8", default-features = false }
 allocation-counter = "0.8"
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "processing"
+harness = false

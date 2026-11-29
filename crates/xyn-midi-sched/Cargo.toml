@@ -8,7 +8,12 @@ publish.workspace = true
 license.workspace = true
 
 [dev-dependencies]
+criterion = { version = "0.8", default-features = false }
 allocation-counter = "0.8"
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "processing"
+harness = false
