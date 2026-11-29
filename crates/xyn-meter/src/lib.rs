@@ -240,8 +240,21 @@ impl Meter {
     }
 
     /// Flush the true-peak FIR tail for an offline export and return the final
-    /// reading. The flush does not add silence to the RMS or loudness windows.
+    /// reading at the last input sample. The FIR flush adds no silence to the
+    /// RMS or loudness windows, and integrated gating keeps its 100 ms cadence.
     pub fn finish(mut self) -> Reading {
+        if self.completed_intervals >= 4 {
+            self.reading.momentary_lufs = self
+                .ebu
+                .loudness_momentary()
+                .expect("momentary mode is enabled");
+        }
+        if self.completed_intervals >= 30 {
+            self.reading.short_term_lufs = self
+                .ebu
+                .loudness_shortterm()
+                .expect("short-term mode is enabled");
+        }
         for channel in &mut self.channels[..self.config.channels] {
             channel.true_peak.finish();
         }
