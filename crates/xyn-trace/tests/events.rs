@@ -123,3 +123,31 @@ proptest! {
         prop_assert_eq!(live.dropped(), 0);
     }
 }
+
+#[test]
+fn replay_ignores_updates_to_deliberately_discarded_objects() {
+    let mut log = ENGINE_EVENTS.to_vec();
+    // Reverse fixture order fills pending with the link and port 45, then drops port 44.
+    log.extend_from_slice(br#"{"event":"info","id":44,"info":{}}"#);
+    let mut registry = Registry::replay(&log, 2).unwrap();
+    assert!(registry.overflowed() > 0);
+    assert!(matches!(
+        registry
+            .apply(Event::Param {
+                id: 44,
+                name: "Format".into(),
+                values: json!([])
+            })
+            .unwrap()
+            .warnings
+            .as_slice(),
+        [Warning::DiscardedUpdate { id: 44 }]
+    ));
+    assert_eq!(
+        registry.apply(Event::Info {
+            id: 999,
+            info: json!({})
+        }),
+        Err(EventError::Missing(999))
+    );
+}

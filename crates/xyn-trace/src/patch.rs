@@ -230,9 +230,9 @@ impl Graph {
         }
 
         let mut topology = Topology::new(
-            self.nodes.keys().chain(self.ambiguous_nodes.keys()),
+            self.nodes.keys(),
             self.instantaneous_links()
-                .filter(|link| !removals.contains(link)),
+                .filter(|(link, _, _)| !removals.contains(link)),
         )?;
         for operation in &operations {
             if let Operation::Add { link, route } = operation

@@ -331,7 +331,7 @@ fn shared_stream_names_resolve_ports_and_links_independent_of_dump_ids() {
     // Secondary properties distinguish otherwise identical name/path tuples.
     let mut dump = combine(&[SHARED_PLAYER]);
     dump[1]["info"]["props"]["object.path"] = json!("fixture/player-a");
-    dump[1]["info"]["props"]["media.name"] = json!("Another stream");
+    dump[1]["info"]["props"]["application.name"] = json!("Another stream");
     let graph = parse(&dump);
     assert_eq!(graph.nodes().len(), 3);
     assert_eq!(graph.links().len(), 2);
@@ -392,4 +392,76 @@ fn active_format_rate_changes_and_client_owner_resolves_after_node() {
     assert_eq!(fallback.ports()[&port].sample_rate, Some(96000));
     dump[3]["info"]["props"]["audio.rate"] = Value::Null;
     assert_eq!(parse(&dump).ports()[&port].sample_rate, Some(96000));
+}
+
+#[test]
+fn ambiguous_members_cannot_splice_paths_and_rewiring_changes_the_diff() {
+    use xyn_trace::patch::{Edit, LinkOptions};
+    let mut dump = combine(&[ENGINE]);
+    let mut left = dump[1].clone();
+    left["info"]["props"]["node.name"] = json!("member");
+    left["info"]["props"]["node.description"] = json!("Left");
+    dump[1] = left.clone();
+    left["id"] = json!(99);
+    left["info"]["props"]["node.description"] = json!("Right");
+    dump.push(left);
+    dump[4]["info"]["props"]["node.id"] = json!(99); // plugin-out leaves the other member.
+    for port in &mut dump[2..=5] {
+        port["info"]["props"]["audio.channel"] = json!("MONO");
+    }
+    // Use a second unambiguous node B as the sink of the right member.
+    dump.push(json!({"id":90,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":"b"}}}));
+    dump.push(json!({"id":91,"type":"PipeWire:Interface:Port","info":{"direction":"input","props":{"node.id":90,"port.name":"in","media.type":"Audio","audio.channel":"MONO"}}}));
+    dump.push(json!({"id":92,"type":"PipeWire:Interface:Port","info":{"direction":"output","props":{"node.id":90,"port.name":"out","media.type":"Audio","audio.channel":"MONO"}}}));
+    dump.push(json!({"id":93,"type":"PipeWire:Interface:Link","info":{"output-port-id":44,"input-port-id":91}}));
+    let original = parse(&dump);
+    let close = proposal(output("b", "out"), input("engine", "return"));
+    assert!(original.validate_link(&close).is_ok());
+    assert!(
+        original
+            .plan_patch(&[Edit::Add {
+                link: close.clone(),
+                options: LinkOptions::default()
+            }])
+            .is_ok()
+    );
+    dump[3]["info"]["props"]["node.id"] = json!(99);
+    let rewired = parse(&dump);
+    assert_eq!(original.diff(&rewired).ambiguous_links.changed.len(), 1);
+    assert!(
+        rewired
+            .plan_patch(&[Edit::Add {
+                link: close,
+                options: LinkOptions::default()
+            }])
+            .is_err()
+    );
+    renumber_and_reverse(&mut dump);
+    assert_eq!(rewired, parse(&dump));
+}
+
+#[test]
+fn media_title_changes_only_the_node_observation_in_dumps_and_events() {
+    let mut dump = combine(&[ENGINE]);
+    let mut registry = xyn_trace::events::Registry::new(8);
+    for row in &dump {
+        registry
+            .apply(xyn_trace::events::Event::Add(row.clone()))
+            .unwrap();
+    }
+    let before = parse(&dump);
+    dump[0]["info"]["props"]["media.name"] = json!("New song title");
+    let after = parse(&dump);
+    let diff = before.diff(&after);
+    assert_eq!(diff.nodes.changed, [node_key("engine")]);
+    assert!(diff.nodes.added.is_empty() && diff.nodes.removed.is_empty());
+    assert!(diff.ports.added.is_empty() && diff.links.removed.is_empty());
+    let (_, event_diff) = registry
+        .apply_with_diff(xyn_trace::events::Event::Info {
+            id: 40,
+            info: dump[0]["info"].clone(),
+        })
+        .unwrap();
+    assert_eq!(event_diff, diff);
+    assert_eq!(registry.snapshot().unwrap(), after);
 }

@@ -1,7 +1,7 @@
 //! Incremental registry index and JSON-lines replay. A global ID is scoped to its
 //! connection and may be reused after removal. Info events carry full info snapshots.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
@@ -56,6 +56,7 @@ impl Event {
 pub enum Warning {
     PendingFull { id: u32 },
     ParentRemoved { id: u32 },
+    DiscardedUpdate { id: u32 },
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -96,7 +97,6 @@ impl Record {
                 let key = NodeKey {
                     name: field("node.name")?,
                     object_path: field("object.path")?,
-                    media_name: field("media.name")?,
                     application_name: field("application.name")?,
                 };
                 if key.name.is_none() && key.object_path.is_none() {
@@ -163,7 +163,9 @@ pub struct Registry {
     identities: HashMap<NodeKey, HashSet<u32>>,
     pending: usize,
     pending_limit: usize,
-    dropped: u64,
+    overflowed: u64,
+    parent_removed: u64,
+    discarded: BTreeSet<u32>,
 }
 
 impl Registry {
@@ -175,13 +177,42 @@ impl Registry {
             identities: HashMap::new(),
             pending: 0,
             pending_limit,
-            dropped: 0,
+            overflowed: 0,
+            parent_removed: 0,
+            discarded: BTreeSet::new(),
         }
     }
 
     pub fn dropped(&self) -> u64 {
-        self.dropped
+        self.overflowed.saturating_add(self.parent_removed)
     }
+    pub fn overflowed(&self) -> u64 {
+        self.overflowed
+    }
+    pub fn parent_removed(&self) -> u64 {
+        self.parent_removed
+    }
+
+    fn discarded_update(&self, event: &Event) -> Option<Update> {
+        match event {
+            Event::Info { id, .. } | Event::Param { id, .. } if self.discarded.contains(id) => {
+                Some(Update {
+                    warnings: vec![Warning::DiscardedUpdate { id: *id }],
+                    ..Update::default()
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn discard(&mut self, id: u32) {
+        // Bound retained tombstones independently of the live object count.
+        if self.discarded.len() >= 16_384 {
+            self.discarded.pop_first();
+        }
+        self.discarded.insert(id);
+    }
+
     pub fn pending(&self) -> usize {
         self.pending
     }
@@ -212,6 +243,9 @@ impl Registry {
     /// O(1) amortized indexing per object, plus O(degree) across affected descendants
     /// when activating pending objects or removing a parent. Object metadata costs O(bytes).
     pub fn apply(&mut self, event: Event) -> Result<Update, EventError> {
+        if let Some(update) = self.discarded_update(&event) {
+            return Ok(update);
+        }
         let (id, record, replace) = self.prepare(event)?;
         Ok(self.apply_prepared(id, record, replace))
     }
@@ -220,6 +254,9 @@ impl Registry {
     /// re-diffing unrelated components. Cost is O(S log S + metadata bytes), where
     /// S is the size of components connected by references or shared stable identity.
     pub fn apply_with_diff(&mut self, event: Event) -> Result<(Update, GraphDiff), EventError> {
+        if let Some(update) = self.discarded_update(&event) {
+            return Ok((update, Graph::default().diff(&Graph::default())));
+        }
         let (id, record, replace) = self.prepare(event)?;
         let mut seeds = vec![id];
         if let Some(next) = &record {
@@ -238,7 +275,12 @@ impl Registry {
             .iter()
             .filter_map(|id| self.records.get(id).map(|record| (*id, record.clone())))
             .collect();
-        let counts = (self.pending, self.dropped);
+        let counts = (
+            self.pending,
+            self.overflowed,
+            self.parent_removed,
+            self.discarded.clone(),
+        );
         let change = self.apply_prepared(id, record, replace);
         let after_ids = self.component(before_ids);
         match self.project(after_ids.iter().copied()) {
@@ -253,7 +295,12 @@ impl Registry {
                     self.index(id, &record);
                     self.records.insert(id, record);
                 }
-                (self.pending, self.dropped) = counts;
+                (
+                    self.pending,
+                    self.overflowed,
+                    self.parent_removed,
+                    self.discarded,
+                ) = counts;
                 Err(error)
             }
         }
@@ -338,6 +385,7 @@ impl Registry {
     }
 
     fn apply_prepared(&mut self, id: u32, record: Option<Record>, replace: bool) -> Update {
+        self.discarded.remove(&id);
         let mut out = Update::default();
         if let Some(mut record) = record {
             if replace {
@@ -354,7 +402,8 @@ impl Registry {
                     .filter(|&&parent| self.object(parent).is_none())
                     .count();
                 if record.missing != 0 && self.pending == self.pending_limit {
-                    self.dropped = self.dropped.saturating_add(1);
+                    self.overflowed = self.overflowed.saturating_add(1);
+                    self.discard(id);
                     out.warnings.push(Warning::PendingFull { id });
                     return out;
                 }
@@ -391,7 +440,8 @@ impl Registry {
                         out.removed.push(target);
                     } else {
                         self.pending -= 1;
-                        self.dropped = self.dropped.saturating_add(1);
+                        self.parent_removed = self.parent_removed.saturating_add(1);
+                        self.discard(target);
                         out.warnings.push(Warning::ParentRemoved { id: target });
                     }
                 }

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::{LinkKey, NodeKey, patch::PlanError};
+use crate::{LinkKey, NodeKey, Vertex, patch::PlanError};
 
 struct Edge<'a> {
     target: usize,
@@ -10,7 +10,7 @@ struct Edge<'a> {
 }
 
 pub(super) struct Topology<'a> {
-    index: HashMap<&'a NodeKey, usize>,
+    index: HashMap<Vertex<'a>, usize>,
     edges: Vec<Vec<Edge<'a>>>,
     order: Vec<usize>,
     rank: Vec<usize>,
@@ -19,17 +19,26 @@ pub(super) struct Topology<'a> {
 impl<'a> Topology<'a> {
     pub(super) fn new(
         nodes: impl Iterator<Item = &'a NodeKey>,
-        links: impl Iterator<Item = &'a LinkKey>,
+        links: impl Iterator<Item = (&'a LinkKey, Vertex<'a>, Vertex<'a>)>,
     ) -> Result<Self, PlanError> {
-        let index: HashMap<_, _> = nodes.enumerate().map(|(i, key)| (key, i)).collect();
+        let mut index: HashMap<_, _> = nodes
+            .enumerate()
+            .map(|(i, key)| (Vertex(key, None), i))
+            .collect();
         let mut edges: Vec<_> = (0..index.len()).map(|_| Vec::new()).collect();
-        for link in links {
-            edges[index[&link.output.node]].push(Edge {
-                target: index[&link.input.node],
-                link,
-            });
+        for (link, out, input) in links {
+            let mut get = |vertex| {
+                let next = index.len();
+                *index.entry(vertex).or_insert_with(|| {
+                    edges.push(Vec::new());
+                    next
+                })
+            };
+            let source = get(out);
+            let target = get(input);
+            edges[source].push(Edge { target, link });
         }
-        let order = initial_order(&index, &edges)?;
+        let order = initial_order(&edges)?;
         let mut rank = vec![0; order.len()];
         for (position, &node) in order.iter().enumerate() {
             rank[node] = position;
@@ -43,8 +52,8 @@ impl<'a> Topology<'a> {
     }
 
     pub(super) fn insert(&mut self, link: &'a LinkKey) -> Result<(), PlanError> {
-        let source = self.index[&link.output.node];
-        let target = self.index[&link.input.node];
+        let source = self.index[&Vertex(&link.output.node, None)];
+        let target = self.index[&Vertex(&link.input.node, None)];
         let low = self.rank[target];
         let high = self.rank[source];
 
@@ -61,14 +70,14 @@ impl<'a> Topology<'a> {
             while let Some(node) = pending.pop() {
                 for edge in &self.edges[node] {
                     if edge.target == source {
-                        incoming.insert(source, Some(edge.link));
-                        return Err(cycle(link, &self.index, |node| incoming[&node]));
+                        incoming.insert(source, Some((node, edge.link)));
+                        return Err(cycle(link, source, target, |node| incoming[&node]));
                     }
                     if self.rank[edge.target] <= high
                         && let std::collections::hash_map::Entry::Vacant(entry) =
                             incoming.entry(edge.target)
                     {
-                        entry.insert(Some(edge.link));
+                        entry.insert(Some((node, edge.link)));
                         pending.push(edge.target);
                     }
                 }
@@ -88,10 +97,7 @@ impl<'a> Topology<'a> {
 }
 
 // An explicit stack avoids recursion on large PipeWire snapshots.
-fn initial_order<'a>(
-    index: &HashMap<&'a NodeKey, usize>,
-    edges: &[Vec<Edge<'a>>],
-) -> Result<Vec<usize>, PlanError> {
+fn initial_order<'a>(edges: &[Vec<Edge<'a>>]) -> Result<Vec<usize>, PlanError> {
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Visit {
         Unseen,
@@ -112,10 +118,12 @@ fn initial_order<'a>(
         while let Some((node, children)) = stack.last_mut() {
             if let Some(edge) = children.next() {
                 match marks[edge.target] {
-                    Visit::Active => return Err(cycle(edge.link, index, |node| incoming[node])),
+                    Visit::Active => {
+                        return Err(cycle(edge.link, *node, edge.target, |node| incoming[node]));
+                    }
                     Visit::Unseen => {
                         marks[edge.target] = Visit::Active;
-                        incoming[edge.target] = Some(edge.link);
+                        incoming[edge.target] = Some((*node, edge.link));
                         stack.push((edge.target, edges[edge.target].iter()));
                     }
                     Visit::Done => {}
@@ -133,15 +141,15 @@ fn initial_order<'a>(
 
 fn cycle<'a>(
     closing: &LinkKey,
-    index: &HashMap<&NodeKey, usize>,
-    incoming: impl Fn(usize) -> Option<&'a LinkKey>,
+    mut cursor: usize,
+    target: usize,
+    incoming: impl Fn(usize) -> Option<(usize, &'a LinkKey)>,
 ) -> PlanError {
     let mut path = Vec::new();
-    let mut cursor = &closing.output.node;
-    while cursor != &closing.input.node {
-        let edge = incoming(index[cursor]).expect("cycle has a predecessor");
+    while cursor != target {
+        let (parent, edge) = incoming(cursor).expect("cycle has a predecessor");
         path.push(edge.clone());
-        cursor = &edge.output.node;
+        cursor = parent;
     }
     path.push(closing.clone());
     path.reverse();

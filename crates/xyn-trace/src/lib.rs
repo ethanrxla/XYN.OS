@@ -20,7 +20,6 @@ const MAX_KEY_BYTES: usize = 512;
 pub struct NodeKey {
     pub name: Option<String>,
     pub object_path: Option<String>,
-    pub media_name: Option<String>,
     pub application_name: Option<String>,
 }
 
@@ -70,6 +69,7 @@ pub struct LinkKey {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Node {
     pub description: Option<String>,
+    pub media_name: Option<String>,
     pub media_class: Option<String>,
     pub sample_rate: Option<u32>,
     pub owner: Option<Arc<str>>,
@@ -82,6 +82,7 @@ pub struct Port {
     pub media: Media,
     pub channel: Option<String>,
     pub positions: Option<Vec<String>>,
+    pub channels: Option<u32>,
     pub sample_rate: Option<u32>,
 }
 
@@ -97,16 +98,39 @@ pub struct Link {
 pub struct AmbiguousNode {
     pub node: Node,
     pub ports: BTreeMap<PortKey, Port>,
+    pub connections: Vec<(PortKey, PortKey, Option<String>)>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AmbiguousLink {
+    pub link: Link,
+    pub output_member: Option<usize>,
+    pub input_member: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+struct Vertex<'a>(&'a NodeKey, Option<u32>);
+
+#[derive(Debug, Clone, Default)]
 pub struct Graph {
     nodes: BTreeMap<NodeKey, Node>,
     ports: BTreeMap<PortKey, Port>,
     links: BTreeMap<LinkKey, Link>,
     ambiguous_nodes: BTreeMap<NodeKey, Vec<AmbiguousNode>>,
-    ambiguous_links: BTreeMap<LinkKey, Vec<Link>>,
+    ambiguous_links: BTreeMap<LinkKey, Vec<AmbiguousLink>>,
+    member_edges: Vec<(LinkKey, Option<u32>, Option<u32>)>,
 }
+
+impl PartialEq for Graph {
+    fn eq(&self, other: &Self) -> bool {
+        self.nodes == other.nodes
+            && self.ports == other.ports
+            && self.links == other.links
+            && self.ambiguous_nodes == other.ambiguous_nodes
+            && self.ambiguous_links == other.ambiguous_links
+    }
+}
+impl Eq for Graph {}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DumpError {
@@ -193,13 +217,21 @@ impl Object<'_> {
             .transpose()
     }
 
-    fn format_property(&self, field: &str) -> Option<&Value> {
+    fn format(&self) -> &Value {
         let format = &self.value["info"]["params"]["Format"];
-        if let Some(formats) = format.as_array() {
-            formats.iter().find_map(|entry| entry.get(field))
-        } else {
-            format.get(field)
-        }
+        format.as_array().map_or(format, |formats| {
+            formats
+                .iter()
+                .find(|entry| entry.get("position").is_some())
+                .or_else(|| formats.iter().find(|entry| entry.get("channels").is_some()))
+                .unwrap_or(&Value::Null)
+        })
+    }
+
+    fn channels(&self) -> Option<u32> {
+        numeric(&self.format()["channels"])
+            .filter(|&count| count > 0)
+            .or_else(|| numeric(&self.props()["audio.channels"]).filter(|&count| count > 0))
     }
 
     fn rate(&self) -> Option<u32> {
@@ -214,9 +246,9 @@ impl Object<'_> {
 
     fn positions(&self) -> Option<Vec<String>> {
         let props = self.props();
-        let positions = self
-            .format_property("position")
-            .or_else(|| props.get("audio.position"));
+        let format = self.format();
+        let active = format.get("position");
+        let positions = active.or_else(|| props.get("audio.position"));
         let channel = text(&props["audio.channel"]).or_else(|| {
             text(&props["format.dsp"])
                 .filter(|dsp| dsp.contains("mono audio"))
@@ -231,9 +263,13 @@ impl Object<'_> {
             Some(_) => return None,
             None => vec![channel?],
         };
-        let count = self
-            .format_property("channels")
-            .or_else(|| props.get("audio.channels"));
+        let count = format.get("channels").or_else(|| {
+            if active.is_none() {
+                props.get("audio.channels")
+            } else {
+                None
+            }
+        });
         if count.is_some_and(|value| numeric(value).map(|n| n as usize) != Some(names.len()))
             || names.is_empty()
             || names.len() > 64
@@ -340,7 +376,6 @@ impl Graph {
             let key = NodeKey {
                 name: object.identity_property("node.name")?,
                 object_path: object.identity_property("object.path")?,
-                media_name: object.identity_property("media.name")?,
                 application_name: object.identity_property("application.name")?,
             };
             if key.name.is_none() && key.object_path.is_none() {
@@ -349,6 +384,7 @@ impl Graph {
             let props = object.props();
             let node = Node {
                 description: text(&props["node.description"]).map(str::to_owned),
+                media_name: text(&props["media.name"]).map(str::to_owned),
                 media_class: text(&props["media.class"]).map(str::to_owned),
                 sample_rate: object.rate(),
                 owner: text(&props["application.name"])
@@ -375,6 +411,7 @@ impl Graph {
                         AmbiguousNode {
                             node,
                             ports: BTreeMap::new(),
+                            connections: Vec::new(),
                         },
                     );
                 } else {
@@ -408,6 +445,7 @@ impl Graph {
             let port = Port {
                 media: media(props),
                 positions: object.positions(),
+                channels: object.channels(),
                 channel: text(&props["audio.channel"]).map(str::to_owned),
                 sample_rate: object.rate().or(parent.sample_rate),
             };
@@ -418,18 +456,9 @@ impl Graph {
             if ports.insert(key.clone(), port).is_some() {
                 return Err(object.error("port.name", ObjectError::Duplicate));
             }
-            port_ids.insert(id, key);
+            port_ids.insert(id, (key, node_id));
         }
-        for (id, member) in ambiguous_members {
-            graph
-                .ambiguous_nodes
-                .entry(node_ids[&id].clone())
-                .or_default()
-                .push(member);
-        }
-        for members in graph.ambiguous_nodes.values_mut() {
-            members.sort();
-        }
+        let mut observed = Vec::new();
         for object in objects("PipeWire:Interface:Link") {
             check_id(&object)?;
             let info = &object.value["info"];
@@ -443,26 +472,77 @@ impl Graph {
                 let key = port_ids
                     .get(&id)
                     .ok_or_else(|| object.error(field, ObjectError::MissingReference))?;
-                if key.direction != direction {
+                if key.0.direction != direction {
                     return Err(object.error(field, ObjectError::Invalid));
                 }
                 Ok(key.clone())
             };
-            let output = endpoint("output-port-id", "link.output.port", Direction::Output)?;
-            let input = endpoint("input-port-id", "link.input.port", Direction::Input)?;
+            let (output, output_id) =
+                endpoint("output-port-id", "link.output.port", Direction::Output)?;
+            let (input, input_id) = endpoint("input-port-id", "link.input.port", Direction::Input)?;
             let link = Link {
                 state: text(&info["state"]).map(str::to_owned),
                 delay_frames: None,
                 channel_map: None,
             };
             let key = LinkKey { output, input };
-            if graph.ambiguous_nodes.contains_key(&key.output.node)
-                || graph.ambiguous_nodes.contains_key(&key.input.node)
-            {
-                graph.ambiguous_links.entry(key).or_default().push(link);
+            let out = ambiguous_members
+                .contains_key(&output_id)
+                .then_some(output_id);
+            let input = ambiguous_members
+                .contains_key(&input_id)
+                .then_some(input_id);
+            if out.is_some() || input.is_some() {
+                for (member, own, peer) in [
+                    (out, &key.output, &key.input),
+                    (input, &key.input, &key.output),
+                ] {
+                    if let Some(member) = member {
+                        ambiguous_members
+                            .get_mut(&member)
+                            .unwrap()
+                            .connections
+                            .push((own.clone(), peer.clone(), link.state.clone()));
+                    }
+                }
+                observed.push((key, link, out, input));
             } else if graph.links.insert(key, link).is_some() {
                 return Err(object.error("link endpoints", ObjectError::Duplicate));
             }
+        }
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for (id, mut member) in ambiguous_members {
+            member.connections.sort();
+            groups
+                .entry(node_ids[&id].clone())
+                .or_default()
+                .push((id, member));
+        }
+        let mut ranks = HashMap::new();
+        for (key, mut members) in groups {
+            members.sort_by(|a, b| a.1.cmp(&b.1));
+            let mut canonical = Vec::new();
+            let mut rank = 0;
+            for (id, member) in members {
+                if canonical.last().is_some_and(|other| other != &member) {
+                    rank = canonical.len();
+                }
+                ranks.insert(id, rank);
+                canonical.push(member);
+            }
+            graph.ambiguous_nodes.insert(key, canonical);
+        }
+        for (key, link, out, input) in observed {
+            graph.member_edges.push((key.clone(), out, input));
+            graph
+                .ambiguous_links
+                .entry(key)
+                .or_default()
+                .push(AmbiguousLink {
+                    link,
+                    output_member: out.map(|id| ranks[&id]),
+                    input_member: input.map(|id| ranks[&id]),
+                });
         }
         for observations in graph.ambiguous_links.values_mut() {
             observations.sort();
@@ -484,7 +564,7 @@ impl Graph {
         &self.ambiguous_nodes
     }
 
-    pub fn ambiguous_links(&self) -> &BTreeMap<LinkKey, Vec<Link>> {
+    pub fn ambiguous_links(&self) -> &BTreeMap<LinkKey, Vec<AmbiguousLink>> {
         &self.ambiguous_links
     }
 
@@ -519,15 +599,22 @@ impl Graph {
         Ok((output, input))
     }
 
-    fn instantaneous_links(&self) -> impl Iterator<Item = &LinkKey> {
+    fn instantaneous_links(&self) -> impl Iterator<Item = (&LinkKey, Vertex<'_>, Vertex<'_>)> {
         self.links
             .iter()
-            .filter_map(|(key, link)| link.delay_frames.is_none().then_some(key))
-            .chain(self.ambiguous_links.iter().filter_map(|(key, links)| {
-                links
-                    .iter()
-                    .any(|link| link.delay_frames.is_none())
-                    .then_some(key)
+            .filter_map(|(key, link)| {
+                link.delay_frames.is_none().then_some((
+                    key,
+                    Vertex(&key.output.node, None),
+                    Vertex(&key.input.node, None),
+                ))
+            })
+            .chain(self.member_edges.iter().map(|(key, out, input)| {
+                (
+                    key,
+                    Vertex(&key.output.node, *out),
+                    Vertex(&key.input.node, *input),
+                )
             }))
     }
 
@@ -539,21 +626,18 @@ impl Graph {
             return Err(LinkError::AlreadyLinked);
         }
 
-        let mut downstream = HashMap::<&NodeKey, Vec<&NodeKey>>::new();
-        for edge in self.instantaneous_links() {
-            downstream
-                .entry(&edge.output.node)
-                .or_default()
-                .push(&edge.input.node);
+        let mut downstream = HashMap::<Vertex<'_>, Vec<Vertex<'_>>>::new();
+        for (_, source, target) in self.instantaneous_links() {
+            downstream.entry(source).or_default().push(target);
         }
         let mut visited = HashSet::new();
-        let mut pending = vec![&link.input.node];
+        let mut pending = vec![Vertex(&link.input.node, None)];
         while let Some(node) = pending.pop() {
-            if node == &link.output.node {
+            if node == Vertex(&link.output.node, None) {
                 return Err(LinkError::FeedbackCycle);
             }
             if visited.insert(node)
-                && let Some(edges) = downstream.get(node)
+                && let Some(edges) = downstream.get(&node)
             {
                 pending.extend(edges.iter().copied());
             }

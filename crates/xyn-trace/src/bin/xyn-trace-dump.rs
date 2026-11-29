@@ -127,7 +127,7 @@ fn describe(graph: &Graph, labels: &Aliases) -> Value {
     let ports: Vec<_> = graph.ports().iter().map(|(key,port)| json!({
         "id":labels.ports[key], "node": labels.nodes[&key.node], "direction":format!("{:?}",key.direction),
         "media":format!("{:?}",port.media), "rate":port.sample_rate,
-        "channels":port.positions.as_ref().map(Vec::len)
+        "channels":port.positions.as_ref().map(|p|p.len() as u32).or(port.channels)
     })).collect();
     let links: Vec<_> = graph.links().keys().map(|key| labels.link(key)).collect();
     let linked_inputs: BTreeSet<_> = graph
@@ -161,7 +161,25 @@ fn describe(graph: &Graph, labels: &Aliases) -> Value {
             observations.len()
         ));
     }
-    json!({"nodes":nodes, "ports":ports, "links":links, "warnings":warnings})
+    let mut report = json!({"nodes":nodes, "ports":ports, "links":links, "warnings":warnings});
+    if !graph.ambiguous_nodes().is_empty() {
+        report["ambiguous_ports"] = json!(graph.ambiguous_nodes().values().flat_map(|members|
+            members.iter().enumerate().flat_map(|(member,data)| data.ports.iter().map(move |(key,port)|
+                json!({"id":labels.ports[key],"node":labels.nodes[&key.node],"member":member,
+                    "patchable":false,"channels":port.positions.as_ref().map(|p|p.len() as u32).or(port.channels)}))))
+            .collect::<Vec<_>>());
+        report["ambiguous_links"] = json!(
+            graph
+                .ambiguous_links()
+                .iter()
+                .flat_map(|(key, links)| links
+                    .iter()
+                    .map(move |link| json!({"endpoints":labels.link(key),
+                "output_member":link.output_member,"input_member":link.input_member,"count":1})))
+                .collect::<Vec<_>>()
+        );
+    }
+    report
 }
 
 fn diff(first: &Graph, second: &Graph, aliases: &Aliases) -> Value {
@@ -293,6 +311,7 @@ fn run() -> Result<(Value, bool)> {
     }
     let dump = read(&options.files[0])?;
     let mut graph = Graph::parse(&dump).map_err(|_| "invalid PipeWire snapshot")?;
+    let mut replay_warnings = Vec::new();
     if let Some(log) = options.events {
         let objects: Vec<Value> =
             serde_json::from_slice(&dump).map_err(|_| "invalid PipeWire snapshot")?;
@@ -305,13 +324,29 @@ fn run() -> Result<(Value, bool)> {
         registry
             .apply_log(&read(&log)?)
             .map_err(|_| "invalid event log")?;
-        if registry.dropped() != 0 {
+        if registry.overflowed() != 0 {
             return Err("registry pending limit reached");
+        }
+        if registry.parent_removed() != 0 {
+            replay_warnings.push(json!(format!(
+                "{} pending objects discarded after parent removal",
+                registry.parent_removed()
+            )));
+        }
+        if registry.pending() != 0 {
+            replay_warnings.push(json!(format!(
+                "{} objects pending at end of log",
+                registry.pending()
+            )));
         }
         graph = registry.snapshot().map_err(|_| "invalid event result")?;
     }
     let aliases = Aliases::new(&[&graph]);
     let mut result = describe(&graph, &aliases);
+    result["warnings"]
+        .as_array_mut()
+        .unwrap()
+        .extend(replay_warnings);
     if let Some(edits) = options.plan {
         result["plan"] = patch(&read(&edits)?, &graph, &aliases)?;
     }

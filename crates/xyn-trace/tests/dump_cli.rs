@@ -126,3 +126,60 @@ fn events_overlay_base_and_plan_output_never_prints_raw_metadata() {
         json!({"output":"p1","input":"p0"})
     );
 }
+
+#[test]
+fn overlays_warn_on_discard_and_unresolved_objects_without_leaking_ids() {
+    let files = Files::new();
+    let file = files.write("base.json", b"[]");
+    let pending = serde_json::json!({"event":"add","object":{"id":95,"type":"PipeWire:Interface:Link",
+        "info":{"output-port-id":96,"input-port-id":97}}});
+    let pending2 = serde_json::json!({"event":"add","object":{"id":98,"type":"PipeWire:Interface:Link",
+        "info":{"output-port-id":99,"input-port-id":100}}});
+    let log = files.write(
+        "log",
+        format!("{pending}\n{{\"event\":\"remove\",\"id\":96}}\n{pending2}").as_bytes(),
+    );
+    let out = cli(&[&file, Path::new("--events"), &log, Path::new("--json")]);
+    assert!(out.status.success(), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        report["warnings"],
+        json!([
+            "1 pending objects discarded after parent removal",
+            "1 objects pending at end of log"
+        ])
+    );
+    let text = cli(&[&file, Path::new("--events"), &log]);
+    assert!(
+        String::from_utf8(text.stdout)
+            .unwrap()
+            .contains("1 objects pending at end of log")
+    );
+}
+
+#[test]
+fn exports_ambiguous_members_and_declared_counts() {
+    let files = Files::new();
+    let mut shared: Vec<Value> =
+        serde_json::from_slice(include_bytes!("fixtures/shared-player.json")).unwrap();
+    shared[1]["info"]["props"]["object.path"] = shared[0]["info"]["props"]["object.path"].clone();
+    let fixture = files.write("shared.json", &serde_json::to_vec(&shared).unwrap());
+    let out = cli(&[&fixture, Path::new("--json")]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["ambiguous_links"].as_array().unwrap().len(), 2);
+    assert_eq!(report["ambiguous_ports"].as_array().unwrap().len(), 2);
+    assert_eq!(report["ambiguous_ports"][0]["patchable"], false);
+
+    let fixture = files.write("patch.json", include_bytes!("fixtures/patch.json"));
+    let out = cli(&[&fixture, Path::new("--json")]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        report["ports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["channels"] == 2)
+            .count(),
+        6
+    );
+}

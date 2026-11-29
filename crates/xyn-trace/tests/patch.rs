@@ -423,3 +423,18 @@ fn dump_metadata_cannot_claim_a_validated_feedback_delay() {
         Err(PlanError::InstantaneousCycle { path: vec![key] })
     );
 }
+
+#[test]
+fn negotiated_positions_ignore_stale_declared_channel_count() {
+    let mut values: Vec<serde_json::Value> = serde_json::from_slice(PATCH).unwrap();
+    let port = values.iter_mut().find(|row| row["id"] == 22).unwrap();
+    port["info"]["props"]["audio.channels"] = json!(1);
+    port["info"]["params"]["Format"] = json!([{"position":["FL","FR"]},{"channels":1}]);
+    let graph = Graph::parse(&serde_json::to_vec(&values).unwrap()).unwrap();
+    let route = route("surround", "stereo");
+    let result = applied(&graph, &[add(route.clone())]);
+    assert_eq!(
+        result.links()[&route].channel_map,
+        Some(ChannelMap::Direct(vec![1, 0]))
+    );
+}

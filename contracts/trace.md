@@ -1,11 +1,12 @@
 # Trace snapshot identity
 
-Trace identifies a node by the tuple of `node.name`, `object.path`, `media.name`
+Trace identifies a node by the tuple of `node.name`, `object.path`
 and the node's own `application.name`. At least a name or path is required.
 Each property retains its own field, so different tuples cannot collide due
-to punctuation. The optional media and application names are included even
+to punctuation. The optional application name is included even
 when a name and path are unique. Adding another stream does not rename an
-existing key. Changing an identity property does change the key.
+existing key. Changing an identity property does change the key. The current media name
+is an observation and changing it does not change port or link identity.
 
 A port is keyed by its node key, direction, and `port.alias`, `object.path`
 or `port.name` in that order. A link is keyed by its two port keys. Dump-local
@@ -37,7 +38,8 @@ an edge with a positive explicit frame delay to the in-memory graph. Patch
 returns a port-to-port cycle path on rejection. A deployment adapter must
 provide the requested delay and the protection, metering and escape mute
 described in the audio specification before enabling delayed feedback.
-Ambiguous observed links contribute conservatively to cycle checks.
+Ambiguous observed links carry separate snapshot-local endpoints for cycle
+checks. Canonical member observations and their connections drive diffs.
 
 Trace recognizes Recall via `xyn.recall.capture` or the `xyn.recall` node
 namespace. Source classification uses stream roles, device properties,

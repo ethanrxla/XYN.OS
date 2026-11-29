@@ -83,6 +83,7 @@ pub struct DevicePolicy {
     saved: BTreeMap<DeviceKey, Device>,
     auto_restore: BTreeSet<DeviceKey>,
     deferred_restore: BTreeSet<DeviceKey>,
+    offered: BTreeSet<(DeviceKey, DeviceKey, LinkKey)>,
 }
 
 impl DevicePolicy {
@@ -93,6 +94,21 @@ impl DevicePolicy {
         } else {
             self.auto_restore.remove(&key);
         }
+    }
+
+    /// Forget an explicitly disconnected route rather than remembering it at unplug.
+    pub fn forget_route(&mut self, link: &LinkKey) {
+        for device in self.present.values_mut().chain(self.saved.values_mut()) {
+            device.routes.all.remove(link);
+            device.routes.feeding.remove(link);
+            device.routes.streams = device
+                .routes
+                .all
+                .iter()
+                .flat_map(|link| [link.output.node.clone(), link.input.node.clone()])
+                .collect();
+        }
+        self.offered.retain(|(_, _, route)| route != link);
     }
 
     /// Decide a disruptive change without touching the device. O(1).
@@ -156,6 +172,9 @@ impl DevicePolicy {
             .objects()
             .filter_map(|(id, raw)| {
                 let node = registry.node_key(id)?;
+                if !graph.nodes().contains_key(node) {
+                    return None;
+                }
                 let device = numeric(&raw["info"]["props"]["device.id"])?;
                 Some((node, by_id.get(&device)?))
             })
@@ -207,67 +226,97 @@ impl DevicePolicy {
                 ));
             }
         }
+        self.offered
+            .retain(|(device, _, _)| current.contains_key(device));
         for (key, device) in &current {
-            let arrived = !self.present.contains_key(key);
-            if !arrived
-                && !(self.deferred_restore.contains(key) && transport != Transport::Recording)
-            {
-                continue;
-            }
-            self.deferred_restore.remove(key);
-            if let Some(saved) = self.saved.get(key) {
+            for (previous, saved) in &self.saved {
+                let same = previous == key;
+                if !same
+                    && (device.name.is_none()
+                        || device.name != saved.name
+                        || current.contains_key(previous))
+                {
+                    continue;
+                }
                 let routes: BTreeSet<_> = saved
                     .routes
                     .all
-                    .difference(&device.routes.all)
+                    .iter()
+                    .filter(|link| {
+                        let device_end = if saved.routes.feeding.contains(*link) {
+                            &link.input
+                        } else {
+                            &link.output
+                        };
+                        graph.ports().contains_key(&link.output)
+                            && graph.ports().contains_key(&link.input)
+                            && node_devices
+                                .get(&device_end.node)
+                                .is_some_and(|bound| *bound == key)
+                            && !graph.links().contains_key(*link)
+                            && !self.offered.contains(&(
+                                key.clone(),
+                                previous.clone(),
+                                (*link).clone(),
+                            ))
+                    })
                     .cloned()
                     .collect();
                 if routes.is_empty() {
                     continue;
                 }
-                if self.auto_restore.contains(key) {
-                    if transport == Transport::Recording {
-                        self.deferred_restore.insert(key.clone());
+                if same && self.auto_restore.contains(key) && transport == Transport::Recording {
+                    if self.deferred_restore.insert(key.clone()) {
                         decisions.push(Self::configure(
                             key.clone(),
                             DisruptiveChange::ReconfigureRoutes,
                             transport,
                         ));
-                    } else {
-                        decisions.push(Decision::Restore {
-                            device: key.clone(),
-                            routes,
-                        });
                     }
+                    continue;
+                }
+                self.deferred_restore.remove(key);
+                self.offered.extend(
+                    routes
+                        .iter()
+                        .cloned()
+                        .map(|link| (key.clone(), previous.clone(), link)),
+                );
+                if same && self.auto_restore.contains(key) {
+                    decisions.push(Decision::Restore {
+                        device: key.clone(),
+                        routes,
+                    });
                 } else {
                     decisions.push(Decision::ConsentRequired {
                         device: key.clone(),
-                        previous: key.clone(),
+                        previous: previous.clone(),
                         routes,
                     });
                 }
-            } else {
-                for (previous, saved) in &self.saved {
-                    if device.name.is_some()
-                        && device.name == saved.name
-                        && !saved.routes.all.is_empty()
-                    {
-                        decisions.push(Decision::ConsentRequired {
-                            device: key.clone(),
-                            previous: previous.clone(),
-                            routes: saved.routes.all.clone(),
-                        });
-                    }
-                }
             }
         }
-        // Still-missing routes remain remembered across a flap. Once the adapter
-        // reports a restored route, a later unplug captures the then-current routes.
         self.saved.retain(|key, saved| {
             !current
                 .get(key)
                 .is_some_and(|device| saved.routes.all.is_subset(&device.routes.all))
         });
+        for (key, device) in &mut current {
+            if let Some(previous) = self.present.get(key) {
+                device
+                    .routes
+                    .all
+                    .extend(previous.routes.all.iter().cloned());
+                device
+                    .routes
+                    .feeding
+                    .extend(previous.routes.feeding.iter().cloned());
+                device
+                    .routes
+                    .streams
+                    .extend(previous.routes.streams.iter().cloned());
+            }
+        }
         self.present = current;
         decisions
     }
