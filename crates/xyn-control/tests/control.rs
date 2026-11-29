@@ -1397,7 +1397,7 @@ fn transport_reports_engine_acknowledgments_and_is_skipped_by_undo() {
             "transport.seek",
             json!({"tick":u64::from(u32::MAX)+1}),
         ),
-        ("fractional-tick", "transport.seek", json!({"tick":1.5})),
+        ("fractional-tick", "transport.seek", json!({"tick":240.5})),
         ("slow", "transport.setTempo", json!({"bpm":19.99})),
         ("fast", "transport.setTempo", json!({"bpm":400.01})),
         ("nan", "transport.setTempo", json!({"bpm":"NaN"})),

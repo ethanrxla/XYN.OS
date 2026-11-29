@@ -313,14 +313,14 @@ fn quoted_track_references_prefer_ids_and_require_exact_unique_labels() {
         json!({"trackId":uuid(3),"name":"kick"}),
     );
     let before = snapshot(&mut session);
-    for (name, id) in [
-        ("Drum bus".into(), uuid(2)),
-        (uuid(2), uuid(2)),
-        ("Kick".into(), uuid(1)),
-        ("kick".into(), uuid(3)),
+    for (slot, name, id) in [
+        (2, "Drum bus".into(), uuid(2)),
+        (2, uuid(2), uuid(2)),
+        (8, "Kick".into(), uuid(1)),
+        (8, "kick".into(), uuid(3)),
     ] {
         let request = script(
-            &format!(r#"channel8.route("{name}")"#),
+            &format!(r#"channel{slot}.route("{name}")"#),
             &before,
             &bindings,
             "lookup",
