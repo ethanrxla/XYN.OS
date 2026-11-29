@@ -426,6 +426,11 @@ impl Project {
             *self.track_mut(&args.new_track_id)?.effect_mut(&id)? = effect;
         }
         self.track_mut(&args.new_track_id)?.gain_db = gain;
+        self.copy_automation(
+            &args.source_track_id,
+            &args.new_track_id,
+            &args.instance_ids,
+        )?;
         for route in outgoing {
             self.apply(&Command::RouteConnect(route))?;
         }

@@ -9,7 +9,6 @@ use xyn_protocol::{
 use crate::{
     checkpoint,
     project::{Project, error},
-    session::check_snapshot,
     storage::{MAX_CHECKPOINT_BYTES, MAX_JOURNAL_BYTES, ProjectFileAccess},
 };
 
@@ -79,6 +78,47 @@ pub(crate) struct Recovery {
     pub journal: Journal,
     pub warning: Option<String>,
     pub trim_tail: bool,
+}
+
+#[derive(Debug)]
+struct ReplayFailure {
+    reason: String,
+    preserve: bool,
+}
+
+impl ReplayFailure {
+    fn corrupt(reason: &str) -> Self {
+        Self {
+            reason: reason.into(),
+            preserve: false,
+        }
+    }
+
+    fn incompatible(reason: &str) -> Self {
+        Self {
+            reason: format!("{reason}; journal preserved"),
+            preserve: true,
+        }
+    }
+}
+
+impl From<&str> for ReplayFailure {
+    fn from(reason: &str) -> Self {
+        Self::corrupt(reason)
+    }
+}
+
+impl From<Error> for ReplayFailure {
+    fn from(err: Error) -> Self {
+        if matches!(
+            err.code,
+            ErrorCode::Unsupported | ErrorCode::ResourceLimit | ErrorCode::LoadFailed
+        ) {
+            Self::incompatible(&err.message)
+        } else {
+            Self::corrupt(&err.message)
+        }
+    }
 }
 
 impl Journal {
@@ -177,29 +217,27 @@ impl Journal {
         let mut warning = None;
         let mut trim_tail = false;
         for line in bytes.split_inclusive(|&byte| byte == b'\n') {
-            let parsed = if self.bytes + line.len() > MAX_JOURNAL_BYTES
-                || self.records == MAX_RECORDS
-            {
-                Err("journal limit exceeded".to_owned())
-            } else {
-                decode_line(line).and_then(|record| {
-                    if self.bytes == 0
-                        && record.checkpoint != self.checkpoint
-                        && !covered_by_checkpoint(
-                            bytes,
-                            record.checkpoint,
-                            self.checkpoint.revision,
-                            coverage,
-                        )
-                    {
-                        self.mark_write_failed();
-                        return Err(
-                            "records belong to a different checkpoint; journal preserved".into(),
-                        );
-                    }
-                    self.replay_record(&project, record)
-                })
-            };
+            let parsed =
+                if self.bytes + line.len() > MAX_JOURNAL_BYTES || self.records == MAX_RECORDS {
+                    Err(ReplayFailure::incompatible("journal limit exceeded"))
+                } else {
+                    decode_line(line).and_then(|record| {
+                        if self.bytes == 0
+                            && record.checkpoint != self.checkpoint
+                            && !covered_by_checkpoint(
+                                bytes,
+                                record.checkpoint,
+                                self.checkpoint.revision,
+                                coverage,
+                            )
+                        {
+                            return Err(ReplayFailure::incompatible(
+                                "records belong to a different checkpoint",
+                            ));
+                        }
+                        self.replay_record(&project, record)
+                    })
+                };
             match parsed {
                 Ok((updated, revision)) => {
                     project = updated;
@@ -208,12 +246,15 @@ impl Journal {
                     self.prefix_checksum = extend_checksum(self.prefix_checksum, line);
                     self.records += 1;
                 }
-                Err(reason) => {
+                Err(failure) => {
                     warning = Some(format!(
-                        "journal recovery stopped at byte {}: {reason}",
-                        self.bytes
+                        "journal recovery stopped at byte {}: {}",
+                        self.bytes, failure.reason
                     ));
-                    trim_tail = !self.write_failed;
+                    trim_tail = !failure.preserve;
+                    if failure.preserve {
+                        self.mark_write_failed();
+                    }
                     break;
                 }
             }
@@ -230,14 +271,13 @@ impl Journal {
         &self,
         project: &Project,
         record: Record<Value>,
-    ) -> Result<(Project, u64), String> {
+    ) -> Result<(Project, u64), ReplayFailure> {
         if record.checkpoint != self.checkpoint {
             return Err("record belongs to a different checkpoint".into());
         }
         if record.previous_revision != self.revision || record.revision <= self.revision {
             return Err("revision chain is broken".into());
         }
-        let history_replacement = !matches!(&record.edit, Edit::Commands { .. });
         let staged = match record.edit {
             Edit::Commands { commands } => replay_edits(project, commands),
             Edit::Undo {
@@ -248,14 +288,10 @@ impl Journal {
                 project,
                 schema_version,
             } => checkpoint::decode_project(project, schema_version),
-        }
-        .map_err(|err| format!("invalid model edit: {}", err.message))?;
-        if history_replacement {
-            checkpoint::check_history_size(&staged)
-        } else {
-            check_snapshot(&staged)
-        }
-        .map_err(|err| err.message)?;
+        }?;
+        // Old schemas used their own wire projection. Canonical storage sizing
+        // allows bounded migration growth while preserving acknowledged edits.
+        checkpoint::check_history_size(&staged)?;
         Ok((staged, record.revision))
     }
 }
@@ -298,9 +334,11 @@ fn covered_by_checkpoint(
 }
 
 /// O(record bytes). Verify raw bytes before deserializing.
-fn decode_line(line: &[u8]) -> Result<Record<Value>, String> {
+fn decode_line(line: &[u8]) -> Result<Record<Value>, ReplayFailure> {
     if line.len() > MAX_RECORD_BYTES {
-        return Err("journal record exceeds size limit".into());
+        return Err(ReplayFailure::incompatible(
+            "journal record exceeds size limit",
+        ));
     }
     let line = line.strip_suffix(b"\n").ok_or("incomplete record")?;
     let (sum, body) = line.split_at_checked(9).ok_or("missing checksum")?;
@@ -312,8 +350,15 @@ fn decode_line(line: &[u8]) -> Result<Record<Value>, String> {
     if checksum(body) != sum {
         return Err("checksum mismatch".into());
     }
-    xyn_protocol::check_json_limits(body).map_err(|limit| limit.to_string())?;
-    serde_json::from_slice(body).map_err(|_| "invalid record structure".into())
+    xyn_protocol::check_json_limits(body)
+        .map_err(|limit| ReplayFailure::incompatible(&limit.to_string()))?;
+    serde_json::from_slice(body).map_err(|err| {
+        if err.is_data() {
+            ReplayFailure::incompatible("unsupported journal record structure")
+        } else {
+            ReplayFailure::corrupt("invalid record JSON")
+        }
+    })
 }
 
 fn replay_edits(project: &Project, commands: Vec<TransactionCommand>) -> Result<Project, Error> {
@@ -408,7 +453,7 @@ mod tests {
         line.push(b'\n');
         assert!(decode_line(&line).is_ok());
         line.push(b'\n');
-        assert!(decode_line(&line).unwrap_err().contains("size limit"));
+        assert!(decode_line(&line).unwrap_err().reason.contains("size limit"));
         journal.bytes = MAX_JOURNAL_BYTES - record.len();
         journal.records = MAX_RECORDS - 1;
         assert!(journal.prepare(1, edit()).is_ok());
@@ -423,6 +468,23 @@ mod tests {
             journal.prepare(1, edit()).unwrap_err().code,
             ErrorCode::ResourceLimit
         );
+    }
+
+    #[test]
+    fn incompatible_checksummed_record_is_preserved() {
+        let checkpoint = b"test checkpoint";
+        let journal = Journal::for_checkpoint(checkpoint, 0);
+        let body = serde_json::to_vec(&json!({
+            "checkpoint":journal.checkpoint, "previousRevision":0, "revision":1,
+            "edit":{"kind":"futureEdit"}
+        }))
+        .unwrap();
+        let mut bytes = format!("{:08x} ", checksum(&body)).into_bytes();
+        bytes.extend(body);
+        bytes.push(b'\n');
+        let result = journal.recover(Project::default(), &bytes, None);
+        assert!(!result.trim_tail);
+        assert!(result.warning.unwrap().contains("journal preserved"));
     }
 
     #[test]

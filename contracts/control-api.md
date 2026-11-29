@@ -213,6 +213,12 @@ XynScript reserves `master`, `mixer` and numbered `channel` selectors in
 alias declarations. A conflicting declaration fails at its source span before
 the request is sent.
 
+Journal replay uses the canonical checkpoint model budget for command records
+as well as history replacements. New edits still use the live snapshot
+budget. A checksummed record that exceeds the replay budget or uses an
+unsupported format leaves the journal tail intact and blocks subsequent
+appends. Recovery reports the reason and restores the valid prefix.
+
 ### Assets, audio clips and tempo map
 
 - `asset.register` takes canonical lowercase `sha256`, a root-relative `path`, `sampleRate` (8000–384000 Hz) and positive source `frames`. The control layer checks the actual SHA-256 of a regular file opened without symlinks or traversal under the configured project root. The path limit is 4096 bytes and file limit 1 GiB. This model preview takes audio format metadata from the host and hashes the file without decoding it. Recovery validates registry metadata and references without reading source files. An adapter must check availability and integrity before using an asset.
@@ -222,6 +228,11 @@ the request is sent.
 - Audio clips and tick-based pattern clips share one overlap check per track. Exact rational times let adjacent clips meet without rounding gaps. A tempo edit is refused if it would create an overlap. The check takes O(clips × tempo points + clips log clips), plus map lookups. Split is O(log clips). Both model registries cap their size at 1024 entries.
 
 Schema 5 adds `assets`, `audioClips` and `tempoMap`. Schema 4 migration initializes empty registries and the default tempo map. Historical journal undo and redo records without a model version use schema 4.
+
+Save refuses registered asset paths and existing files that do not decode as
+valid XynOS checkpoints. The destination check reads through the same anchored
+project handle used for the atomic write. Creating a new checkpoint and
+replacing an existing valid checkpoint remain supported.
 
 ### Automation lanes
 
@@ -244,6 +255,11 @@ step interpolation, and interpolates normalized values for linear curves. Evalua
 O(log points). `render` evaluates a caller-supplied tick for each block into an equally sized
 buffer in O(blocks log points), with O(1) scratch space and no allocation, locks or syscalls.
 An engine adapter can use this function with its scheduled block ticks.
+
+Track clone copies gain automation and remaps plugin lanes to the new
+instance IDs. It skips excluded effects. The copied points are independent.
+The staged clone uses normal lane validation and capacity checks. A failure
+leaves the original project intact.
 
 ### Untrusted input bounds
 

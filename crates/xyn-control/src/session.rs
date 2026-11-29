@@ -272,6 +272,12 @@ impl<E: EngineControl> Session<E> {
 
         if let Command::ProjectSave(file) = command {
             self.require_writer()?;
+            if self.project.has_asset_path(&file.path) {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    "cannot save over a registered audio asset",
+                ));
+            }
             return self.with_project_file(
                 &file.path,
                 false,
@@ -407,6 +413,23 @@ impl<E: EngineControl> Session<E> {
 
     /// O(project size) serialization and an atomic replacement, before clearing the journal.
     fn save_project(&mut self, active: &mut ActiveFile) -> Result<Option<Value>, Error> {
+        match active.files.read_checkpoint() {
+            Ok(bytes) if checkpoint::decode(&bytes).is_ok() => {}
+            Ok(_) => {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    "destination is not a valid XynOS checkpoint",
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) if err.kind() == io::ErrorKind::InvalidData => {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    "destination is not a valid XynOS checkpoint",
+                ));
+            }
+            Err(err) => return Err(file_error(err, ErrorCode::IoError)),
+        }
         if active.journal.is_none()
             && !active
                 .files

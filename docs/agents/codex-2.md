@@ -39,6 +39,7 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 
 - Reverified on the integrated stack after merging prompts 16a and 16b. Fmt, Clippy, build and all 69 locked tests passed.
 - After merging 16c, fmt, Clippy, build and all 73 locked tests passed.
+- Prompt 16d adds schema 4 near-limit journal coverage and protects existing audio assets and unrelated files from save. Fmt, Clippy, build and all 76 locked tests passed.
 
 - Branch `codex/c2-audio-clips`, implementation `6217b59`. Verified asset SHA-256 from the configured root, non-destructive clip edits, overlap validation with patterns, and exact tempo conversion in the T09 model. Asset metadata is host-supplied. Placement is elapsed time expressed at the source sample rate.
 - Schema 5 migrates schema 4 and preserves old journal undo/redo replay. Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 65 locked tests passed. The new tests checked source bytes, file escapes, split/trim/fade, undo, migration, reopen, and round trips at 44.1, 48 and 96 kHz.
@@ -48,6 +49,7 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 
 - Reverified on the integrated stack after merging prompts 16a and 16b. Fmt, Clippy, build and all 72 locked tests passed.
 - After merging 16c, fmt, Clippy, build and all 76 locked tests passed.
+- Prompt 16d copies automation lanes on clone and verifies replay across schema 5 to 6. Fmt, Clippy, build and all 81 locked tests passed.
 
 - Branch `codex/c2-automation`, implementation `eeee039`. Added reversible track and plugin automation, manifest display conversion, normalized journal data and allocation-free evaluation into a caller-provided block buffer. Schema 6 migrates schema 5 with empty lanes.
 - Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 68 locked tests passed. Tests cover endpoints and step/linear interpolation, zero allocation, normalized manifest values, plugin removal, undo and checkpoint reopen. No dependencies or licence changes.
