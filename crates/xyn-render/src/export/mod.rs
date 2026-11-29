@@ -163,9 +163,13 @@ pub(super) fn run(options: Options) -> Result<()> {
     serde_json::to_writer_pretty(&mut staged_report, &report)?;
     staged_report.write_all(b"\n")?;
     staged_report.as_file().sync_all()?;
+    // Serialize publication by xyn-render processes targeting this directory.
+    // Staging and measurement finish before taking the directory lock.
+    let directory = File::open(parent)?;
+    rustix::fs::flock(&directory, rustix::fs::FlockOperation::LockExclusive)?;
     staged_report.persist(&report_path)?;
     if report.clipped && !options.allow_clip {
-        File::open(parent)?.sync_all()?;
+        directory.sync_all()?;
         return Err(format!(
             "render clipped ({} full-scale samples, true peak {:.6}); see {}",
             report.clipped_samples,
@@ -175,6 +179,6 @@ pub(super) fn run(options: Options) -> Result<()> {
         .into());
     }
     staged_wav.persist(&options.output)?;
-    File::open(parent)?.sync_all()?;
+    directory.sync_all()?;
     Ok(())
 }

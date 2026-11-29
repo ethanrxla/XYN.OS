@@ -220,3 +220,25 @@ fn resampling_uses_output_rate_for_file_and_report_length() {
     assert_eq!(fixture.report()["lengthFrames"], 4411);
     assert_eq!(fixture.report()["sampleRate"], 44_100);
 }
+
+#[test]
+fn concurrent_publications_keep_wav_and_report_together() {
+    let a = Fixture::new(48_001, 0.125);
+    let b = Fixture::new(42_005, 0.25);
+    let spawn = |fixture: &Fixture| {
+        Command::new(env!("CARGO_BIN_EXE_xyn-render"))
+            .arg(&fixture.plan)
+            .arg(&a.output)
+            .args(["--format", "32"])
+            .spawn()
+            .unwrap()
+    };
+    let mut first = spawn(&a);
+    let mut second = spawn(&b);
+    let first_status = first.wait().unwrap();
+    let second_status = second.wait().unwrap();
+    assert!(first_status.success() && second_status.success());
+    let info = decode_file(&a.output, |_, _| Ok(())).unwrap();
+    assert!(matches!(info.frames, 48_001 | 42_005));
+    assert_eq!(a.report()["lengthFrames"].as_u64(), Some(info.frames));
+}
