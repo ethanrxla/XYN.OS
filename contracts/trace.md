@@ -51,19 +51,22 @@ stream or unclassified source requires consent bound to the full source key.
 
 - `Graph::parse` reads up to `MAX_DUMP_BYTES` (1 MiB), with 512 bytes per
   stable identity property. Unknown object types and properties are
-  ignored. `DumpError` reports TooLarge, JSON line/column or object index
-  and field. `ObjectError` distinguishes Invalid, Duplicate and
+  ignored. `DumpError` reports `TooLarge`, `Json` line/column or `Object`
+  index and field. `ObjectError` distinguishes Invalid, Duplicate and
   MissingReference. Parse costs O(input bytes + objects log objects).
-- `NodeKey::named` and `NodeKey::at_path` construct single-property keys.
+- `NodeKey::named` and `NodeKey::at_path` construct single-property keys from
+  `name` or `object_path`. The full key also has `application_name`.
   `PortKey` adds `Direction` (Input or Output) and the stable port name.
   `LinkKey` holds one output and one input. `Graph::nodes`, `ports`,
   `links`, `ambiguous_nodes` and `ambiguous_links` borrow ordered maps.
-  `Node` holds description, media class, rate, owner, source classification
-  and Recall status. `Port` holds `Media` (Audio, Midi, Control, Unknown),
-  channel, positions and rate. Rates use the active `Format`, then a
+  `Node` holds `description`, `media_class`, `media_name`, `sample_rate`,
+  `owner`, `source_kind` and `recall_capture`. `Port` holds `Media` (Audio,
+  Midi, Control, Unknown), `channel`, `positions`, `channels` and `sample_rate`. Rates use the active `Format`, then a
   nonzero `audio.rate`, then the parent rate for ports. `Link` holds state,
-  optional planned delay and channel map. `AmbiguousNode` holds a node and
-  its observed ports. Duplicate observations preserve multiplicity.
+  `delay_frames` and `channel_map`. `AmbiguousNode` holds a node, its ports
+  and `connections`. `AmbiguousLink` holds the link and canonical
+  `output_member` and `input_member` indices if ambiguous. Duplicate
+  observations preserve multiplicity.
 - `Graph::diff` produces `GraphDiff` with `Changes<K>` for nodes, ports,
   links, ambiguous nodes and ambiguous links. Each has added, removed
   and changed key lists. Cost is O((old + new) log(old + new)) comparisons.
@@ -74,18 +77,20 @@ stream or unclassified source requires consent bound to the full source key.
 
 ## Patch API
 
+The `patch` module implements batch and destination validation.
 `Graph::plan_patch` consumes a batch of `Edit::Remove` and `Edit::Add`.
 `LinkOptions` carries downmix permission, frame delay and consent. A
 `Plan` exposes `operations`, a list of `Operation` removals and additions.
 `apply_to` updates a matching in-memory snapshot and returns `StaleSnapshot`
 if the base changed. It costs O(snapshot size + operations log links).
 
-`ChannelMap` describes direct indices, mono duplication or stereo averaging.
-`ChannelError` identifies an unknown source or target layout, mismatched
-count or position, or a downmix that requires permission. `SourceKind`
-is Known, Microphone, Communication or Unknown. `PlanError` identifies a
-route or channel rejection, required consent, conflicting additions or a
-closed instantaneous cycle with its port path. Cycle work is O(nodes +
+`ChannelMap` describes `Direct` indices, `DuplicateMono` or
+`AverageStereo`. `ChannelError` identifies `UnknownOutputLayout`,
+`UnknownInputLayout`, `CountMismatch`, `PositionMismatch` or
+`DownmixRequired`. `SourceKind`
+is Known, Microphone, Communication or Unknown. `PlanError` identifies
+`Route` or `Channels` rejections, `ConsentRequired`, `ConflictingAdd`
+or an `InstantaneousCycle` with its port path. Cycle work is O(nodes +
 links) to build the initial order. A forward edge needs O(1) cycle work.
 A backward edge searches and updates only the affected interval, at worst
 O(nodes + links + batch size). Input order does not change the plan.
@@ -97,9 +102,11 @@ An Info event replaces the full info object, and a Param event replaces
 one parameter. Nodes, ports and links use strong references. Client and
 device observations are optional references. `Registry::new` takes the
 pending object limit. `apply` returns an `Update` with activated, changed
-and removed IDs plus `Warning::PendingFull` or ParentRemoved when applicable.
-Removing a parent cascades through its strong references. `pending` and
-`dropped` expose bounded pending occupancy and loss totals.
+and removed IDs plus `warnings`: `Warning::PendingFull`, `ParentRemoved`
+or `DiscardedUpdate`. Removing a parent cascades through strong references.
+`pending` reports occupancy. `dropped` sums `overflowed` and
+`parent_removed`. A bounded discarded-ID index ignores subsequent Info and
+Param for deliberately discarded IDs until removal, fresh Add or eviction.
 `object`, `node_key` and `objects` read active entries.
 
 Raw application uses amortized O(1) work per indexed object, plus work for
@@ -109,21 +116,24 @@ This costs O(component objects log component objects + metadata bytes).
 It can approach full-snapshot cost in a fully connected graph.
 `snapshot` projects all active entries. `replay` starts a fresh registry
 from bounded JSON-lines input. `apply_log` overlays it on an existing
-registry. `EventError` exposes oversized, positioned JSON or shape errors,
-duplicate or missing IDs and underlying `DumpError`s. Replay convergence
+registry. `EventError` exposes `TooLarge`, positioned `Json` or `Shape`
+errors, `Duplicate` or `Missing` IDs and underlying `DumpError`s. Replay convergence
 assumes valid dependency ordering for updates and removals, and enough
 pending capacity for the add order. Overflow can discard different events
 when the order changes.
 
 ## Device policy
 
-`device::DeviceKey` uses a `HardwareId` with serial or bus path, plus
+`device::DeviceKey` uses a `hardware` field of type `HardwareId` with `Serial` or `BusPath`, plus
 vendor, product and profile. `DevicePolicy::observe` compares the latest
 registry and graph to its prior observations, returning decisions about
 affected streams and routes. Output holds are immediate policy decisions,
 including during recording. `set_auto_restore` stores an opt-in per
-device in memory. Same-name look-alikes require consent. Repeated
-observations do not duplicate an offer, and a flap retains missing routes.
+device in memory. While a device is present, the union of seen routes
+survives link-first and node-first teardown. `forget_route` removes an
+explicit user disconnect from remembered routes. Reappearing devices wait
+for their ports and matching hardware endpoints before a restore can be
+offered. An offer is emitted at most once per route for the return.
 
 `Transport` is Idle, Playing or Recording. `DevicePolicy::configure`
 returns Configure or Deferred with `Reason::Recording` for a
@@ -136,7 +146,10 @@ log total) ordered index work. These decisions have no device side effects.
 
 `xyn-trace-dump <dump> [--events log] [--plan edits] [--json]` uses local
 node and port aliases and whitelisted categories, channel counts and
-rates. It warns about missing input links and differing linked rates.
+rates. It reports ambiguous links and ports with aliases and counts, and
+marks ambiguous endpoints as unpatchable. It warns about missing input
+links, differing linked rates, parent removals, and objects still pending
+at log end. Pending overflow fails the overlay.
 `--diff <first> <second> [--json]` uses shared aliases within the report.
 The edits file is a JSON array of operations with `op`, `output` and
 `input`. Additions may include `allow_downmix`, positive `delay_frames`
@@ -154,8 +167,9 @@ hotplug, PipeWire application and delayed-feedback protection.
 
 `stats::parse_top` reads repeated headers from `pw-top -b`; `stats::parse_profiler`
 reads the comma-terminated `pw-profiler --json` stream or an array of its objects.
-Both apply `MAX_DUMP_BYTES` before parsing and take linear time and space in the
-input size. The batch parser understands the fixed-width FORMAT column, synchronous
+Both apply `MAX_DUMP_BYTES` before parsing and return a series of `Sample`
+observations. `stats::Error` covers `TooLarge`, `Utf8`, unsupported
+`Shape` and `Json` line/column. Parsing takes linear time and space in the input size. The batch parser understands the fixed-width FORMAT column, synchronous
 and asynchronous followers, and wait/busy units. Its ERR column can follow the driver
 counter for a follower, depending on the source version and available measurements.
 The profiler parser groups driver and follower observations and treats the unsigned
@@ -164,14 +178,37 @@ invalid-counter sentinel as missing. [pw-top source](https://github.com/PipeWire
 `History::record` resolves a name only when the sample and graph each identify one
 node, then retains its full stable `NodeKey`. Unmatched and ambiguous names are
 omitted. It performs a linear number of map operations in graph keys and sample rows,
-with a limit of 256 tracked nodes and a 64-reading ring per node. `History::readings`
-iterates from oldest to newest. `Reading` holds quantum (frames), rate (Hz), wait and
-busy (ns), reported stream latency (seconds), source, driver and cycle when supplied.
+with `MAX_TRACKED_NODES` of 256 and `HISTORY_SAMPLES` of 64 per node. `History::readings`
+iterates from oldest to newest. `Reading` holds `quantum_frames`,
+`sample_rate_hz`, `wait_ns`, `busy_ns`, `latency_seconds`, `driver`, `cycle`
+and a `Source` (Top or Profiler).
 Missing fields remain unset. Driver quantum alone describes the processing period.
 
-A counter decrease marks a reset and leaves the delta unknown. Source or driver
+A counter decrease sets `counter_reset` and leaves `xrun_delta` unknown. Source or driver
 changes and missing previous counters also leave the delta unknown. `SameCycle`
 requires adjacent profiler cycles for the same resolved driver and an observed
-increase in its xrun counter. The node list records observed execution in that cycle.
+increase in its xrun counter. `nodes_in_same_cycle` lists observed execution
+in that cycle.
 Batch refreshes provide no cycle attribution. The fixtures are synthetic and the
 results describe recorded observations rather than live PipeWire timing.
+
+## Patch destination queries
+
+`Graph::patch_destinations` classifies every port key for a stable output
+and supplied `LinkOptions` without applying an edit. `Destination` contains
+the `port` and its `status`. `DestinationStatus` is `Allowed`,
+`NeedsConsent` for the classified source, `NeedsDelay` for instantaneous
+feedback or `Refused`. `DestinationRefusal` wraps `Route` or `Channels`,
+including wrong direction, media mismatch, existing links and downmix
+requirements. Ambiguous port keys are refused once per key.
+`DestinationError` reports a bad `Source` or an `ExistingCycle` with its
+path.
+
+One traversal of the graph checks existing cycles and finds every
+destination that can reach the source through instantaneous edges.
+Ambiguous members stay separate in the traversal. Candidate validation
+shares the planner's port, consent and layout checks. For V vertices,
+E instantaneous links and P port observations the query takes expected
+O(V + E + P log(V + E + P + 2)) time and O(V + E + P) space. Results are
+in stable port-key order. The applying adapter still validates the full
+batch and enforces the requested delay and policy.

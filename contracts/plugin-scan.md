@@ -8,15 +8,16 @@ its own worker. These operations belong off the audio callback.
 
 - `Supervisor::new(scanner, Limits)` accepts a caller-configured absolute
   executable path. `Limits::default()` gives ten seconds and
-  `MAX_OUTPUT_BYTES` of 1 MiB per output stream. `ConfigError` identifies an
-  invalid path, timeout, limit or sandbox configuration. The supervisor
+  `output_bytes` set to `MAX_OUTPUT_BYTES` of 1 MiB per output stream.
+  `ConfigError` identifies `ScannerPath`, `Timeout`,
+  `OutputLimit` or `Sandbox` configuration errors. The supervisor
   locates the installed `xyn-scan-sandbox` binary alongside the calling
   executable. `new_with_sandbox` accepts a trusted launcher path and
   explicit runtime-library paths, including a scanner's closure on NixOS.
   Failure to start the launcher or complete mandatory setup fails the scan.
 - `scan` and `retry` schedule one child with one absolute plugin path.
-  `StartError` reports a bad plugin path, Busy, Quarantined or worker launch
-  failure. `retry` is the explicit override for a quarantined path.
+  `StartError` reports `PluginPath`, `Busy`, `Quarantined` or
+  `WorkerStart`. `retry` is the explicit override for a quarantined path.
   `status`, `quarantine_reason` and `cancel` expose state without performing
   child I/O. Lookups are O(log paths). Cancelling an active scan wins against
   a pending result and leaves existing quarantine intact. At timeout,
@@ -24,25 +25,28 @@ its own worker. These operations belong off the audio callback.
   before reaping the direct child. `child_pid` exposes the active child ID
   for diagnostics.
 - `Status` is Running, Cancelling, Succeeded, Cancelled or Quarantined.
-  `Failure` names timeout, crash signal, exit code, `Output` overflow (Stdout
-  or Stderr), bad manifest, sandbox setup failure, spawn error or process I/O. The child prints
-  exactly one JSON `Manifest` with vendor, name, `Format` (VST3, CLAP, LV2),
-  UID, version and `Parameter` entries. Parameter IDs are unique and
-  finite values must satisfy min <= default <= max. Parsing and collection
+  `Failure` reports `Timeout`, `Crash`, `BadExit`, `OutputOverflow`
+  (`Output::Stdout` or `Stderr`), `BadManifest`, `SandboxSetup`,
+  `Changed`, `StartChild` or `ProcessIo`. The child prints exactly one
+  JSON `Manifest` with `vendor`, `name`, `Format` (`Vst3`, `Clap`,
+  `Lv2`), `uid`, `version` and `parameters`. Each `Parameter` has a unique
+  `id` and finite values with `min <= default <= max`. Parsing and collection
   are O(output bytes), subject to byte limits.
 
 ## Sandbox
 
-The trusted launcher starts in a fresh private directory with an empty
-environment. It closes inherited descriptors above the standard streams,
+The trusted launcher starts in a fresh mode-0700 private directory with
+an empty environment. The mode is explicit under an ordinary umask. It closes inherited descriptors above the standard streams,
 sets no-new-privileges and disables core dumps. The scanner receives null
 stdin, the manifest pipe on stdout and a bounded diagnostics pipe on stderr.
 Only fixed `LANG=C`, `LC_ALL=C` and `TMPDIR=.` values enter the scanner
 environment. The launcher replaces itself with the scanner after setup.
 
-`sandbox::Config` holds the launcher, trusted library paths and
-`ResourceLimits`. Defaults are 2 GiB address space, five CPU seconds,
-64 open files, 32 MiB per file and 32 processes per Linux user. Existing
+`sandbox::Config` holds the `launcher`, trusted `library_paths` and
+`resources`. `Config::system` selects existing system library paths.
+`ResourceLimits` defaults are `address_space_bytes` 2 GiB, `cpu_seconds`
+5, `open_files` 64, `file_size_bytes` 32 MiB and `processes` 32 per
+Linux user. `launcher_main` is the entrypoint of the bundled binary. Existing
 lower limits take precedence. Linux may exempt privileged callers from
 the per-user process cap. The separate supervisor wall timeout still applies.
 
@@ -53,17 +57,30 @@ reported for an older ABI lacking some requested rights. If Landlock is
 unavailable, the scanner runs with the remaining safeguards and a clear
 Unavailable filesystem status. A seccomp filter denies socket creation
 and reports whether it was applied. It also prevents the child from changing
-its process group or session. These are separate capabilities, and the
-report can show different enforcement states for each.
+its process group or session. Each capability has an `Enforcement`
+state of `Unverified`, `Applied`, `Partial` or `Unavailable`.
 
 `Supervisor::result` returns a `Completion` with the terminal status and a
-`sandbox::Report`. The report carries `AppliedLimits`, the Landlock ABI
-when known, `Enforcement` states, and any failed setup `Stage`. An early
-launch failure or cancellation may leave capabilities Unverified.
+`sandbox::Report`. The report carries `AppliedLimits`, the `landlock_abi`
+when known, `Enforcement` for `filesystem` and
+`network`, and `setup_error` for a failed `Stage`. It also reports
+`no_new_privileges`, `descriptors_closed`, `environment_scrubbed`,
+`private_working_directory`, `core_dumps_disabled` and
+`process_limit_enforced`. Setup `Stage` values are `Arguments`, `Paths`,
+`Descriptors`, `NoNewPrivileges`, `CoreDumps`, `Resources` and
+`Filesystem`. An early launch failure or cancellation may leave
+capabilities Unverified.
 `ScanQueue::scan_result` exposes live completions and `child_pid` exposes
 the running child, when present. Previously persisted queue results have
 no live sandbox report. Setup work scales with the descriptors and
 configured paths. No sandbox work runs on the audio callback.
+
+`run_sandboxed` gives trusted host components the same supervised execution
+with host-constructed OS arguments. An optional path and hash cause a
+verified artifact to be staged outside the working directory and appended
+as one argv item. It returns `Execution` with bounded `stdout` and `stderr`,
+exit `status`, `failure` and the `sandbox` report. This call blocks and
+takes O(arguments + artifact inspection + captured output).
 
 ## Discovery and queue
 
@@ -74,18 +91,24 @@ configured paths. No sandbox work runs on the audio callback.
   moduleinfo. The SHA-256 VST3 identity includes relative paths and file
   contents across the complete bundle. CLAP identity uses the single file. Directory walking and hashing cost O(visited entries +
   bytes read + candidates log candidates). The caller supplies depth, entry,
-  file-byte and manifest-byte bounds. `discovery::Error` reports depth,
-  total entries, size, malformed moduleinfo or path-specific I/O.
+  file-byte and manifest-byte bounds (`max_depth`, `max_entries`,
+  `max_file_bytes` and `max_moduleinfo_bytes`). `discovery::Error`
+  reports `Depth`, `Entries`, `TooLarge`, `InvalidModuleInfo`, path-specific
+  `Io`, `UnsafeEntry`, `Changed` or `IncompleteBundle`.
   `decode_moduleinfo` requires a JSON object and returns
   `ModuleInfoError::TooLarge` or Invalid. It rejects over-limit data before
-  parsing in O(1), otherwise costs O(input bytes).
+  parsing in O(1), otherwise costs O(input bytes). `inspect_vst3` returns
+  `BundleContents` with the module, bundle, hash, `total_bytes` and
+  moduleinfo. `open_directory` opens an absolute directory without following
+  symlinks, with work proportional to path components.
 - `queue::ScanQueue::new` pairs the supervisor with queue `Limits`. Limits
-  cover resident jobs, attempts per hash, base and capped backoff, and a
-  batch child-start budget. `submit` takes a path and content hash, returns
+  are supplied through `max_jobs`, `max_attempts`, `initial_backoff_ms`,
+  `max_backoff_ms` and `batch_attempt_budget`. `submit` takes a path and
+  content hash and returns
   `Submit` (Accepted, AlreadyKnown, Quarantined, Busy, Full or InvalidPath),
   and performs no disk I/O. A changed hash replaces the attempt state once
   the old scan is idle. `status` yields `QueueStatus` including Waiting,
-  Running, Succeeded, Quarantined, Cancelled or StartFailed. Submission and
+  Running, Succeeded, Quarantined, Cancelled, Changed or StartFailed. Submission and
   status are O(log jobs). `poll` consumes an injected monotonic millisecond
   clock, harvests a result and starts at most one job in O(waiting jobs × log
   jobs). Crash and timeout retries use capped exponential backoff. Other
@@ -106,25 +129,28 @@ and O(manifest bytes + jobs log jobs), respectively.
 and `SavedStatus` (Waiting, KnownGood or Quarantined). `FILE_NAME` is
 `scanner-state.json`, version 1. `MAX_STATE_BYTES` is 1 MiB.
 `Snapshot::decode` validates version and record contents. `load` returns a
-`Loaded` snapshot with an optional `Warning`. Corrupt and future-version
+`Loaded` snapshot with an optional `warning` (`Warning`), including
+the `reason` and `preserved_path`. Corrupt and future-version
 files are renamed alongside the active file with a `.corrupt` suffix and
 load as empty. `save` syncs a private same-directory temp file, renames it
-and syncs the directory. `Invalid` identifies over-limit, malformed,
-unsupported-version or invalid-entry data. `state::Error` separates those
-errors from I/O. Encoding and decoding cost O(bytes + entries log entries).
+and syncs the directory. `Invalid` identifies `TooLarge`, `Malformed`,
+`Version` or `InvalidEntry`. `state::Error` separates invalid data from
+`Io` errors. Encoding and decoding cost O(bytes + entries log entries).
 Rare platform-specific I/O kinds serialize as Other.
 
 Tests use a fake scanner and empty or tiny fixture bundles. The cloud
 runner verified resource limits, descriptor cleanup and network denial.
 It reported Landlock unavailable, so actual filesystem-denial assertions
 require a Linux runner with Landlock support. Real VST3, CLAP and LV2
-loading, launcher packaging, trust of bundle updates between discovery
-and scan, and the Control API for scanner status remain open.
+loading, launcher packaging and the Control API for scanner status remain
+open.
 
-Verified queue dispatch stages the exact module and bundle bytes read for
-hashing in a private artifact directory. The sandbox scans that staged input.
+`Supervisor::retry_verified` and verified queue dispatch stage the exact
+module and bundle bytes read for hashing in a private artifact directory.
+The sandbox scans that staged input.
 If the fingerprint differs from the submitted hash, the queue reports Changed
 and saves no result for the stale identity. Discovery skips symlinked
-moduleinfo files. Reconcile removes missing non-running entries. Queue snapshots
+moduleinfo files. `ScanQueue::reconcile` removes missing non-running
+entries in O((candidates + jobs) log(candidates + jobs + 2)) time. Queue snapshots
 retain pending order, consult completed children before saving, and spend the
 state file budget on waiting and quarantined entries before known-good caches.
