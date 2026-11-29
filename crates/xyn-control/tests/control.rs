@@ -1573,14 +1573,14 @@ fn manifested_units_normalize_before_engine_apply_and_preserve_instance_isolatio
     for (track, instance, id, display, normalized) in [
         (DRUMS, SNARE, "threshold", "-24 dB", 0.5),
         (DRUMS, SNARE, "ratio", "5:1", 0.5),
+        (DRUMS, SNARE, "ratio", "2.7:0.3", 1.0),
+        (DRUMS, SNARE, "ratio", "9:1", 1.0),
         (DRUMS, SNARE, "attack", "10ms", 0.5),
         (DRUMS, SNARE, "attack", "0.01 s", 0.5),
         (DRUMS, SNARE, "mix", "100 %", 1.0),
         (BASS, BASS_FX, "frequency", "20 Hz", 0.0),
         (BASS, BASS_FX, "frequency", "20kHz", 1.0),
         (BASS, BASS_FX, "q", "1.5", 0.5),
-        (DRUMS, SNARE, "ratio", "2.7:0.3", 1.0),
-        (DRUMS, SNARE, "ratio", "9:1", 1.0),
         (BASS, BASS_FX, "transpose", "6 st", 0.75),
         (BASS, ROUTE_A, "threshold", "-48db", 0.0),
     ] {
@@ -1806,5 +1806,48 @@ fn transaction_resolves_display_values_against_new_instances_in_the_staged_proje
                 matches!(observed.borrow().last(), Some(Command::FxSetParam(args)) if args.value == 0.5)
             );
         }
+    }
+}
+
+#[test]
+fn positional_checkpoints_cannot_replace_live_projects() {
+    use xyn_control::storage::RootedProjectStore;
+    let root = TestDirectory::new();
+    fs::create_dir(&root.0).unwrap();
+    let mock = MockEngine::default();
+    let restored = mock.restored.clone();
+    let mut session =
+        Session::new(mock).with_project_store(RootedProjectStore::new(&root.0).unwrap());
+    applied(
+        invoke(
+            &mut session,
+            "track",
+            "track.create",
+            json!({"trackId":DRUMS,"name":"Kick"}),
+        ),
+        1,
+    );
+    let before = invoke(&mut session, "get", "project.get", json!({}));
+    for (version, project) in [(1, json!([{}, {}])), (2, json!([{}, {}, {}, {}]))] {
+        fs::write(
+            root.0.join("array.json"),
+            json!({"schemaVersion":version,"project":project}).to_string(),
+        )
+        .unwrap();
+        failed(
+            invoke(
+                &mut session,
+                &format!("open-{version}"),
+                "project.open",
+                json!({"path":"array.json"}),
+            ),
+            ErrorCode::LoadFailed,
+            1,
+        );
+        assert_eq!(
+            invoke(&mut session, "get", "project.get", json!({})),
+            before
+        );
+        assert!(restored.borrow().is_empty());
     }
 }

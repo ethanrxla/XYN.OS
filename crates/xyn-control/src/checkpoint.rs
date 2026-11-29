@@ -36,6 +36,12 @@ pub(crate) fn encode(project: &Project) -> Result<Vec<u8>, Error> {
 pub(crate) fn decode(bytes: &[u8]) -> Result<Project, Error> {
     check_size(bytes)?;
     let checkpoint: Checkpoint<'_> = serde_json::from_slice(bytes).map_err(load_error)?;
+    if !checkpoint.project.get().starts_with('{') {
+        return Err(error(
+            ErrorCode::LoadFailed,
+            "project must be a JSON object",
+        ));
+    }
     let project = match checkpoint.schema_version {
         1 => Project::from(
             serde_json::from_str::<ProjectV1>(checkpoint.project.get()).map_err(load_error)?,
