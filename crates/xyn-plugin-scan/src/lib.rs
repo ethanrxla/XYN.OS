@@ -530,14 +530,14 @@ pub fn run_sandboxed(
         let program = program
             .canonicalize()
             .map_err(|e| Failure::StartChild(e.kind()))?;
-        let work = tempfile::tempdir().map_err(|e| Failure::StartChild(e.kind()))?;
+        let work = private_tempdir()?;
         let mut args = args.to_vec();
         let staged = artifact
             .map(|(path, expected)| {
                 if !valid_path(path) {
                     return Err(Failure::Changed);
                 }
-                let dir = tempfile::tempdir().map_err(|e| Failure::StartChild(e.kind()))?;
+                let dir = private_tempdir()?;
                 let (path, hash) =
                     discovery::stage(path, dir.path()).map_err(|_| Failure::Changed)?;
                 if hash != expected {
