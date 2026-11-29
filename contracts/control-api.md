@@ -154,7 +154,9 @@ Preview runs the real transaction's staging, normalization, validation and
 size checks against a copy, including preparing the prospective journal
 record when a project file is attached. Staging takes O(model bytes + input bytes + sum
 of edit costs), and the diff takes O(model bytes + map lookups). Failed
-validation returns the transaction's error inside the preview result. Engine
+validation returns the transaction's error inside the preview result. An
+absent or empty `commands` array returns a forecast with `wouldApply: false`,
+an empty diff and `INVALID_ARGUMENT`. Engine
 acknowledgment and journal I/O take place only during application. Preview
 leaves the active model, revision, history, journal and mutation receipts
 untouched. CLI examples include `xyn run --dry-run edit.xyn`,

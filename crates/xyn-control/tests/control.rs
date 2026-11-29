@@ -3682,3 +3682,21 @@ fn preview_matches_generated_transactions_and_leaves_session_untouched() {
     let refusal = session.dispatch(stale);
     assert_eq!(reply.result.unwrap()["error"], json!(refusal.error));
 }
+
+#[test]
+fn preview_without_commands_returns_a_typed_forecast() {
+    let mut session = Session::new(MockEngine::default());
+    let mut request = tool_request(
+        "empty-preview".into(),
+        "project.preview".into(),
+        json!({}),
+        None,
+    );
+    request.transaction_id = Some("preview".into());
+    let reply = session.dispatch(request);
+    assert_eq!(reply.status, Status::Applied);
+    let forecast = reply.result.unwrap();
+    assert_eq!(forecast["wouldApply"], false);
+    assert_eq!(forecast["error"]["code"], "INVALID_ARGUMENT");
+    assert_eq!(forecast["diff"]["total"], 0);
+}
