@@ -1,4 +1,4 @@
-# Codex 1 prompt chain
+# Codex 1 prompt chain (01 to 36)
 
 Run these prompts in order, one after the other, without waiting for Ethan between them: 01, then 02, and so on to 14, with 04a between 04 and 05. Then chain 2 in the blocks below. If Codex 1 runs out of limits, Codex 2 picks up the first unfinished prompt from this folder. Your first prompt still applies (project goal, Control API scope, engineering rules, agent memory, never push to main, never merge).
 
@@ -12,12 +12,27 @@ Run these prompts in order, one after the other, without waiting for Ethan betwe
 | E | high | 20, 22, 23 | done |
 | E2 | high | 23a | done |
 | F | medium | 24, 25, 26 | done |
-| G | high | 27 | running |
-| G2 | high | 27b | after G |
+| G | high | 27 | done |
+| G2 | high | 27b | done |
+| H | xhigh | 28, 29 | next |
+| I | high | 30, 31, 32, 33 | not started |
+| J | medium | 34, 35, 36 | not started |
 
-Chain 3 (added 2026-11-29) runs D, then E, then E2, then F. Block G (27) is Ethan's decision on the rejected-render report from #40, two new All Notes Off fixes on #41 and two test-signal fixes on #51. G2 (27b) is a Devin finding on 27's first fix, added after G started. E2 (23a) fixes Devin's findings on #38, #40 and #41 at high effort before the medium block. Block C (20 alone) is folded into E as its first prompt, so the effort order is xhigh, then high, then medium with no switching back. 21 is a new crate cut from `main` and needs nothing from 20, so it can run first. In chain 3, go by the block table, not the file numbers: 21 runs before 20. 22 needs both 20's media fixes and 21's renderer, and 23 to 26 each build on the one before.
+Chain 3 (added 2026-11-29) runs D, then E, then E2, then F. Block G (27) is Ethan's decision on the rejected-render report from #40, two new All Notes Off fixes on #41 and two test-signal fixes on #51. G2 (27b) is a Devin finding on 27's first fix, added after G started.
 
-Run every prompt in a block back to back, then stop at the end of the block so Ethan can set the effort for the next one. Never pause mid-block for effort. 15a and 15b stay on `codex/c1-xyn-cli` (draft PR #20). 16 to 19 are new crates on their own stack cut from `main`, so they don't wait on the Control API PRs. Chain 3's crates are `xyn-render`, `xyn-midi-sched` and `xyn-test-signals`, plus the contracts for Codex 1's media crates. Codex 2 owns `xyn-model`, `xyn-protocol`, `xyn-control`, `xyn-script`, `xyn-cli` and `xyn-tui` from its own chain, except for the 15a and 15b fixes. Codex 3 owns `xyn-recall`, `xyn-trace` and `xyn-plugin-scan`, and Claude owns `spikes/maolan`. Don't edit those outside 15a and 15b.
+Chain 4 (added 2026-11-29) is blocks H to J, run in file order. 28 is cut from `origin/codex/c1-contracts` (the end of chain 3) with `origin/main` merged in; each later prompt is cut from the one before. New crates `xyn-take` and `xyn-sampler`; changes to `xyn-media` and `xyn-render`. Generated tones only.
+
+- 28: crash-safe take writer: RT ring, RF64, periodic commits, discontinuities, atomic publish, crash salvage.
+- 29: sampler voices: zones, trim, reverse, pitch, AHDSR, voice pool, stealing without clicks.
+- 30: live waveform peaks while a take records, reused as the cache at finish.
+- 31: onset detection and slicing into sampler zones.
+- 32: sampler instrument tracks in the offline renderer.
+- 33: export loop region, tail until silent, and stems, published all-or-nothing.
+- 34: metronome and count-in, monitor-only.
+- 35: Codex Cloud benchmarks for chain 4.
+- 36: contracts and READMEs for chain 4. E2 (23a) fixes Devin's findings on #38, #40 and #41 at high effort before the medium block. Block C (20 alone) is folded into E as its first prompt, so the effort order is xhigh, then high, then medium with no switching back. 21 is a new crate cut from `main` and needs nothing from 20, so it can run first. In chain 3, go by the block table, not the file numbers: 21 runs before 20. 22 needs both 20's media fixes and 21's renderer, and 23 to 26 each build on the one before.
+
+Run every prompt in a block back to back, then stop at the end of the block so Ethan can set the effort for the next one. Never pause mid-block for effort. 15a and 15b stay on `codex/c1-xyn-cli` (draft PR #20). 16 to 19 are new crates on their own stack cut from `main`, so they don't wait on the Control API PRs. Chain 3's crates are `xyn-render`, `xyn-midi-sched` and `xyn-test-signals`, plus the contracts for Codex 1's media crates. Chain 4 adds `xyn-take` and `xyn-sampler`. Codex 2 owns `xyn-model`, `xyn-protocol`, `xyn-control`, `xyn-script`, `xyn-cli` and `xyn-tui` from its own chain, except for the 15a and 15b fixes. Codex 3 owns `xyn-recall`, `xyn-trace`, `xyn-plugin-scan` and `xyn-plugin-lab`, and Claude owns `spikes/maolan`. Don't edit those outside 15a and 15b.
 
 ## How to run the chain
 
