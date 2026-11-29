@@ -29,7 +29,7 @@ Chain 3 (added 2026-11-29) is blocks F to H, run in file order. 14 is cut from `
 - 18: Lab measurements from captured buffers: measured versus reported latency, NaN and DC checks, tails, bypass null.
 - 19: validator runner for pluginval and the VST3 validator, sandboxed, with typed options and parsed reports.
 - 20: Trace latency and xrun stats from recorded `pw-top` and profiler output, attributed to a cycle, never "caused by".
-- 20a: Ethan's decision on two #45 findings: revoke stops capture without waiting on a stuck save, and a grant that expires mid-save leaves nothing published.
+- 20a: urgent sandbox fix (scans quarantined under a normal umask, #61), then Ethan's decision on two #45 findings: revoke stops capture without waiting on a stuck save, and a grant that expires mid-save leaves nothing published.
 - 21: Recall timeline view model, with "send to sampler" returning what `asset.register` needs.
 - 22: valid-destination query for Patch drags.
 - 23: contracts for chain 3.

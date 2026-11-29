@@ -1,8 +1,20 @@
 Effort: high (block G2, prompt 20a)
 
-# 20a: Recall stops listening on time (two #45 findings, Ethan's decision)
+# 20a: scanner sandbox under a normal umask (urgent, #61), then Recall stops listening on time (two #45 findings)
 
-Branch: `codex/c3-recall-consent`, cut from 20's branch (`codex/c3-trace-stats`), so the fix sits at the stack tip. One commit per item with its test. Push. Never rebase or force-push. Code in `crates/xyn-recall`. Line numbers are at `codex/c3-review-fixes` b3bfbdd.
+Do the sandbox fix first: CI on #61 to #63 stays red until it lands, and every later branch inherits it.
+
+## 0. Scans quarantined under umask 022 (#61, `codex/c3-scan-sandbox`)
+
+Claude reproduced this in the cloud with plain cargo and under Nix: 12 of 15 tests in `crates/xyn-plugin-scan/tests/supervisor.rs` fail on 16, and 14 of 20 on 17. `scan_once` in `crates/xyn-plugin-scan/src/lib.rs` (line 437 at `codex/c3-lab-measure`) makes the child's working directory with `tempfile::Builder::new().prefix("xyn-scan-").tempdir()`, which follows the umask (0755 under 022). The sandbox `Policy` check in `sandbox.rs` (line 205) rejects any working directory with `mode & 0o077 != 0`, so every scan is quarantined as `SandboxSetup(Paths)`. Your container likely runs a stricter umask, which is why your notes say the tests passed.
+
+Fix: create it with `.permissions(std::fs::Permissions::from_mode(0o700))` (Claude tested this; all 15 pass). Check every other directory or file the sandbox requires to be private and do the same, including 17's staging copy (`tempfile::tempdir()` at line 444). Add a test that sets umask 022 for the scan (in a child process or with a scoped umask guard) and asserts the scan succeeds. Run the whole suite under `umask 022` before you push.
+
+Commit on `codex/c3-scan-sandbox`, push, then merge forward in order through `codex/c3-review-fixes`, `codex/c3-lab-measure`, `codex/c3-validator` and `codex/c3-trace-stats`, pushing each. Never rebase or force-push.
+
+## Recall consent (items 1 and 2)
+
+Branch: `codex/c3-recall-consent`, cut from `codex/c3-trace-stats` after item 0 is merged into it, so the fix sits at the stack tip. One commit per item with its test. Push. Code in `crates/xyn-recall`. Line numbers are at `codex/c3-review-fixes` b3bfbdd.
 
 Ethan decided (2026-11-29) that both must be fixed in code, not only documented. Revocation and expiry decide when Recall stops capturing and what it may publish, so these outrank convenience.
 
@@ -16,4 +28,4 @@ Tests (each fails before its fix):
 
 Update `contracts/recall.md` (or wherever 07 documents consent ordering) with the new guarantee: revoke takes effect at the next callback without waiting on I/O, and nothing stays published if consent ended before its rename completed.
 
-Done when the tests pass, the branch is pushed, and the notes file logs the commits. Block H (21) is cut from this branch.
+Done when every test passes under `umask 022`, all six branches are pushed, and the notes file logs the commits. Block H (21) is cut from this branch.
