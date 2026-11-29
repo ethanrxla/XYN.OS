@@ -279,3 +279,38 @@ fn discovery_skips_bundle_symlinks_but_lab_inspection_rejects_them() {
         Err(discovery::Error::UnsafeEntry(_))
     ));
 }
+
+#[test]
+fn registry_rejects_records_that_would_exceed_the_store_budget() {
+    let dir = Dir::new();
+    let mut registry = new_registry();
+    let mut rejected = false;
+    let metadata = Metadata {
+        dependencies: (0..500)
+            .map(|i| format!("{i:03}-{}", "\\\"".repeat(253)))
+            .collect(),
+        ..Metadata::default()
+    };
+    for index in 0..6 {
+        let path = dir.bundle(&format!("Build{index}.vst3"));
+        fs::write(path.join("Contents/x86_64-linux/module.so"), [index]).unwrap();
+        let tick = u64::from(index) * 20;
+        assert!(matches!(
+            registry.register(&path, Format::Vst3, &metadata, tick),
+            Ok(Registration::Pending)
+        ));
+        match registry.register(&path, Format::Vst3, &metadata, tick + 10) {
+            Ok(Registration::Registered(_)) => {}
+            Err(Error::StorageCapacity) => {
+                rejected = true;
+                break;
+            }
+            other => panic!("unexpected registration: {other:?}"),
+        }
+    }
+    assert!(
+        rejected,
+        "expected encoded JSON bytes to consume the store budget"
+    );
+    registry.save(&dir.0).unwrap();
+}

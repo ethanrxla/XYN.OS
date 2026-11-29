@@ -15,7 +15,8 @@ use crate::{BuildRecord, Format, Limits, Registry, label, uid, valid_commit};
 
 const NAME: &str = "lab-builds.json";
 const VERSION: u32 = 1;
-const MAX_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 1024 * 1024;
+pub(super) const EMPTY_BYTES: usize = b"{\"version\":1,\"builds\":[]}".len();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WarningReason {
@@ -108,7 +109,8 @@ impl Registry {
                 // Continue the persisted clock epoch so newest-first ordering is stable.
                 for record in records {
                     registry.tick = registry.tick.max(record.registered_at);
-                    registry.insert(record);
+                    let encoded_bytes = record_bytes(&record);
+                    registry.insert(record, encoded_bytes);
                 }
                 None
             }
@@ -184,6 +186,26 @@ impl Registry {
         File::from(dir).sync_all()?;
         Ok(())
     }
+}
+
+pub(super) fn record_bytes(record: &BuildRecord) -> usize {
+    #[derive(Default)]
+    struct Count(usize);
+
+    impl Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut count = Count::default();
+    serde_json::to_writer(&mut count, record).expect("serializable build record");
+    count.0
 }
 
 struct Capped(Vec<u8>);
