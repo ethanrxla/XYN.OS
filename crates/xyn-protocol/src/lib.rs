@@ -19,6 +19,8 @@ mod routes;
 pub use routes::*;
 mod scope;
 pub use scope::*;
+mod scenes;
+pub use scenes::*;
 mod transport;
 pub use transport::*;
 

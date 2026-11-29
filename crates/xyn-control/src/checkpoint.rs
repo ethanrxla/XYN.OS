@@ -10,7 +10,7 @@ use crate::{
     storage::{MAX_CHECKPOINT_BYTES, MAX_CHECKPOINT_FILE_BYTES},
 };
 
-pub(crate) const SCHEMA_VERSION: u32 = 8;
+pub(crate) const SCHEMA_VERSION: u32 = 9;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +155,23 @@ pub(crate) fn decode_project(mut value: Value, version: u32) -> Result<Project, 
                     }
                 }
             }
+        }
+    }
+    if version < 9 {
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| error(ErrorCode::LoadFailed, "project must be an object"))?;
+        if fields
+            .insert("scenes".into(), serde_json::json!({}))
+            .is_some()
+            || fields
+                .insert("sceneOrder".into(), serde_json::json!([]))
+                .is_some()
+        {
+            return Err(error(
+                ErrorCode::LoadFailed,
+                "legacy project contains session fields",
+            ));
         }
     }
     let project: Project = serde_json::from_value(value).map_err(load_error)?;

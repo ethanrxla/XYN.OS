@@ -26,7 +26,7 @@ pub(super) struct AudioClip {
     pub(super) track_id: String,
     pub(super) asset_sha256: String,
     pub(super) start_sample: u64,
-    offset_samples: u64,
+    pub(super) offset_samples: u64,
     pub(super) length_samples: u64,
     fades: Option<Fades>,
 }
@@ -113,6 +113,7 @@ impl Project {
 
     /// O(log clips). The two halves exactly partition both source and timeline ranges.
     pub(super) fn split_audio(&mut self, args: &AudioClipSplit) -> Result<(), Error> {
+        self.require_unused_session_clip(&args.clip_id)?;
         self.check_fresh_clip(&args.left_clip_id)?;
         self.check_fresh_clip(&args.right_clip_id)?;
         require_space(self.audio_clips.len(), MAX_AUDIO_CLIPS)?;

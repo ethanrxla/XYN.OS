@@ -31,6 +31,10 @@ pub(super) struct Clip {
     pub(super) track_id: String,
     pattern_id: String,
     start_tick: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    offset_ticks: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    length_ticks: Option<u32>,
 }
 
 impl Project {
@@ -125,6 +129,8 @@ impl Project {
             track_id: args.track_id.clone().unwrap_or(source.track_id),
             pattern_id,
             start_tick: Some(args.start_tick),
+            offset_ticks: Some(source.offset_ticks),
+            length_ticks: source.length_ticks,
             bar: None,
         })
     }
@@ -158,9 +164,15 @@ impl Project {
                 track_id: args.track_id.clone(),
                 pattern_id: args.pattern_id.clone(),
                 start_tick: start,
+                offset_ticks: args.offset_ticks.unwrap_or(0),
+                length_ticks: args.length_ticks,
             },
         );
         Ok(())
+    }
+
+    pub(super) fn pattern_ticks(&self, id: &str) -> Result<u32, Error> {
+        Ok(ticks(self.pattern(id)?.steps.len()))
     }
 
     fn pattern(&self, id: &str) -> Result<&Pattern, Error> {
@@ -176,6 +188,13 @@ impl Project {
                 Some((id, length)) if id == clip.pattern_id => length,
                 _ => ticks(self.pattern(&clip.pattern_id)?.steps.len()),
             };
+            let playable = length
+                .checked_sub(clip.offset_ticks)
+                .ok_or_else(|| invalid("clip offset exceeds the pattern"))?;
+            let length = clip.length_ticks.unwrap_or(playable);
+            if length == 0 || length > playable {
+                return Err(invalid("clip length exceeds the pattern bounds"));
+            }
             ranges.push((
                 &clip.track_id,
                 TimelineTime(
@@ -231,6 +250,8 @@ impl Project {
                 track_id: clip.track_id,
                 pattern_id: clip.pattern_id,
                 start_tick: Some(clip.start_tick),
+                offset_ticks: Some(clip.offset_ticks),
+                length_ticks: clip.length_ticks,
                 bar: None,
             })?;
         }
@@ -268,4 +289,8 @@ fn clip_end(start: u32, length: u32) -> Result<u32, Error> {
     start
         .checked_add(length)
         .ok_or_else(|| invalid("clip exceeds the timeline"))
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }

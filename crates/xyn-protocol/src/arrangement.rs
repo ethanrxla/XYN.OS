@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::TICKS_PER_BEAT;
+use crate::{Quantum, TICKS_PER_BEAT};
 
 pub const MAX_TEMPO_POINTS: usize = 128;
 pub const MIN_SAMPLE_RATE: u32 = 8_000;
@@ -172,6 +172,38 @@ impl TempoMap {
 #[serde(deny_unknown_fields)]
 pub struct TempoMapSet {
     pub points: TempoMap,
+}
+
+impl TempoMap {
+    /// O(tempo points). A meter change starts a new beat and bar even when the
+    /// prior meter would place the next boundary later.
+    pub fn session_boundary(&self, tick: u32, quantum: Quantum) -> Option<u32> {
+        if quantum == Quantum::None {
+            return Some(tick);
+        }
+        let points = &self.0;
+        let mut meter = points[0];
+        let mut next_change = None;
+        for point in points.iter().skip(1) {
+            if (point.numerator, point.denominator) == (meter.numerator, meter.denominator) {
+                continue;
+            }
+            if point.tick > tick {
+                next_change = Some(point.tick);
+                break;
+            }
+            meter = *point;
+        }
+        let beat = TICKS_PER_BEAT * 4 / u32::from(meter.denominator);
+        let width = if quantum == Quantum::Bar {
+            beat * u32::from(meter.numerator)
+        } else {
+            beat
+        };
+        let elapsed = u64::from(tick - meter.tick);
+        let end = u64::from(meter.tick) + elapsed.div_ceil(u64::from(width)) * u64::from(width);
+        u32::try_from(next_change.map_or(end, |next| end.min(u64::from(next)))).ok()
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 mod audio;
 mod automation;
 mod mixer;
+mod scenes;
 mod timeline;
 pub(crate) use timeline::generated_note_id;
 
@@ -24,6 +25,8 @@ pub(crate) const MAX_PARAMETERS_PER_EFFECT: usize = 128;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Project {
     tracks: BTreeMap<String, Track>,
+    scenes: BTreeMap<String, scenes::Scene>,
+    scene_order: Vec<String>,
     patterns: BTreeMap<String, timeline::Pattern>,
     clips: BTreeMap<String, timeline::Clip>,
     routes: BTreeMap<String, RouteConnect>,
@@ -63,6 +66,8 @@ impl Default for Project {
                 mixer::DEFAULT_MASTER_ID.into(),
                 Track::new("Master", TrackKind::Master),
             )]),
+            scenes: BTreeMap::new(),
+            scene_order: Vec::new(),
             patterns: BTreeMap::new(),
             clips: BTreeMap::new(),
             routes: BTreeMap::new(),
@@ -162,6 +167,13 @@ impl Project {
             Command::ProjectGet(_)
             | Command::EventsSubscribe(_)
             | Command::SessionRestrict(_)
+            | Command::LaunchSlot(_)
+            | Command::LaunchScene(_)
+            | Command::StopTrack(_)
+            | Command::StopAll(_)
+            | Command::BackToArrangement(_)
+            | Command::SessionGet(_)
+            | Command::SessionCapture(_)
             | Command::NotesInRange(_)
             | Command::ProjectPreview(_)
             | Command::ProjectNew(_)
@@ -207,6 +219,7 @@ impl Project {
                 {
                     return Err(invalid("disconnect incoming and outgoing routes before removing the track"));
                 }
+                self.remove_session_track(&args.track_id)?;
                 self.tracks.remove(&args.track_id);
                 self.remove_track_lanes(&args.track_id);
                 self.clips.retain(|_, clip| clip.track_id != args.track_id);
@@ -340,6 +353,12 @@ impl Project {
             | Command::NoteQuantize(_)
             | Command::NoteTranspose(_)
             | Command::NoteDuplicate(_) => self.edit_notes(command)?,
+            Command::SceneCreate(_)
+            | Command::SceneRemove(_)
+            | Command::SceneRename(_)
+            | Command::SceneReorder(_)
+            | Command::SlotSet(_)
+            | Command::SlotClear(_) => self.edit_scene(command)?,
             Command::PatternDuplicate(args) => self.duplicate_pattern(args)?,
             Command::ClipPlace(args) => self.place_clip(args)?,
             Command::AssetRegister(args) => self.register_asset(args)?,
@@ -528,6 +547,7 @@ impl Project {
         checked.restore_timeline(self.patterns, self.clips)?;
         checked.restore_audio(self.assets, self.audio_clips)?;
         checked.restore_automation(self.automation_lanes)?;
+        checked.restore_scenes(self.scenes, self.scene_order)?;
         Ok(checked)
     }
 

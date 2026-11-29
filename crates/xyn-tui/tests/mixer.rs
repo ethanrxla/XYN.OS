@@ -133,7 +133,7 @@ fn mixer_socket_actions_match_the_same_native_edits() {
         .command("project.save", json!({"path":"new.json"}), None)
         .unwrap();
     let saved: Value = serde_json::from_slice(&fs::read(root.join("new.json")).unwrap()).unwrap();
-    assert_eq!(saved["schemaVersion"], 8);
+    assert_eq!(saved["schemaVersion"], 9);
     assert_eq!(saved["project"]["tracks"][TRACK]["muted"], true);
     remote
         .command("project.open", json!({"path":"new.json"}), None)

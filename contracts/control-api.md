@@ -62,9 +62,9 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. Checkpoint reads and writes allow 2 MiB plus 256 bytes.
 
-Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 8` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
+Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 9` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
-Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 8. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
+Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 9. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
 
 ### Snapshot and delta events
 
@@ -495,3 +495,43 @@ XynScript quick forms emit revision-checked transactions, for example
 `notes Verse transpose(["<note UUID>"], 2)`. The pattern reference can
 be a name or UUID. Note commands and transactions using them allow up to
 384 KiB of request data within the native frame limit.
+
+### Session scenes and launch plans
+
+Schema 9 stores ordered `scenes` and `sceneOrder`. Opening schema 8 adds
+empty scene collections. `scene.create`, `scene.rename`, `scene.remove`
+and `scene.reorder` manage up to 128 rows. Reorder takes a zero-based
+`index`. `slot.set` takes `sceneId`, `trackId` and `content` containing
+`kind: pattern`, `audioClip`, `stop` or `noChange`. Source cells take a
+`patternId` or `clipId`. `slot.clear` removes a cell. Empty cells preserve
+the current track state. Scenes and slot edits participate in transactions,
+history and journal replay.
+
+`session.launchSlot`, `session.launchScene`, `session.stopTrack` and
+`session.stopAll` resolve a `quantum` of `none`, `beat` or `bar` and
+optional `atTick` against the acknowledged transport position. A meter
+change begins a new beat and bar. Tempo-only points affect sample time
+without moving musical boundaries. Plans include the exact tick, elapsed
+sample at the adapter's rate and one atomic source transition per track.
+For the same track and boundary the later acknowledged plan supersedes
+the earlier one. Stop and `session.backToArrangement` cancel later plans
+on affected tracks. A full planning history reserves room for immediate
+stops. The mock acknowledges intent. The engine callback is a control-thread
+boundary and does not select a production playback engine.
+
+`session.get` returns acknowledged overrides effective at `atTick` or the
+last acknowledged transport tick. Launches, stops and return to arrangement
+use the transport capability and writable sessions. They remain outside
+undo and checkpoints. A project switch clears them. The transport event
+payload for an acknowledged launch includes its plan in `session`.
+Planning takes O(tracks + tempo points) plus scheduling, and looking up
+the overrides takes O(tracks × log transitions).
+
+`session.capture` takes a `sinceTick`, optional `untilTick` within the
+acknowledged timeline, and one fresh ID in `clipIds` per nonempty captured
+segment, in track UUID then time order. It copies the elapsed one-shot portion
+of each source into arrangement clips while preserving source offsets and
+without copying plugins. Pattern clips accept optional `offsetTicks` and
+`lengthTicks` within the pattern. Capture is one reversible edit, subject
+to normal arrangement overlap rules, and journal replay stores its resolved
+placement commands. Work is O(transitions + captured clips × model validation).

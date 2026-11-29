@@ -402,14 +402,21 @@ fn journal_io_failure_reports_the_applied_edit_and_requires_a_checkpoint() {
 }
 
 #[test]
-fn schema_three_checkpoint_starts_at_revision_zero_and_saves_as_seven() {
+fn schema_three_checkpoint_starts_at_revision_zero_and_saves_in_current_schema() {
     let folder = Folder::new();
     let mut writer = folder.session();
     seed(&mut writer);
     drop(writer);
     let mut doc: Value = serde_json::from_slice(&fs::read(folder.checkpoint()).unwrap()).unwrap();
     doc["schemaVersion"] = 3.into();
-    for name in ["assets", "audioClips", "tempoMap", "automationLanes"] {
+    for name in [
+        "assets",
+        "audioClips",
+        "tempoMap",
+        "automationLanes",
+        "scenes",
+        "sceneOrder",
+    ] {
         doc["project"].as_object_mut().unwrap().remove(name);
     }
     doc.as_object_mut().unwrap().remove("revision");
@@ -423,7 +430,7 @@ fn schema_three_checkpoint_starts_at_revision_zero_and_saves_as_seven() {
     assert_eq!(open(&mut reopened, "recover-v3").revision, 2);
     save(&mut reopened, "upgrade");
     let saved: Value = serde_json::from_slice(&fs::read(folder.checkpoint()).unwrap()).unwrap();
-    assert_eq!(saved["schemaVersion"], 8);
+    assert_eq!(saved["schemaVersion"], 9);
     assert_eq!(saved["revision"], 2);
     assert_eq!(saved["project"]["tracks"][TRACK]["gainDb"], -9.0);
 }

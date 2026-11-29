@@ -1089,7 +1089,7 @@ fn project_checkpoint_roundtrips_model_and_clears_history_after_restore() {
         0o600
     );
     let document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(document["schemaVersion"], 8);
+    assert_eq!(document["schemaVersion"], 9);
     assert!(document["project"].get("undoDepth").is_none());
 
     applied(invoke(&mut session, "undo", "project.undo", json!({})), 8);
@@ -1352,7 +1352,7 @@ fn schema_v1_project_migrates_to_empty_timeline_and_saves_in_current_schema() {
         1,
     );
     let migrated: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(migrated["schemaVersion"], 8);
+    assert_eq!(migrated["schemaVersion"], 9);
     assert_eq!(migrated["project"]["clips"], json!({}));
     fs::remove_file(file).unwrap();
 }
@@ -2054,7 +2054,7 @@ fn mixer_schema_two_migration_preserves_ids_and_roundtrips_sends() {
     );
     let document: Value =
         serde_json::from_slice(&fs::read(directory.0.join("v3.json")).unwrap()).unwrap();
-    assert_eq!(document["schemaVersion"], 8);
+    assert_eq!(document["schemaVersion"], 9);
     applied(
         invoke(
             &mut session,
@@ -2225,7 +2225,14 @@ fn schema_four_migrates_to_an_empty_audio_arrangement_and_default_tempo() {
     );
     let mut document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     document["schemaVersion"] = 4.into();
-    for field in ["tempoMap", "assets", "audioClips", "automationLanes"] {
+    for field in [
+        "tempoMap",
+        "assets",
+        "audioClips",
+        "automationLanes",
+        "scenes",
+        "sceneOrder",
+    ] {
         document["project"].as_object_mut().unwrap().remove(field);
     }
     fs::write(&file, serde_json::to_vec(&document).unwrap()).unwrap();
@@ -2363,10 +2370,9 @@ fn schema_five_checkpoint_migrates_with_no_automation_lanes() {
     let on_disk = directory.0.join("legacy.json");
     let mut doc: Value = serde_json::from_slice(&fs::read(&on_disk).unwrap()).unwrap();
     doc["schemaVersion"] = 5.into();
-    doc["project"]
-        .as_object_mut()
-        .unwrap()
-        .remove("automationLanes");
+    for field in ["automationLanes", "scenes", "sceneOrder"] {
+        doc["project"].as_object_mut().unwrap().remove(field);
+    }
     fs::write(&on_disk, serde_json::to_vec(&doc).unwrap()).unwrap();
     applied(invoke(&mut session, "open", "project.open", file), 1);
     assert_eq!(

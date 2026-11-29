@@ -82,6 +82,7 @@ pub(crate) fn diff(old: &Value, new: &Value) -> Value {
                     | "assets"
                     | "audioClips"
                     | "automationLanes"
+                    | "scenes"
             ) && let (Some(before), Some(after)) = (
                 before.and_then(Value::as_object),
                 after.and_then(Value::as_object),

@@ -1,3 +1,5 @@
+mod launch;
+
 use std::collections::VecDeque;
 use std::io;
 
@@ -65,6 +67,26 @@ pub trait EngineControl {
         ))
     }
 
+    /// Atomically acknowledge or refuse a session plan. Each listed track
+    /// replaces its existing transition at this boundary. Stop and arrangement
+    /// targets cancel later transitions on that track.
+    fn launch_session(&mut self, _plan: &xyn_protocol::LaunchPlan) -> Result<(), Error> {
+        Err(error(
+            ErrorCode::Unsupported,
+            "engine session launch unavailable",
+        ))
+    }
+
+    /// Project sample rate used for launch planning, off the audio thread.
+    fn session_sample_rate(&self) -> u32 {
+        48_000
+    }
+
+    /// A project switch clears old runtime launch state in the engine.
+    fn restore_open_project(&mut self, snapshot: &Value) -> Result<(), Error> {
+        self.restore_project(snapshot)
+    }
+
     /// Return the currently applied instance latency in samples, off the audio thread.
     /// Adapters with latency-producing plugins must report updated values after application.
     fn plugin_latency_samples(&mut self, _instance: &PluginInstance) -> u32 {
@@ -104,6 +126,7 @@ pub struct Session<E> {
     transport: Option<TransportState>,
     receipts: VecDeque<(Request, Response)>,
     events: Events,
+    launches: launch::LaunchSchedule,
 }
 
 impl<E: EngineControl> Session<E> {
@@ -119,6 +142,7 @@ impl<E: EngineControl> Session<E> {
             transport: None,
             receipts: VecDeque::new(),
             events: Events::default(),
+            launches: launch::LaunchSchedule::default(),
         }
     }
 
@@ -179,6 +203,7 @@ impl<E: EngineControl> Session<E> {
             Command::ProjectGet(_)
                 | Command::MixerLatency(_)
                 | Command::FxParameters(_)
+                | Command::SessionGet(_)
                 | Command::NotesInRange(_)
                 | Command::EventsSubscribe(_)
                 | Command::SessionRestrict(_)
@@ -328,6 +353,9 @@ impl<E: EngineControl> Session<E> {
                 "restrict through the native socket",
             ));
         }
+        if let Command::SessionGet(args) = command {
+            return Ok(Some(self.session_snapshot(args.at_tick)));
+        }
         if let Command::NotesInRange(args) = command {
             if args.cursor.is_some() && request.expected_revision.is_none() {
                 return Err(error(
@@ -413,7 +441,9 @@ impl<E: EngineControl> Session<E> {
         }
         if matches!(command, Command::ProjectNew(_)) {
             let project = Project::default();
-            self.engine.restore_project(&project_payload(&project)?)?;
+            self.engine
+                .restore_open_project(&project_payload(&project)?)?;
+            self.launches = launch::LaunchSchedule::default();
             self.project = project;
             self.active_file = None;
             self.history = History::default();
@@ -421,6 +451,12 @@ impl<E: EngineControl> Session<E> {
             self.events
                 .opened(next, serde_json::json!({"command":"project.new"}));
             return Ok(None);
+        }
+        if command.is_session_launch() {
+            return self.launch(command, next);
+        }
+        if let Command::SessionCapture(args) = command {
+            return self.capture(args, next);
         }
         if let Some(action) = command.transport() {
             if action == TransportCommand::Record {
@@ -530,7 +566,8 @@ impl<E: EngineControl> Session<E> {
                 );
                 session
                     .engine
-                    .restore_project(&project_payload(&recovered.project)?)?;
+                    .restore_open_project(&project_payload(&recovered.project)?)?;
+                session.launches = launch::LaunchSchedule::default();
                 let mut journal = recovered.journal;
                 let mut warning = recovered.warning;
                 if recovered.trim_tail

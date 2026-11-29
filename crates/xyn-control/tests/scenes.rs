@@ -1,0 +1,350 @@
+use proptest::{
+    collection::vec,
+    test_runner::{Config, RngSeed, TestRunner},
+};
+use serde_json::{Value, json};
+use std::{cell::RefCell, rc::Rc};
+use xyn_control::{EngineControl, Session, storage::RootedProjectStore};
+use xyn_protocol::{
+    Command, Error, ErrorCode, LaunchPlan, Response, Status, TransportCommand, TransportState,
+    tool_request,
+};
+
+const TRACK: &str = "00000000-0000-4000-8000-000000000001";
+const SIDE: &str = "00000000-0000-4000-8000-000000000002";
+const PATTERN: &str = "00000000-0000-4000-8000-000000000003";
+const SCENE: &str = "00000000-0000-4000-8000-000000000004";
+const SECOND: &str = "00000000-0000-4000-8000-000000000005";
+const CAPTURE: &str = "00000000-0000-4000-8000-000000000006";
+
+#[derive(Default)]
+struct Engine(Rc<RefCell<Vec<LaunchPlan>>>);
+impl EngineControl for Engine {
+    fn apply(&mut self, _: &Command) -> Result<(), Error> {
+        Ok(())
+    }
+    fn restore_project(&mut self, _: &Value) -> Result<(), Error> {
+        Ok(())
+    }
+    fn apply_transaction(&mut self, _: &[Command]) -> Result<(), (Option<usize>, Error)> {
+        Ok(())
+    }
+    fn launch_session(&mut self, plan: &LaunchPlan) -> Result<(), Error> {
+        assert!(
+            plan.changes
+                .windows(2)
+                .all(|pair| pair[0].track_id < pair[1].track_id)
+        );
+        self.0.borrow_mut().push(plan.clone());
+        Ok(())
+    }
+    fn transport(&mut self, command: TransportCommand) -> Result<TransportState, Error> {
+        let position_ticks = if let TransportCommand::Seek(tick) = command {
+            tick
+        } else {
+            0
+        };
+        Ok(TransportState {
+            position_ticks,
+            ..TransportState::default()
+        })
+    }
+}
+
+fn call(session: &mut Session<Engine>, id: &str, name: &str, args: Value) -> Response {
+    session.dispatch(tool_request(id.into(), name.into(), args, None))
+}
+fn apply(session: &mut Session<Engine>, id: &str, name: &str, args: Value) -> Value {
+    let response = call(session, id, name, args);
+    assert_eq!(response.status, Status::Applied, "{response:?}");
+    response.result.unwrap_or_default()
+}
+
+fn setup(engine: Engine) -> Session<Engine> {
+    let mut session = Session::new(engine);
+    for (id, name, args) in [
+        (
+            "track",
+            "track.create",
+            json!({"trackId":TRACK,"name":"Kick"}),
+        ),
+        (
+            "side",
+            "track.create",
+            json!({"trackId":SIDE,"name":"Bass"}),
+        ),
+        (
+            "pattern",
+            "pattern.create",
+            json!({"patternId":PATTERN,"name":"Verse"}),
+        ),
+        (
+            "scene",
+            "scene.create",
+            json!({"sceneId":SCENE,"name":"One"}),
+        ),
+        (
+            "second",
+            "scene.create",
+            json!({"sceneId":SECOND,"name":"Two"}),
+        ),
+        (
+            "slot",
+            "slot.set",
+            json!({"sceneId":SCENE,"trackId":TRACK,"content":{"kind":"pattern","patternId":PATTERN}}),
+        ),
+        (
+            "stop",
+            "slot.set",
+            json!({"sceneId":SECOND,"trackId":TRACK,"content":{"kind":"stop"}}),
+        ),
+        (
+            "noop",
+            "slot.set",
+            json!({"sceneId":SECOND,"trackId":SIDE,"content":{"kind":"noChange"}}),
+        ),
+    ] {
+        apply(&mut session, id, name, args);
+    }
+    session
+}
+
+#[test]
+fn scene_plan_uses_meter_changes_and_captures_a_partial_play() {
+    let engine = Engine::default();
+    let acknowledged = engine.0.clone();
+    let mut session = setup(engine);
+    apply(
+        &mut session,
+        "map",
+        "tempoMap.set",
+        json!({"points":[
+            {"tick":0,"microsPerQuarter":500000,"numerator":4,"denominator":4},
+            {"tick":250,"microsPerQuarter":250000,"numerator":4,"denominator":4},
+            {"tick":1500,"microsPerQuarter":500000,"numerator":3,"denominator":8}
+        ]}),
+    );
+    let plan = apply(
+        &mut session,
+        "first",
+        "session.launchScene",
+        json!({"sceneId":SCENE,"atTick":251,"quantum":"beat"}),
+    );
+    assert_eq!(plan["tick"], 960);
+    assert_eq!(plan["sample"], 15_125);
+    let stop = apply(
+        &mut session,
+        "scheduled-stop",
+        "session.launchScene",
+        json!({"sceneId":SECOND,"atTick":1000,"quantum":"bar"}),
+    );
+    assert_eq!(stop["tick"], 1500);
+    assert_eq!(stop["changes"].as_array().unwrap().len(), 1);
+    let replace = apply(
+        &mut session,
+        "replacement",
+        "session.launchSlot",
+        json!({
+            "sceneId":SCENE,"trackId":TRACK,"atTick":1500,"quantum":"none"
+        }),
+    );
+    assert_eq!(replace["tick"], 1500);
+    assert_eq!(
+        apply(&mut session, "view", "session.get", json!({"atTick":1500}))["tracks"][TRACK]["target"]
+            ["kind"],
+        "pattern"
+    );
+    apply(
+        &mut session,
+        "back",
+        "session.backToArrangement",
+        json!({"atTick":1750,"trackId":TRACK}),
+    );
+    assert_eq!(
+        apply(
+            &mut session,
+            "arrangement",
+            "session.get",
+            json!({"atTick":1750})
+        )["tracks"],
+        json!({})
+    );
+    assert_eq!(acknowledged.borrow().len(), 4);
+
+    apply(&mut session, "seek", "transport.seek", json!({"tick":1700}));
+    apply(
+        &mut session,
+        "capture",
+        "session.capture",
+        json!({"sinceTick":1600,"clipIds":[CAPTURE]}),
+    );
+    let model = apply(&mut session, "model", "project.get", json!({}));
+    assert_eq!(
+        model["clips"][CAPTURE],
+        json!({"trackId":TRACK,"patternId":PATTERN,
+        "startTick":1600,"offsetTicks":100,"lengthTicks":100})
+    );
+    apply(&mut session, "undo", "project.undo", json!({}));
+    assert!(
+        apply(&mut session, "model", "project.get", json!({}))["clips"]
+            .get(CAPTURE)
+            .is_none()
+    );
+    assert_eq!(
+        apply(&mut session, "live", "session.get", json!({"atTick":1700}))["tracks"][TRACK]["target"]
+            ["kind"],
+        "pattern"
+    );
+}
+
+#[test]
+fn two_hundred_generated_launch_sequences_match_a_reference_schedule() {
+    let mut runner = TestRunner::new(Config {
+        cases: 200,
+        rng_seed: RngSeed::Fixed(0x5859_4e26),
+        failure_persistence: None,
+        ..Config::default()
+    });
+    runner
+        .run(&vec((0u32..8, 0u8..4), 1..32), |operations| {
+            let mut session = setup(Engine::default());
+            let mut reference = [None; 8];
+            for (index, (tick, op)) in operations.into_iter().enumerate() {
+                let id = format!("launch-{index}");
+                match op {
+                    0 => {
+                        apply(
+                            &mut session,
+                            &id,
+                            "session.launchScene",
+                            json!({"sceneId":SCENE,"atTick":tick,"quantum":"none"}),
+                        );
+                        reference[tick as usize] = Some("pattern");
+                    }
+                    1 => {
+                        apply(
+                            &mut session,
+                            &id,
+                            "session.stopTrack",
+                            json!({"trackId":TRACK,"atTick":tick,"quantum":"none"}),
+                        );
+                        reference[tick as usize..].fill(None);
+                        reference[tick as usize] = Some("stop");
+                    }
+                    2 => {
+                        apply(
+                            &mut session,
+                            &id,
+                            "session.backToArrangement",
+                            json!({"trackId":TRACK,"atTick":tick}),
+                        );
+                        reference[tick as usize..].fill(None);
+                        reference[tick as usize] = Some("arrangement");
+                    }
+                    _ => {
+                        apply(
+                            &mut session,
+                            &id,
+                            "session.launchSlot",
+                            json!({"sceneId":SECOND,"trackId":SIDE,"atTick":tick,"quantum":"none"}),
+                        );
+                    }
+                }
+                for tick in 0..8 {
+                    let expected = reference[..=tick]
+                        .iter()
+                        .rev()
+                        .find_map(|value| *value)
+                        .filter(|value| *value != "arrangement");
+                    let state = apply(&mut session, "query", "session.get", json!({"atTick":tick}));
+                    // The live query retains at most the first and latest marker
+                    // of redundant inactive runs. Both mean no session clip plays.
+                    assert_eq!(
+                        state["tracks"][TRACK]["target"]["kind"] == "pattern",
+                        expected == Some("pattern")
+                    );
+                    assert!(state["tracks"].get(SIDE).is_none());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn scenes_are_saved_and_migrated_separately_from_launch_state() {
+    let dir = std::env::temp_dir().join(format!("xyn-scenes-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut session =
+        setup(Engine::default()).with_project_store(RootedProjectStore::new(&dir).unwrap());
+    for (id, route, args) in [
+        (
+            "rename",
+            "scene.rename",
+            json!({"sceneId":SECOND,"name":"Stop"}),
+        ),
+        (
+            "reorder",
+            "scene.reorder",
+            json!({"sceneId":SECOND,"index":0}),
+        ),
+        (
+            "clear",
+            "slot.clear",
+            json!({"sceneId":SECOND,"trackId":SIDE}),
+        ),
+        ("remove", "scene.remove", json!({"sceneId":SECOND})),
+        ("undo", "project.undo", json!({})),
+        (
+            "play",
+            "session.launchScene",
+            json!({"sceneId":SCENE,"quantum":"none"}),
+        ),
+        ("save", "project.save", json!({"path":"session.json"})),
+        (
+            "open",
+            "project.open",
+            json!({"path":"session.json","readOnly":true}),
+        ),
+    ] {
+        apply(&mut session, id, route, args);
+    }
+    let refusal = call(
+        &mut session,
+        "locked",
+        "session.stopAll",
+        json!({"quantum":"none"}),
+    );
+    assert_eq!(refusal.error.unwrap().code, ErrorCode::PermissionDenied);
+    assert_eq!(
+        apply(&mut session, "after", "session.get", json!({}))["tracks"],
+        json!({})
+    );
+    let model = apply(&mut session, "project", "project.get", json!({}));
+    assert_eq!(model["sceneOrder"], json!([SECOND, SCENE]));
+    assert_eq!(model["scenes"][SECOND]["name"], "Stop");
+    let mut legacy: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("session.json")).unwrap()).unwrap();
+    assert_eq!(legacy["schemaVersion"], 9);
+    legacy["schemaVersion"] = 8.into();
+    let fields = legacy["project"].as_object_mut().unwrap();
+    fields.remove("scenes");
+    fields.remove("sceneOrder");
+    std::fs::write(
+        dir.join("legacy.json"),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    apply(
+        &mut session,
+        "legacy",
+        "project.open",
+        json!({"path":"legacy.json"}),
+    );
+    assert_eq!(
+        apply(&mut session, "migrated", "project.get", json!({}))["scenes"],
+        json!({})
+    );
+    drop(session);
+    std::fs::remove_dir_all(dir).unwrap();
+}

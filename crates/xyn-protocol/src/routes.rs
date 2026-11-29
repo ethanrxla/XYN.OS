@@ -4,6 +4,10 @@ use crate::{
     TransportCommand, TransportSeek, TransportSetTempo,
 };
 use crate::{
+    BackToArrangement, LaunchScene, LaunchSlot, SceneCreate, SceneRemove, SceneRename,
+    SceneReorder, SessionCapture, SessionGet, SlotClear, SlotSet, StopAll, StopTrack,
+};
+use crate::{
     NoteAdd, NoteDuplicate, NoteMove, NoteQuantize, NoteRemove, NoteResize, NoteSetVelocity,
     NoteTranspose, NotesInRange, PatternDuplicate,
 };
@@ -107,6 +111,19 @@ routes! {
     NotesInRange(NotesInRange) => "pattern.notesInRange": Read,
     ClipPlace(ClipPlace) => "clip.place": Edit,
     AssetRegister(AssetRegister) => "asset.register": Edit,
+    SceneCreate(SceneCreate) => "scene.create": Edit,
+    SceneRemove(SceneRemove) => "scene.remove": Edit,
+    SceneRename(SceneRename) => "scene.rename": Edit,
+    SceneReorder(SceneReorder) => "scene.reorder": Edit,
+    SlotSet(SlotSet) => "slot.set": Edit,
+    SlotClear(SlotClear) => "slot.clear": Edit,
+    LaunchSlot(LaunchSlot) => "session.launchSlot": Transport,
+    LaunchScene(LaunchScene) => "session.launchScene": Transport,
+    StopTrack(StopTrack) => "session.stopTrack": Transport,
+    StopAll(StopAll) => "session.stopAll": Transport,
+    BackToArrangement(BackToArrangement) => "session.backToArrangement": Transport,
+    SessionGet(SessionGet) => "session.get": Read,
+    SessionCapture(SessionCapture) => "session.capture": Edit,
     AudioClipPlace(AudioClipPlace) => "audioClip.place": Edit,
     AudioClipTrim(AudioClipTrim) => "audioClip.trim": Edit,
     AudioClipSplit(AudioClipSplit) => "audioClip.split": Edit,
@@ -154,6 +171,12 @@ impl Command {
                 | Self::NoteDuplicate(_)
                 | Self::PatternDuplicate(_)
                 | Self::ClipPlace(_)
+                | Self::SceneCreate(_)
+                | Self::SceneRemove(_)
+                | Self::SceneRename(_)
+                | Self::SceneReorder(_)
+                | Self::SlotSet(_)
+                | Self::SlotClear(_)
                 | Self::AssetRegister(_)
                 | Self::AudioClipPlace(_)
                 | Self::AudioClipTrim(_)
@@ -162,6 +185,17 @@ impl Command {
                 | Self::TempoMapSet(_)
                 | Self::AutomationSetPoints(_)
                 | Self::AutomationClear(_)
+        )
+    }
+
+    pub fn is_session_launch(&self) -> bool {
+        matches!(
+            self,
+            Self::LaunchSlot(_)
+                | Self::LaunchScene(_)
+                | Self::StopTrack(_)
+                | Self::StopAll(_)
+                | Self::BackToArrangement(_)
         )
     }
 
@@ -479,6 +513,10 @@ pub struct ClipPlace {
     pub track_id: String,
     pub pattern_id: String,
     pub start_tick: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset_ticks: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length_ticks: Option<u32>,
     /// Zero-based bar number in 4/4.
     pub bar: Option<u32>,
 }

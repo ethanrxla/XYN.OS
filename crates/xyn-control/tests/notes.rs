@@ -301,6 +301,9 @@ fn schema_seven_migration_generates_stable_note_ids() {
     let file = dir.join("fixture.json");
     let mut legacy: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     legacy["schemaVersion"] = 7.into();
+    let project = legacy["project"].as_object_mut().unwrap();
+    project.remove("scenes");
+    project.remove("sceneOrder");
     legacy["project"]["patterns"][PATTERN]["notes"][0]
         .as_object_mut()
         .unwrap()
@@ -334,7 +337,7 @@ fn schema_seven_migration_generates_stable_note_ids() {
         );
         let data: Value =
             serde_json::from_slice(&std::fs::read(dir.join("migrated.json")).unwrap()).unwrap();
-        assert_eq!(data["schemaVersion"], 8);
+        assert_eq!(data["schemaVersion"], 9);
         assert_eq!(
             data["project"]["patterns"][PATTERN]["notes"][0]["noteId"],
             expected

@@ -418,6 +418,66 @@ fn tool(route: &str) -> Value {
             }}}),
             json!(["patternId", "notes"]),
         ),
+        "scene.create" | "scene.rename" => (
+            "Name a session scene",
+            json!({"sceneId":id,"name":label}),
+            json!(["sceneId", "name"]),
+        ),
+        "scene.remove" => (
+            "Remove a scene and its slots",
+            json!({"sceneId":id}),
+            json!(["sceneId"]),
+        ),
+        "scene.reorder" => (
+            "Move a scene to a zero-based row index",
+            json!({"sceneId":id,"index":{"type":"integer","minimum":0}}),
+            json!(["sceneId", "index"]),
+        ),
+        "slot.set" => (
+            "Assign a pattern, audio clip, stop or no-change cell",
+            json!({"sceneId":id,"trackId":id,"content":{"type":"object","required":["kind"],"properties":{
+                "kind":{"enum":["pattern","audioClip","stop","noChange"]},"patternId":id,"clipId":id
+            },"additionalProperties":false}}),
+            json!(["sceneId", "trackId", "content"]),
+        ),
+        "slot.clear" => (
+            "Clear a scene cell",
+            json!({"sceneId":id,"trackId":id}),
+            json!(["sceneId", "trackId"]),
+        ),
+        "session.launchSlot" | "session.launchScene" | "session.stopTrack" | "session.stopAll" => {
+            let mut props = json!({"quantum":{"enum":["none","beat","bar"]},"atTick":{"type":"integer","minimum":0}});
+            let mut required = vec!["quantum"];
+            if matches!(route, "session.launchSlot" | "session.launchScene") {
+                props["sceneId"] = id.clone();
+                required.push("sceneId");
+            }
+            if matches!(route, "session.launchSlot" | "session.stopTrack") {
+                props["trackId"] = id;
+                required.push("trackId");
+            }
+            (
+                "Schedule a quantized session change",
+                props,
+                json!(required),
+            )
+        }
+        "session.backToArrangement" => (
+            "Return one or all tracks to arrangement",
+            json!({"trackId":id,"atTick":{"type":"integer","minimum":0}}),
+            json!([]),
+        ),
+        "session.get" => (
+            "Read acknowledged session overrides at a tick",
+            json!({"atTick":{"type":"integer","minimum":0}}),
+            json!([]),
+        ),
+        "session.capture" => (
+            "Capture acknowledged session playback into arrangement clips",
+            json!({"sinceTick":{"type":"integer","minimum":0},"untilTick":{"type":"integer","minimum":1},
+                "clipIds":{"type":"array","minItems":1,"maxItems":32,"items":id}}),
+            json!(["sinceTick", "clipIds"]),
+        ),
         "asset.register" => (
             "Verify and register a project-relative audio asset",
             json!({"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}, "path":{"type":"string"},
@@ -501,6 +561,7 @@ fn tool(route: &str) -> Value {
             "Place a pattern clip at a tick or zero-based 4/4 bar",
             json!({"clipId": id, "patternId": id, "trackId": id,
                 "startTick": {"type": "integer", "minimum": 0, "maximum": u32::MAX},
+                "offsetTicks":{"type":"integer","minimum":0},"lengthTicks":{"type":"integer","minimum":1},
                 "bar": {"type": "integer", "minimum": 0, "maximum": u32::MAX / (4 * xyn_protocol::TICKS_PER_BEAT)}}),
             json!(["clipId", "patternId", "trackId"]),
         ),
