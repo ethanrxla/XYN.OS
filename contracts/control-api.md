@@ -219,3 +219,16 @@ as well as history replacements. New edits still use the live snapshot
 budget. A checksummed record that exceeds the replay budget or uses an
 unsupported format leaves the journal tail intact and blocks subsequent
 appends. Recovery reports the reason and restores the valid prefix.
+
+Open checks the canonical model against the 2 MiB history budget after migration
+and validation, before restoring the engine or repairing the journal. Read-only
+open follows the same rule. The size check is O(model bytes). An oversized
+migrated model returns `RESOURCE_LIMIT` and leaves its checkpoint and journal
+untouched.
+
+Journal recovery verifies framing and CRC-32 before classifying an oversized
+record as incompatible. Checksum work is O(line bytes) up to twice the record
+limit, which covers two records joined by a damaged newline. A checksum
+mismatch or a line beyond that bound is corrupt. JSON parsing still uses the
+single-record limit. A checksummed oversized record within the checksum bound
+is preserved for recovery.
