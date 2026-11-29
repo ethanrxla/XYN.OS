@@ -146,6 +146,6 @@ The parser records half-open UTF-8 byte spans. It treats compact fractions as du
 The `xyn` client uses the native socket and the current `project.get`
 snapshot. `xyn run` and `xyn -c` dispatch the planner's revision-checked
 request once. REPL undo and redo use `project.undo` and `project.redo` on the
-same live session. Quoted track labels resolve by unique snapshot name.
+same live session. Quoted track references resolve by ID first, then by unique case-sensitive snapshot name.
 For socket selection and the host-supplied bindings format, see the
 [Xyn CLI guide](../crates/xyn-cli/README.md).

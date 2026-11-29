@@ -144,3 +144,8 @@ The mock p95 was below the 50 ms guideline in all three runs.
 - All five review regression cases failed against the original code and passed with the fixes. Duplicate checkpoint fields and map keys are rejected before engine restore. The provisional v1 model budget retains 25 additional bytes for migration, and the measured maximum native envelope is bounded by 960 bytes. Transport is null until acknowledgment. Unquoted aliases use ASCII case-insensitive matching.
 - Rust 1.99.1 passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked` (55 passed, zero failed). The Serde raw JSON feature uses the already-locked serde_json package. The engine trait and frame limit are unchanged.
 - Pending: Claude runs scripts/check. Architect review remains pending. Roll back by reverting the four fix commits in reverse order.
+
+### Chain 15b done
+
+- Branch `codex/c1-xyn-cli`, fixes `de850f0` through `e1f2569`. Seven review regressions failed before the fixes. The locked workspace suite passed 60 tests afterward. Formatting and Clippy with warnings denied passed on Rust 1.99.1.
+- BigDecimal and its new locked dependencies offer MIT-compatible terms. Pending: Claude runs scripts/check.
