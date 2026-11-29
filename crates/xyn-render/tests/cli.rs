@@ -161,10 +161,13 @@ fn clipping_writes_report_and_requires_explicit_override() {
     let fixture = Fixture::new(480, 1.5);
     fails(fixture.command(&["--format", "16"]), "render clipped");
     assert!(!fixture.output.exists());
-    assert!(fixture.report()["clippedSamples"].as_u64().unwrap() > 0);
-    assert_eq!(fixture.report()["clipped"], true);
+    let rejected = fixture.output.with_extension("wav.rejected.json");
+    let report: Value = serde_json::from_slice(&fs::read(&rejected).unwrap()).unwrap();
+    assert!(report["clippedSamples"].as_u64().unwrap() > 0);
+    assert_eq!(report["clipped"], true);
     ok(fixture.command(&["--allow-clip"]));
     assert!(fixture.output.is_file());
+    assert!(!rejected.exists());
 }
 
 #[test]
@@ -272,4 +275,36 @@ fn master_id_defaults_but_track_ids_are_required() {
     doc["tracks"][0].as_object_mut().unwrap().remove("id");
     fixture.set_document(doc);
     fails(fixture.command(&[]), "track requires an id");
+}
+
+#[test]
+fn rejected_render_keeps_the_last_good_pair() {
+    let fixture = Fixture::new(480, 0.125);
+    ok(fixture.command(&[]));
+    let wav = fs::read(&fixture.output).unwrap();
+    let report = fs::read(fixture.report_path()).unwrap();
+    let mut clipped = fixture.document();
+    clipped["tracks"][0]["gain"] = json!(16.0);
+    fixture.set_document(clipped);
+    let rejected = fixture.output.with_extension("wav.rejected.json");
+    fails(fixture.command(&[]), "out.wav.rejected.json");
+    assert_eq!(fs::read(&fixture.output).unwrap(), wav);
+    assert_eq!(fs::read(fixture.report_path()).unwrap(), report);
+    let rejected_report: Value = serde_json::from_slice(&fs::read(&rejected).unwrap()).unwrap();
+    assert_eq!(rejected_report["clipped"], true);
+    fixture.set_document(fixture.document());
+    ok(fixture.command(&[]));
+    assert!(!rejected.exists());
+}
+
+#[test]
+fn rejected_report_destination_cannot_overwrite_plan() {
+    let mut fixture = Fixture::new(480, 0.125);
+    fixture.output = fixture.plan.parent().unwrap().join("out.wav");
+    let plan = fixture.output.with_extension("wav.rejected.json");
+    fs::rename(&fixture.plan, &plan).unwrap();
+    fixture.plan = plan;
+    let bytes = fs::read(&fixture.plan).unwrap();
+    fails(fixture.command(&[]), "collides");
+    assert_eq!(fs::read(&fixture.plan).unwrap(), bytes);
 }
