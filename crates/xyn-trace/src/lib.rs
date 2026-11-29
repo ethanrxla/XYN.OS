@@ -1,5 +1,6 @@
 //! Read-only PipeWire graph snapshots. Numeric IDs are used only to resolve a single dump.
 
+pub mod events;
 pub mod patch;
 mod topology;
 
@@ -298,6 +299,10 @@ impl Graph {
             column: e.column(),
             message: e.to_string(),
         })?;
+        Self::from_objects(&values)
+    }
+
+    fn from_objects(values: &[Value]) -> Result<Self, DumpError> {
         for (index, value) in values.iter().enumerate() {
             let object = Object { index, value };
             if text(&value["type"]).is_none() {
