@@ -104,6 +104,9 @@ pub enum Failure {
     Exec { errno: i32 },
     SandboxSetup,
     Changed,
+    StagingLimit,
+    StagingInvalid,
+    StagingIo(#[serde(with = "state::error_kind")] io::ErrorKind),
     StartChild(#[serde(with = "state::error_kind")] io::ErrorKind),
     ProcessIo(#[serde(with = "state::error_kind")] io::ErrorKind),
 }
@@ -117,6 +120,7 @@ pub enum Status {
     Changed,
     Quarantined(Failure),
     LaunchFailed { errno: i32 },
+    PreparationFailed(Failure),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -133,6 +137,7 @@ pub enum StartError {
     Busy,
     Quarantined(Failure),
     WorkerStart(io::ErrorKind),
+    Stage(Failure),
     Exec { errno: i32 },
 }
 
@@ -150,7 +155,7 @@ struct Active {
     path: PathBuf,
     cancelled: Arc<AtomicBool>,
     pid: Arc<AtomicU32>,
-    expected: Option<discovery::ContentHash>,
+    expected: Option<(discovery::ContentHash, discovery::Limits)>,
 }
 
 #[derive(Debug, Default)]
@@ -229,14 +234,25 @@ impl Supervisor {
         plugin: &Path,
         hash: discovery::ContentHash,
     ) -> Result<(), StartError> {
-        self.start(plugin, true, Some(hash))
+        self.retry_verified_with_limits(plugin, hash, discovery::Limits::default())
+    }
+
+    /// O(path length). Schedule the worker with the inspection limits used
+    /// when discovering the expected artifact.
+    pub fn retry_verified_with_limits(
+        &self,
+        plugin: &Path,
+        expected: discovery::ContentHash,
+        limits: discovery::Limits,
+    ) -> Result<(), StartError> {
+        self.start(plugin, true, Some((expected, limits)))
     }
 
     fn start(
         &self,
         plugin: &Path,
         retry: bool,
-        expected: Option<discovery::ContentHash>,
+        expected: Option<(discovery::ContentHash, discovery::Limits)>,
     ) -> Result<(), StartError> {
         if !valid_path(plugin) {
             return Err(StartError::PluginPath);
@@ -384,6 +400,9 @@ fn publish(
             Ok(None) => Status::Cancelled,
             Err(Failure::Changed) => Status::Changed,
             Err(Failure::Exec { errno }) => Status::LaunchFailed { errno },
+            Err(
+                failure @ (Failure::StagingLimit | Failure::StagingInvalid | Failure::StagingIo(_)),
+            ) => Status::PreparationFailed(failure),
             Err(failure) => {
                 state.quarantine.insert(path.clone(), failure.clone());
                 Status::Quarantined(failure)
@@ -458,6 +477,19 @@ fn nonblocking(pipe: &impl AsFd) -> Result<(), Failure> {
     apply().map_err(|error| Failure::ProcessIo(io::Error::from(error).kind()))
 }
 
+fn staging_failure(error: discovery::Error) -> Failure {
+    match error {
+        discovery::Error::Changed(_) | discovery::Error::IncompleteBundle(_) => Failure::Changed,
+        discovery::Error::Depth(_) | discovery::Error::Entries | discovery::Error::TooLarge(_) => {
+            Failure::StagingLimit
+        }
+        discovery::Error::Io { error, .. } => Failure::StagingIo(error.kind()),
+        discovery::Error::InvalidModuleInfo(_) | discovery::Error::UnsafeEntry(_) => {
+            Failure::StagingInvalid
+        }
+    }
+}
+
 fn private_tempdir() -> Result<tempfile::TempDir, Failure> {
     tempfile::Builder::new()
         .prefix("xyn-scan-")
@@ -487,10 +519,10 @@ fn run(
     let work = private_tempdir()?;
     let staged = attempt
         .expected
-        .map(|expected| {
+        .map(|(expected, inspection)| {
             let dir = private_tempdir()?;
             let (path, hash) =
-                discovery::stage(&attempt.path, dir.path()).map_err(|_| Failure::Changed)?;
+                discovery::stage(&attempt.path, dir.path(), inspection).map_err(staging_failure)?;
             if hash != expected {
                 return Err(Failure::Changed);
             }

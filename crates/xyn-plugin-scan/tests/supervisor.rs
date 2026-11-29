@@ -966,3 +966,46 @@ fn a_changed_input_does_not_use_the_only_child_launch_slot() {
         matches!(queue.status(&good), Some(QueueStatus::Succeeded(_))).then_some(())
     });
 }
+
+#[test]
+fn staging_reports_limits_and_io_instead_of_claiming_content_changed() {
+    let dir = Directory::new();
+    let path = dir.fixture("success");
+    let limit = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    limit.set_len((256 << 20) + 1).unwrap();
+    drop(limit);
+    let scan = supervisor(Duration::from_secs(2));
+    scan.retry_verified(&path, [0; 32]).unwrap();
+    assert_eq!(
+        done(&scan, &path),
+        Status::PreparationFailed(Failure::StagingLimit)
+    );
+    fs::remove_file(&path).unwrap();
+    scan.retry_verified(&path, [0; 32]).unwrap();
+    assert_eq!(
+        done(&scan, &path),
+        Status::PreparationFailed(Failure::StagingIo(std::io::ErrorKind::NotFound))
+    );
+}
+
+#[test]
+fn discovery_and_verified_queue_can_share_an_inspection_limit() {
+    use xyn_plugin_scan::{
+        discovery::{Limits, discover},
+        queue::QueueStatus,
+    };
+    let dir = Directory::new();
+    let path = dir.0.join("shared.clap");
+    fs::write(&path, b"success").unwrap();
+    let limits = Limits {
+        max_file_bytes: 7,
+        ..Limits::default()
+    };
+    let candidates = discover(std::slice::from_ref(&dir.0), limits).unwrap();
+    let mut queue = review_queue().with_inspection_limits(limits);
+    queue.submit(path.clone(), candidates[0].hash);
+    eventually(|| {
+        queue.poll(0);
+        matches!(queue.status(&path), Some(QueueStatus::Succeeded(_))).then_some(())
+    });
+}

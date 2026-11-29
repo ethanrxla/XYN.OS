@@ -28,6 +28,19 @@ pub struct Limits {
     pub max_moduleinfo_bytes: u64,
 }
 
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_depth: 16,
+            max_entries: 4096,
+            max_file_bytes: 256 << 20,
+            max_moduleinfo_bytes: 1 << 20,
+        }
+    }
+}
+
+const MAX_BUNDLE_BYTES: u64 = 512 << 20;
+
 #[derive(Debug)]
 pub struct Candidate {
     pub path: PathBuf,
@@ -351,13 +364,9 @@ fn inspect(
                         File::create_new(stage.join(&relative)).map_err(|e| io_error(&full, e))
                     })
                     .transpose()?;
-                let limit = if stage.is_some() {
-                    limits
-                        .max_file_bytes
-                        .min((512u64 << 20).saturating_sub(total_bytes))
-                } else {
-                    limits.max_file_bytes
-                };
+                let limit = limits
+                    .max_file_bytes
+                    .min(MAX_BUNDLE_BYTES.saturating_sub(total_bytes));
                 let mut prefix = Vec::new();
                 let slot = match relative.to_str() {
                     Some("Contents/Resources/moduleinfo.json") => Some(&mut standard_info),
@@ -453,7 +462,11 @@ pub fn decode_moduleinfo(bytes: &[u8], limit: u64) -> Result<Value, ModuleInfoEr
 
 /// Prepare a bounded private artifact from the exact descriptors used for hashing.
 /// O(bytes + entries log entries). The launcher sees the staged bundle read-only.
-pub(crate) fn stage(path: &Path, destination: &Path) -> Result<(PathBuf, ContentHash), Error> {
+pub(crate) fn stage(
+    path: &Path,
+    destination: &Path,
+    limits: Limits,
+) -> Result<(PathBuf, ContentHash), Error> {
     let parent = path
         .parent()
         .ok_or_else(|| Error::UnsafeEntry(path.into()))?;
@@ -470,17 +483,7 @@ pub(crate) fn stage(path: &Path, destination: &Path) -> Result<(PathBuf, Content
                 .ok_or_else(|| Error::UnsafeEntry(path.into()))?,
         );
         std::fs::create_dir(&staged).map_err(|e| io_error(path, e))?;
-        let contents = inspect(
-            bundle,
-            Limits {
-                max_depth: 16,
-                max_entries: 4096,
-                max_file_bytes: 256 << 20,
-                max_moduleinfo_bytes: 1 << 20,
-            },
-            Some(&staged),
-            path != bundle,
-        )?;
+        let contents = inspect(bundle, limits, Some(&staged), path != bundle)?;
         let relative = path
             .strip_prefix(bundle)
             .map_err(|_| Error::UnsafeEntry(path.into()))?;
@@ -494,7 +497,7 @@ pub(crate) fn stage(path: &Path, destination: &Path) -> Result<(PathBuf, Content
         let file = read_regular(&dir, name, path)?;
         let target = destination.join(name);
         let mut stream = File::create_new(&target).map_err(|e| io_error(path, e))?;
-        let (hash, _) = hash_file(file, path, 256 << 20, Some(&mut stream), |_| {})?;
+        let (hash, _) = hash_file(file, path, limits.max_file_bytes, Some(&mut stream), |_| {})?;
         Ok((target, Sha256::digest(hash).into()))
     }
 }

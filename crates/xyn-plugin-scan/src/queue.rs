@@ -54,6 +54,7 @@ struct Job {
 pub struct ScanQueue {
     supervisor: Supervisor,
     limits: Limits,
+    inspection: crate::discovery::Limits,
     jobs: BTreeMap<PathBuf, Job>,
     waiting: VecDeque<PathBuf>,
     running: Option<PathBuf>,
@@ -67,6 +68,7 @@ impl ScanQueue {
         Self {
             supervisor,
             limits,
+            inspection: crate::discovery::Limits::default(),
             jobs: BTreeMap::new(),
             waiting: VecDeque::new(),
             running: None,
@@ -74,6 +76,12 @@ impl ScanQueue {
             charge_running: false,
             now: 0,
         }
+    }
+
+    /// O(1). Set the limits shared with the caller's discovery pass.
+    pub fn with_inspection_limits(mut self, limits: crate::discovery::Limits) -> Self {
+        self.inspection = limits;
+        self
     }
 
     /// O(log jobs) and memory-only. A different hash discards the old attempt state.
@@ -178,7 +186,10 @@ impl ScanQueue {
                 self.waiting.push_back(path);
                 continue;
             }
-            match self.supervisor.retry_verified(&path, job.hash) {
+            match self
+                .supervisor
+                .retry_verified_with_limits(&path, job.hash, self.inspection)
+            {
                 Ok(()) => {
                     job.status = QueueStatus::Running {
                         attempts: attempts + 1,
@@ -321,6 +332,9 @@ impl ScanQueue {
             Status::Succeeded(manifest) => QueueStatus::Succeeded(manifest),
             Status::Cancelled => QueueStatus::Cancelled,
             Status::Changed => QueueStatus::Changed,
+            Status::PreparationFailed(failure) => {
+                QueueStatus::StartFailed(StartError::Stage(failure))
+            }
             Status::LaunchFailed { errno } => QueueStatus::StartFailed(StartError::Exec { errno }),
             Status::Quarantined(reason) => {
                 if attempts < self.limits.max_attempts
