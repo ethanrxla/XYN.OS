@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "pluginId": "fixture:prism-eq",
+  "displayName": "Prism Fixture EQ",
+  "role": "eq",
+  "compatiblePluginVersions": ["1.0.0"],
+  "instanceScope": "track",
+  "mcpParameterControl": true,
+  "inputs": [
+    {"bus": 0, "name": "Main", "kind": "main", "channels": 2},
+    {"bus": 1, "name": "Auxiliary", "kind": "auxiliary", "channels": 2},
+    {"bus": 0, "name": "Dynamic detector", "kind": "sidechain", "channels": 1}
+  ],
+  "parameters": {
+    "frequency": {"displayName": "Frequency", "unit": "Hz", "min": 20, "max": 20000, "type": "continuous", "conversion": "logarithmic"},
+    "q": {"displayName": "Q", "unit": "unitless", "min": 0.5, "max": 2.5, "type": "continuous", "conversion": "linear"},
+    "transpose": {"displayName": "Tracking offset", "unit": "semitones", "min": -12, "max": 12, "type": "integer", "conversion": "linear"},
+    "gain": {"displayName": "Gain", "unit": "dB", "min": -18, "max": 18, "type": "continuous", "conversion": "linear"}
+  }
+}
