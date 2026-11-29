@@ -64,13 +64,12 @@ fn vbr_fixture(path: &Path) -> u64 {
         .output()
         .unwrap();
     assert!(result.status.success());
-    let frames = String::from_utf8(result.stdout)
+    String::from_utf8(result.stdout)
         .unwrap()
         .trim()
         .parse::<u64>()
         .unwrap()
-        * 1152;
-    frames
+        * 1152
 }
 
 fn cbr_fixture(path: &Path) -> Vec<u8> {
