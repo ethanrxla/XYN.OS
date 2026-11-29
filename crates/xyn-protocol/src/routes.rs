@@ -53,6 +53,7 @@ routes! {
     FxBypass(FxBypass) => "fx.bypass",
     FxRemove(PluginInstance) => "fx.remove",
     FxSetParam(FxSetParam) => "fx.setParam",
+    FxSetParamValue(FxSetParamValue) => "fx.setParamValue",
     FxParameters(PluginInstance) => "fx.parameters",
     RouteConnect(RouteConnect) => "route.connect",
     RouteDisconnect(RouteDisconnect) => "route.disconnect",
@@ -317,4 +318,15 @@ pub struct ClipPlace {
     pub start_tick: Option<u32>,
     /// Zero-based bar number in 4/4.
     pub bar: Option<u32>,
+}
+
+/// Set a parameter from a display value such as `-24 dB` or `5:1`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FxSetParamValue {
+    pub track_id: String,
+    pub instance_id: String,
+    pub parameter_id: String,
+    pub value: String,
+    pub gesture_id: Option<String>,
 }

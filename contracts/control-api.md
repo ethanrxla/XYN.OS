@@ -50,6 +50,7 @@ Rust typed command/event structures are the implementation default; wire schema 
 | `fx.remove` | `trackId`, `instanceId`. Disconnect all plugin input and sidechain routes targeting the instance first. |
 | `fx.parameters` | `trackId`, `instanceId`. Returns the adapter's list of `parameterId` and `name` pairs for that instance. |
 | `fx.setParam` | `trackId`, `instanceId`, `parameterId`, normalized `value` from 0 through 1. |
+| `fx.setParamValue` | `trackId`, `instanceId`, `parameterId`, and display `value` as a string. Requires a matching registered plugin manifest. |
 | `route.connect` | `routeId`, `source`, `destination`. A source is a `device` or `track` port. A destination is a `track`, `plugin`, or `sidechain` port. All carry `channel`; plugin and sidechain ports also carry `instanceId` and `bus`. |
 | `route.disconnect` | `routeId`. Removes one connection. |
 
@@ -123,3 +124,11 @@ A stable Rust property test runs 96 generated edit sequences, with up to 13 rand
 The queue tests count allocations and frees on the measured thread. They cover successful handoffs, full and empty queues with no peer making progress, and control-thread teardown of both queue storage and callback state. A watchdog bounds the liveness test. The pinned queue uses bounded cached-index and atomic operations. The adapter is responsible for ensuring its callback does bounded work without allocation, locks or syscalls.
 
 Run the mock benchmark with `cargo bench -p xyn-control --bench control_latency --locked`. It measures JSON request parsing through acknowledged gain apply on a 16-track model with prefilled history and receipts. Criterion estimates throughput timing, and the benchmark separately prints p50, p95 and p99 across 10,000 individual requests. The mock drains and acknowledges inline. These measurements omit socket I/O, thread scheduling, audio-block waits, devices and plugins.
+
+### Plugin parameter manifests
+
+A version 1 manifest describes a descriptor ID, display name, role, exact compatible plugin versions, track ownership, MCP parameter-control support, input buses and parameters keyed by stable ID. The host registers a manifest with `Session::register_plugin_manifest(manifest, installed_version)`. Registration rejects unknown schema versions, version mismatches and invalid descriptors. Main and auxiliary bus numbers share an input namespace. Sidechains have their own namespace. Bus metadata describes the plugin's declared capabilities. The engine adapter remains responsible for actual port negotiation.
+
+`fx.setParamValue` accepts examples such as `-24 dB`, `5:1`, `100 %`, `2 kHz`, `0.01 s`, `6 st`, and a bare number for a unitless parameter. Suffixes are case-insensitive and may immediately follow the number. Frequencies normalize from Hz and times from ms. Ratios divide two positive finite terms. The manifest gives the display range, continuous or integer type, and linear or positive logarithmic mapping. The session rejects wrong units, invalid ratios, non-finite numbers, wrong types and out-of-range values before converting to normalized values. The engine receives the existing `fx.setParam` command. The display route participates in undo, gesture coalescing and transactions. Unmanifested plugins continue to use normalized `fx.setParam`.
+
+Saved projects store normalized values. The host associates manifests with installed versions at runtime. The CC0-1.0 compressor and EQ fixtures model these declarations for tests. They do not contain plugin binaries.

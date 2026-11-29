@@ -4,12 +4,13 @@ use std::io;
 use serde_json::Value;
 use xyn_protocol::{
     API_VERSION, Command, Error, ErrorCode, MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS,
-    PluginInstance, PluginParameter, Request, Response, Status, Transaction, TransactionCommand,
-    TransportCommand, TransportState, tool_request,
+    PluginInstance, PluginManifest, PluginParameter, Request, Response, Status, Transaction,
+    TransactionCommand, TransportCommand, TransportState, tool_request,
 };
 
 use crate::checkpoint;
 use crate::history::{Gesture, History};
+use crate::manifests::Manifests;
 use crate::project::{MAX_LABEL_CHARS, Project, error};
 use crate::storage::{ProjectStore, validate_path};
 
@@ -74,6 +75,7 @@ pub struct Session<E> {
     engine: E,
     project: Project,
     store: Option<Box<dyn ProjectStore>>,
+    manifests: Manifests,
     revision: u64,
     history: History,
     transport: TransportState,
@@ -86,6 +88,7 @@ impl<E: EngineControl> Session<E> {
             engine,
             project: Project::default(),
             store: None,
+            manifests: Manifests::default(),
             revision: 0,
             history: History::default(),
             transport: TransportState::default(),
@@ -97,6 +100,15 @@ impl<E: EngineControl> Session<E> {
     pub fn with_project_store(mut self, store: impl ProjectStore + 'static) -> Self {
         self.store = Some(Box::new(store));
         self
+    }
+
+    /// Register metadata for the installed descriptor version reported by the host.
+    pub fn register_plugin_manifest(
+        &mut self,
+        manifest: PluginManifest,
+        installed_version: &str,
+    ) -> Result<(), Error> {
+        self.manifests.register(manifest, installed_version)
     }
 
     pub fn dispatch(&mut self, request: Request) -> Response {
@@ -266,6 +278,12 @@ impl<E: EngineControl> Session<E> {
             self.revision = next;
             return Ok(None);
         }
+        let normalized = if let Command::FxSetParamValue(args) = command {
+            Some(self.manifests.normalize(&self.project, args)?)
+        } else {
+            None
+        };
+        let command = normalized.as_ref().unwrap_or(command);
         let mut staged = self.project.clone();
         staged.apply(command)?;
         check_snapshot(&staged)?;
@@ -320,6 +338,13 @@ impl<E: EngineControl> Session<E> {
                 })?;
             let request = tool_request(String::new(), entry.command, entry.args, None);
             let command = Command::decode(&request).map_err(|err| indexed_error(index, err))?;
+            let command = match command {
+                Command::FxSetParamValue(args) => self
+                    .manifests
+                    .normalize(&staged, &args)
+                    .map_err(|err| indexed_error(index, err))?,
+                command => command,
+            };
             if !matches!(
                 command,
                 Command::TrackCreate(_)

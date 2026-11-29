@@ -2,6 +2,19 @@
 
 Run these prompts in order, one after the other, without waiting for Ethan between them: 01, then 02, and so on to 14, with 04a between 04 and 05. If Codex 1 runs out of limits, Codex 2 picks up the first unfinished prompt from this folder. Your first prompt still applies (project goal, Control API scope, engineering rules, agent memory, never push to main, never merge).
 
+## Effort blocks
+
+Ethan sets Codex's reasoning effort once per block, never between prompts. Do not pause to ask for an effort change.
+
+| Block | Effort | Prompts | Status |
+| --- | --- | --- | --- |
+| A | mixed | 01 to 10, with 04a | done |
+| B | high | 11, 12, 13, 14 | next |
+
+Block B runs at high as one block. Each prompt builds on the one before (lexer, parser, lowering, then the CLI that runs scripts), so the order can't change. 11 and 14 alone would be fine at medium, but one setting for the whole block beats switching three times. Run 11 to 14 back to back without stopping.
+
+The effort is also the first line of each prompt file.
+
 ## How to run the chain
 
 1. At the start of each session, fetch, read `docs/agents/codex-1.md` (the notes file) and agent memory, and find the first prompt not marked done there.

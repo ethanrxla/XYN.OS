@@ -14,7 +14,7 @@ pub(crate) const MAX_LABEL_CHARS: usize = 128;
 const MAX_TRACKS: usize = 128;
 const MAX_EFFECTS_PER_TRACK: usize = 32;
 const MAX_ROUTES: usize = 512;
-const MAX_PARAMETERS_PER_EFFECT: usize = 128;
+pub(crate) const MAX_PARAMETERS_PER_EFFECT: usize = 128;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -54,7 +54,7 @@ fn invalid(message: &str) -> Error {
     error(ErrorCode::InvalidArgument, message)
 }
 
-fn validate_label(label: &str) -> Result<(), Error> {
+pub(crate) fn validate_label(label: &str) -> Result<(), Error> {
     if label.trim().is_empty()
         || label.chars().count() > MAX_LABEL_CHARS
         || label.chars().any(char::is_control)
@@ -221,6 +221,12 @@ impl Project {
                 let track = self.track_mut(&args.track_id)?;
                 track.effects.remove(&args.instance_id);
                 track.effect_chain.retain(|id| id != &args.instance_id);
+            }
+            Command::FxSetParamValue(_) => {
+                return Err(error(
+                    ErrorCode::Unsupported,
+                    "display parameter values must be normalized before applying",
+                ));
             }
             Command::FxSetParam(args) => {
                 validate_label(&args.parameter_id)?;
@@ -389,18 +395,17 @@ impl Project {
     }
 
     pub(crate) fn require_instance(&self, instance: &PluginInstance) -> Result<(), Error> {
-        if self
-            .tracks
-            .get(&instance.track_id)
-            .is_some_and(|track| track.effects.contains_key(&instance.instance_id))
-        {
-            Ok(())
-        } else {
-            Err(error(
-                ErrorCode::NotFound,
-                "plugin instance not found on track",
-            ))
-        }
+        self.plugin_id(&instance.track_id, &instance.instance_id)
+            .map(|_| ())
+    }
+
+    /// Resolve the owning track and instance in O(log tracks + log effects).
+    pub(crate) fn plugin_id(&self, track_id: &str, instance_id: &str) -> Result<&str, Error> {
+        self.tracks
+            .get(track_id)
+            .and_then(|track| track.effects.get(instance_id))
+            .map(|effect| effect.plugin_id.as_str())
+            .ok_or_else(|| error(ErrorCode::NotFound, "plugin instance not found on track"))
     }
 
     fn track_mut(&mut self, id: &str) -> Result<&mut Track, Error> {
