@@ -44,3 +44,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - Stable identity and ambiguity handling are documented in `contracts/trace.md`. The planner emits removals first, validates incremental cycle safety, and requires exact source consent for sensitive or unknown sources connected directly to Recall. Observed links are treated as instantaneous. A validated edit may request a positive delay for a future adapter to implement.
 - Pending: Claude runs `scripts/check`, Nix lint and VM validation and opens the stacked draft PR for architect review. Live PipeWire application and delayed-feedback protection were not exercised.
 - Roll back Patch by reverting its notes and implementation commits. The Trace identity fix is a separate commit on the preceding branch.
+
+## Prompt 09 — done
+
+- Branch codex/c3-trace-events. Implementation 6eb5821.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked: 173 passed, 0 failed, 1 ignored.
+- No new dependencies. Raw index updates are amortized constant time plus affected descendants. Exact stable-key diff notifications materialize only affected connected components, with component-size cost. Tests use CC0-1.0 logs and permutations of independent add events within pending capacity.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
