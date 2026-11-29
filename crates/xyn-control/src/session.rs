@@ -305,12 +305,9 @@ impl<E: EngineControl> Session<E> {
             self.commit_edit(staged, None);
             return Ok(self.finish_journal(next, record));
         }
-        let normalized = if let Command::FxSetParamValue(args) = command {
-            Some(self.manifests.normalize(&self.project, args)?)
-        } else {
-            None
-        };
-        let command = normalized.as_ref().unwrap_or(command);
+        let command = &self
+            .manifests
+            .normalize_edit(&self.project, command.clone())?;
         let mut staged = self.project.clone();
         staged.apply(command)?;
         self.check_asset(command)?;
@@ -556,13 +553,10 @@ impl<E: EngineControl> Session<E> {
                 })?;
             let request = tool_request(String::new(), entry.command, entry.args, None);
             let command = Command::decode(&request).map_err(|err| indexed_error(index, err))?;
-            let command = match command {
-                Command::FxSetParamValue(args) => self
-                    .manifests
-                    .normalize(&staged, &args)
-                    .map_err(|err| indexed_error(index, err))?,
-                command => command,
-            };
+            let command = self
+                .manifests
+                .normalize_edit(&staged, command)
+                .map_err(|err| indexed_error(index, err))?;
             if !command.is_reversible() {
                 return Err(indexed_error(
                     index,

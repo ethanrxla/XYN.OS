@@ -268,6 +268,33 @@ fn tool(route: &str) -> Value {
                 json!(["clipId"]),
             )
         }
+        "automation.setPoints" | "automation.clear" => {
+            let target = json!({"oneOf":[
+                {"type":"object","additionalProperties":false,"required":["kind","trackId"],
+                    "properties":{"kind":{"const":"trackGain"},"trackId":id}},
+                {"type":"object","additionalProperties":false,"required":["kind","trackId","instanceId","parameterId"],
+                    "properties":{"kind":{"const":"pluginParameter"},"trackId":id,"instanceId":id,"parameterId":label}}
+            ]});
+            if route == "automation.clear" {
+                (
+                    "Remove an automation lane",
+                    json!({"target":target}),
+                    json!(["target"]),
+                )
+            } else {
+                (
+                    "Replace an automation lane",
+                    json!({"target":target,"curve":{"enum":["step","linear"]},"points":{
+                        "type":"array","minItems":1,"maxItems":256,"items":{
+                            "type":"object","additionalProperties":false,"required":["tick","value"],
+                            "properties":{"tick":{"type":"integer","minimum":0,"maximum":u32::MAX},
+                                "value":{"anyOf":[{"type":"number","minimum":0,"maximum":1},label]}}
+                        }
+                    }}),
+                    json!(["target", "curve", "points"]),
+                )
+            }
+        }
         "tempoMap.set" => (
             "Replace the project tempo and meter map",
             json!({"points":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object",

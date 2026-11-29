@@ -62,9 +62,9 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. It caps file reads and writes at 1 MiB.
 
-Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 5` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
+Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 6` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
-Open rejects corrupt files, unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 5. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
+Open rejects corrupt files, unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 6. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
 
 ### Transport and integration
 
@@ -190,3 +190,25 @@ A writer holds a nonblocking exclusive filesystem lock on `.xyn-locks/<checkpoin
 - Audio clips and tick-based pattern clips share one overlap check per track. Exact rational times let adjacent clips meet without rounding gaps. A tempo edit is refused if it would create an overlap. The check takes O(clips × tempo points + clips log clips), plus map lookups. Split is O(log clips). Both model registries cap their size at 1024 entries.
 
 Schema 5 adds `assets`, `audioClips` and `tempoMap`. Schema 4 migration initializes empty registries and the default tempo map. Historical journal undo and redo records without a model version use schema 4.
+
+### Automation lanes
+
+`automation.setPoints` replaces one lane. Its `target` is
+`{kind:"trackGain",trackId}` or `{kind:"pluginParameter",trackId,instanceId,parameterId}`.
+Supply `curve` (`linear` or `step`) and 1–256 `points` with strictly increasing unsigned
+`tick` positions and normalized numeric `value` in 0–1. Track gain also accepts dB strings
+and normalizes across the −144 to +24 dB fader range. Plugin display strings use the registered
+parameter manifest and its unit conversion. Normalization happens before engine application and
+journaling. `automation.clear` removes a lane by target. All edits work inside transactions and undo.
+Removing a plugin or track removes its lanes in the same edit. Undo restores them.
+
+Snapshots and schema 6 checkpoints store normalized `automationLanes` by target key
+(`gain:<trackId>` or `fx:<instanceId>:<parameterId>`). Schema 5 opens with empty lanes.
+The project supports up to 256 lanes, subject to the snapshot byte limit. Insertion is O(points +
+target lookup), and removal of a track or effect scans the lanes once.
+
+`AutomationCurve::evaluate` holds endpoint values outside the lane, holds the previous value for
+step interpolation, and interpolates normalized values for linear curves. Evaluation takes
+O(log points). `render` evaluates a caller-supplied tick for each block into an equally sized
+buffer in O(blocks log points), with O(1) scratch space and no allocation, locks or syscalls.
+An engine adapter can use this function with its scheduled block ticks.

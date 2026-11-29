@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use xyn_protocol::{
-    Command, Error, ErrorCode, FxSetParam, FxSetParamValue, PLUGIN_MANIFEST_SCHEMA_VERSION,
-    ParameterConversion, ParameterSpec, ParameterType, ParameterUnit, PluginInputKind,
-    PluginManifest,
+    AutomationTarget, AutomationValue, Command, Error, ErrorCode, FxSetParam, FxSetParamValue,
+    MAX_AUTOMATION_POINTS, PLUGIN_MANIFEST_SCHEMA_VERSION, ParameterConversion, ParameterSpec,
+    ParameterType, ParameterUnit, PluginInputKind, PluginManifest,
 };
 
 use crate::project::{MAX_LABEL_CHARS, MAX_PARAMETERS_PER_EFFECT, Project, error, validate_label};
@@ -78,20 +78,92 @@ impl Manifests {
         project: &Project,
         args: &FxSetParamValue,
     ) -> Result<Command, Error> {
-        let plugin_id = project.plugin_id(&args.track_id, &args.instance_id)?;
+        let value = self.normalize_parameter(
+            project,
+            &args.track_id,
+            &args.instance_id,
+            &args.parameter_id,
+            &args.value,
+        )?;
+        Ok(Command::FxSetParam(FxSetParam {
+            track_id: args.track_id.clone(),
+            instance_id: args.instance_id.clone(),
+            parameter_id: args.parameter_id.clone(),
+            value,
+            gesture_id: args.gesture_id.clone(),
+        }))
+    }
+
+    /// O(points × (manifest lookup + display length)); control-thread conversion.
+    pub(crate) fn normalize_edit(
+        &self,
+        project: &Project,
+        command: Command,
+    ) -> Result<Command, Error> {
+        match command {
+            Command::FxSetParamValue(args) => self.normalize(project, &args),
+            Command::AutomationSetPoints(mut args) => {
+                if args.points.is_empty() || args.points.len() > MAX_AUTOMATION_POINTS {
+                    return Err(invalid("automation requires 1–256 points"));
+                }
+                for point in &mut args.points {
+                    let AutomationValue::Display(display) = &point.value else {
+                        continue;
+                    };
+                    let value = match &args.target {
+                        AutomationTarget::TrackGain { .. } => {
+                            let (unit, db) = parse_display(display)?;
+                            let min = f64::from(xyn_model::GainDb::MIN);
+                            let max = f64::from(xyn_model::GainDb::MAX);
+                            if unit != ParameterUnit::Decibels || !(min..=max).contains(&db) {
+                                return Err(invalid(
+                                    "track gain display value must be in dB and within the mixer range",
+                                ));
+                            }
+                            ((db - min) / (max - min)) as f32
+                        }
+                        AutomationTarget::PluginParameter {
+                            track_id,
+                            instance_id,
+                            parameter_id,
+                        } => self.normalize_parameter(
+                            project,
+                            track_id,
+                            instance_id,
+                            parameter_id,
+                            display,
+                        )?,
+                    };
+                    point.value = AutomationValue::Normalized(value);
+                }
+                Ok(Command::AutomationSetPoints(args))
+            }
+            command => Ok(command),
+        }
+    }
+
+    fn normalize_parameter(
+        &self,
+        project: &Project,
+        track_id: &str,
+        instance_id: &str,
+        parameter_id: &str,
+        display: &str,
+    ) -> Result<f32, Error> {
+        let plugin_id = project.plugin_id(track_id, instance_id)?;
         let manifest = self.0.get(plugin_id).ok_or_else(|| {
             error(
                 ErrorCode::Unsupported,
                 "plugin has no compatible manifest; use fx.setParam",
             )
         })?;
-        let spec = manifest.parameters.get(&args.parameter_id).ok_or_else(|| {
+        let spec = manifest.parameters.get(parameter_id).ok_or_else(|| {
             error(
                 ErrorCode::NotFound,
                 "parameter ID not found in plugin manifest",
             )
         })?;
-        let (unit, value) = parse_display(&args.value)?;
+        let (unit, value) = parse_display(display)?;
         if unit != spec.unit {
             return Err(invalid("display unit does not match the plugin parameter"));
         }
@@ -109,13 +181,7 @@ impl Manifests {
                 (value.ln() - spec.min.ln()) / (spec.max.ln() - spec.min.ln())
             }
         };
-        Ok(Command::FxSetParam(FxSetParam {
-            track_id: args.track_id.clone(),
-            instance_id: args.instance_id.clone(),
-            parameter_id: args.parameter_id.clone(),
-            value: value as f32,
-            gesture_id: args.gesture_id.clone(),
-        }))
+        Ok(value as f32)
     }
 }
 
