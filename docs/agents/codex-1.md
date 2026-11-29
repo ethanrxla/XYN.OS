@@ -199,3 +199,9 @@ Reproduced the eight prompt 20 findings on the merged block A/B code. Block E ow
 - Branch `codex/c1-media-fixes`, based on main at `78e39f4`. Eight separate implementation commits from `c762f07` through `1e5efe2` fix MP3 import and waveform length, float WAV framing and clip saturation, final meter windows, and MIDI track duration and metadata validation.
 - Every regression failed before its fix and passed afterward. Rust 1.99.1 passed formatting, Clippy with warnings denied, and 149 locked workspace tests. Four FFmpeg-generated cases ran separately and passed. No new dependencies.
 - Pending: Claude runs scripts/check and opens the draft PR for architect review.
+
+### Chain 22 done
+
+- Branch `codex/c1-render-export`, stacked on chain 20 with chain 21 merged at `82ae984`. Implementation `a24011c` adds the versioned render plan CLI and verified-descriptor import. The CLI verifies hashes on the opened source, confines source resolution to the plan directory, and streams WAV and pre-quantization meter results. The WAV is atomically published after the report. A clipping rejection publishes the report and keeps the WAV staged for cleanup.
+- Output-rate choices are 44.1, 48 and 96 kHz, matching xyn-meter. Rate changes stage float PCM as input to xyn-media's resampler. All dependencies were already locked in the workspace.
+- Rust 1.99.1 formatting, Clippy with warnings denied and 167 locked workspace tests passed, including five new generated CLI fixtures. All four separate FFmpeg tests passed. Pending: Claude runs scripts/check and opens the stacked draft PR for architect review.
