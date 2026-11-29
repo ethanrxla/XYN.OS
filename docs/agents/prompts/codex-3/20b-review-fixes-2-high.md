@@ -6,6 +6,11 @@ Branches: put each fix on the branch its PR lives on, one commit per item with i
 
 Items marked (verified) Claude traced in the code. The rest are Devin's claims: confirm each first, and if one is wrong, skip it and say why in the notes file. Do the red items first.
 
+## Do first: CI regression from 685fe28 (#62, `codex/c3-review-fixes`)
+
+0. (red, verified in GitHub CI) 685fe28 ("Use explicit private modes for verified scan staging") breaks #62. Five `xyn-plugin-scan` supervisor tests fail (`successful_manifest_is_typed_and_complete`, `snapshot_harvests_child_success_even_before_polling` and three `sandbox_*` tests), each as `Quarantined(BadExit { code: 126 })`, so the scanner exec failed. The staged bundle now sits in a 0700 dir from `private_tempdir()`. It passes in Claude's cloud only because that runs as root and skips permission checks. CI runs unprivileged, and there the sandboxed scanner (unshare and Landlock) can't traverse or exec from the staged dir. 2c69631 was green.
+   Keep the staging dir private, and make sure the sandboxed scanner can still read and exec what it needs (for example make the dir owned by and private to the user the scanner runs as, or give Landlock explicit read and execute rights on it; say which and why). Add a test that covers the unprivileged path: run it as non-root, or skip loudly with a reason when the test runs as root, so a root-only pass can't hide it. Fix on `codex/c3-review-fixes`, then merge forward with the rest. Item 6 below (exec failures reported as the plugin's `BadExit`) is the same failure seen from the other side; do it right after.
+
 ## #59 `codex/c3-lab-builds`
 
 1. (red, verified) `inspect_vst3` parses only `Contents/moduleinfo.json`. The standard VST3 location is `Contents/Resources/moduleinfo.json`, so standard bundles stay Pending forever. This matters for RXLA builds. Parse `Resources` first, fall back to the legacy path with a fixed precedence, and include both in the digest.
