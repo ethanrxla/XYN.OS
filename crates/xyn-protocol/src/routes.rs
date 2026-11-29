@@ -1,7 +1,7 @@
 use crate::{
     AssetRegister, AudioClipFade, AudioClipPlace, AudioClipSplit, AudioClipTrim, AutomationClear,
-    AutomationSetPoints, Error, ErrorCode, Request, TempoMapSet, TransportCommand, TransportSeek,
-    TransportSetTempo,
+    AutomationSetPoints, Error, ErrorCode, Request, Subscribe, TempoMapSet, TransportCommand,
+    TransportSeek, TransportSetTempo,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -53,6 +53,7 @@ macro_rules! routes {
 
 routes! {
     ProjectGet(ProjectGet) => "project.get",
+    EventsSubscribe(Subscribe) => "events.subscribe",
     MixerLatency(Empty) => "mixer.latency",
     ProjectSave(ProjectFile) => "project.save",
     ProjectOpen(ProjectOpen) => "project.open",

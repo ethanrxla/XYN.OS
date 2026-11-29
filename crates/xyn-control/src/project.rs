@@ -159,6 +159,7 @@ impl Project {
     pub(crate) fn apply(&mut self, command: &Command) -> Result<(), Error> {
         match command {
             Command::ProjectGet(_)
+            | Command::EventsSubscribe(_)
             | Command::MixerLatency(_)
             | Command::ProjectSave(_)
             | Command::ProjectOpen(_)

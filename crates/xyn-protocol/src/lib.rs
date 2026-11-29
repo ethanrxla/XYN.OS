@@ -7,6 +7,8 @@ mod arrangement;
 pub use arrangement::*;
 mod automation;
 pub use automation::*;
+mod events;
+pub use events::*;
 mod json_limits;
 pub use json_limits::*;
 mod manifest;

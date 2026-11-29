@@ -56,7 +56,7 @@ Rust typed command/event structures are the implementation default; wire schema 
 
 Clients supply canonical lowercase UUIDs for tracks, instances and routes. A plugin instance can accept multiple routes on distinct inputs. An instance on a different track has its own ID and parameter state. The engine adapter validates available devices, descriptors, parameter IDs and bus/channel bounds. The session validates ownership and rejects track cycles, including cycles through sidechains.
 
-A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CONFLICT` with the current revision. The session remembers the last 128 mutation receipts. A caller can retry a lost response using the same request ID and identical request; if a transient failure needs another execution, send a new request ID after refreshing state. Event streaming is pending.
+A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CONFLICT` with the current revision. The session remembers the last 128 mutation receipts. A caller can retry a lost response using the same request ID and identical request; if a transient failure needs another execution, send a new request ID after refreshing state.
 
 ### Project files
 
@@ -66,9 +66,48 @@ Save serializes the project model, including tracks, effects, routes, sends and 
 
 Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 7. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
 
+### Snapshot and delta events
+
+Send `events.subscribe` with optional `fromSequence` and `kinds`. The
+first frame is the applied response with the current revision and
+`result.sequence`. Later frames contain `{sequence, revision, type, payload}`.
+The framing limit is 1 MiB. Session sequences start at one. Subscribers may
+filter for `model`, `transport`, `history` and `project`. Resync markers are
+always delivered. Subscription is available on read-only projects.
+
+The session keeps the last 1,024 events. A resume cursor is the last sequence
+the client consumed. A retained cursor replays subsequent events once before
+the live stream. A cursor older than the available history or ahead of the
+session yields one `resync` at the current revision and sequence. Clients
+should use `project.get` to refresh, using its paging rules when necessary.
+A client can subscribe before fetching the snapshot and ignore queued model
+events already represented by its revision.
+
+Model payloads contain `commands`, the normalized reversible edit list.
+Transport payloads contain the acknowledged state. History payloads identify
+undo or redo and the new history depths. Project payloads identify save or
+open. On open, the server discards pending deltas for the previous project,
+sends the `project` and `resync` boundary frames to existing subscribers,
+then closes those streams.
+
+A session allows 16 subscriptions. Each gets a 256-event live queue
+independent of the retained replay. On overflow, the subscriber discards its
+pending backlog and next receives `resync`. Consecutive gain-only edits to
+the same target under the same gesture ID replace the earlier delta if it is
+still queued. The replay ring retains both. The control thread publishes in
+O(subscribers) after preparing the payload. Replay capture is O(retained
+events + subscribers). Disconnect drops pending references in O(backlog).
+Socket writes run on independent workers and a stalled client cannot block
+publication. Closing the client or shutting down the session ends delivery.
+
+MCP `xyn_events_subscribe` uses the same filter. The bridge acknowledges the
+tool call before forwarding events as `notifications/message` with level
+`info` and logger `xyn.events`. Each bridge has one subscription. It forwards
+one event at a time, so a blocked output uses the native queue and resync rule.
+
 ### Transport and integration
 
-The native service uses `LocalListener::bind` with a private runtime directory, normally `$XDG_RUNTIME_DIR/xyn`. It binds `control.sock` with mode 0600 inside the mode 0700 directory. Run the accept loop on the control side and call `serve_client` with the stream and a single `Session<Engine>`. A connection carries one request and one response. The native server replies with `RESOURCE_LIMIT` for oversized headers and `INVALID_ARGUMENT` for truncated or malformed frames when the peer can receive a response. Error messages are capped at 512 UTF-8 bytes. Each frame has a four-byte unsigned big-endian payload length followed by UTF-8 JSON, with a 1 MiB payload limit. Track names and other validated labels accept up to 128 Unicode scalar values, matching the MCP label schema.
+The native service uses `LocalListener::bind` with a private runtime directory, normally `$XDG_RUNTIME_DIR/xyn`. It binds `control.sock` with mode 0600 inside the mode 0700 directory. Run the accept loop on the control side and call `serve_client` with the stream and a single `Session<Engine>`. An ordinary connection carries one request and one response. Event subscriptions keep the stream open. The native server replies with `RESOURCE_LIMIT` for oversized headers and `INVALID_ARGUMENT` for truncated or malformed frames when the peer can receive a response. Error messages are capped at 512 UTF-8 bytes. Each frame has a four-byte unsigned big-endian payload length followed by UTF-8 JSON, with a 1 MiB payload limit. Track names and other validated labels accept up to 128 Unicode scalar values, matching the MCP label schema.
 
 The adapter implements `EngineControl`. Application must be atomic from the session's perspective. Only acknowledge a mutation after the adapter has applied it. An adapter error must guarantee the command cannot apply later. For callback-bound changes, prepare resources on the control side and pass fixed-size, `Copy` commands and acknowledgments through the preallocated `rt::channel`. The audio endpoint processes at most one command per call in O(1) queue work. A full command queue returns the unsent command to control. A full acknowledgment queue leaves the next command queued and skips the callback. An empty command queue returns immediately. The audio drain takes a borrowed callback so it cannot free captured resources when it returns. Prepare its state before the audio loop and transfer the endpoints and callback state back to control for teardown. The adapter owns any pool of prepared graph resources and reclaims them off the audio thread.
 

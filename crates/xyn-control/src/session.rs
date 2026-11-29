@@ -3,12 +3,13 @@ use std::io;
 
 use serde_json::Value;
 use xyn_protocol::{
-    API_VERSION, Command, Error, ErrorCode, MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS,
+    API_VERSION, Command, Error, ErrorCode, EventKind, MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS,
     PluginInstance, PluginManifest, PluginParameter, ProjectOpen, Request, Response, Status,
     Transaction, TransactionCommand, TransportCommand, TransportState, tool_request,
 };
 
 use crate::checkpoint;
+use crate::events::{Events, Subscription, gain_gesture};
 use crate::history::{Gesture, History};
 use crate::journal::{Edit, Journal};
 use crate::manifests::Manifests;
@@ -100,6 +101,7 @@ pub struct Session<E> {
     history: History,
     transport: Option<TransportState>,
     receipts: VecDeque<(Request, Response)>,
+    events: Events,
 }
 
 impl<E: EngineControl> Session<E> {
@@ -114,6 +116,7 @@ impl<E: EngineControl> Session<E> {
             history: History::default(),
             transport: None,
             receipts: VecDeque::new(),
+            events: Events::default(),
         }
     }
 
@@ -167,7 +170,10 @@ impl<E: EngineControl> Session<E> {
         };
         let is_query = matches!(
             command,
-            Command::ProjectGet(_) | Command::MixerLatency(_) | Command::FxParameters(_)
+            Command::ProjectGet(_)
+                | Command::MixerLatency(_)
+                | Command::FxParameters(_)
+                | Command::EventsSubscribe(_)
         );
         let receipt_limit = if matches!(
             command,
@@ -207,8 +213,30 @@ impl<E: EngineControl> Session<E> {
         response
     }
 
-    fn execute(&mut self, request: &Request, command: &Command) -> Result<Option<Value>, Error> {
-        if request.transaction_id.is_some() && !matches!(command, Command::ProjectTransaction(_)) {
+    pub(crate) fn subscribe(
+        &mut self,
+        request: &Request,
+    ) -> Result<(Response, Subscription), Error> {
+        if request.request_id.trim().is_empty() || request.request_id.len() > 128 {
+            return Err(error(ErrorCode::InvalidArgument, "invalid request ID"));
+        }
+        self.check_context(request, false)?;
+        let Command::EventsSubscribe(args) = Command::decode(request)? else {
+            return Err(error(ErrorCode::Unsupported, "expected events.subscribe"));
+        };
+        let subscription = self.events.subscribe(args, self.revision)?;
+        let response = Response {
+            request_id: request.request_id.clone(),
+            status: Status::Applied,
+            revision: self.revision,
+            result: Some(serde_json::json!({"sequence":self.events.sequence()})),
+            error: None,
+        };
+        Ok((response, subscription))
+    }
+
+    fn check_context(&self, request: &Request, transaction: bool) -> Result<(), Error> {
+        if request.transaction_id.is_some() && !transaction {
             return Err(error(
                 ErrorCode::InvalidArgument,
                 "transactionId requires project.transaction",
@@ -221,6 +249,17 @@ impl<E: EngineControl> Session<E> {
             return Err(error(
                 ErrorCode::RevisionConflict,
                 "refresh the project snapshot",
+            ));
+        }
+        Ok(())
+    }
+
+    fn execute(&mut self, request: &Request, command: &Command) -> Result<Option<Value>, Error> {
+        self.check_context(request, matches!(command, Command::ProjectTransaction(_)))?;
+        if matches!(command, Command::EventsSubscribe(_)) {
+            return Err(error(
+                ErrorCode::Unsupported,
+                "subscribe through the native socket",
             ));
         }
         if let Command::ProjectGet(args) = command {
@@ -277,13 +316,20 @@ impl<E: EngineControl> Session<E> {
                     "cannot save over a registered audio asset",
                 ));
             }
-            return self.with_project_file(
+            let outcome = self.with_project_file(
                 &file.path,
                 false,
                 false,
                 ErrorCode::IoError,
                 Self::save_project,
+            )?;
+            self.events.publish(
+                self.revision,
+                EventKind::Project,
+                serde_json::json!({"command":"project.save"}),
+                None,
             );
+            return Ok(outcome);
         }
 
         let next = self
@@ -306,7 +352,10 @@ impl<E: EngineControl> Session<E> {
             let acknowledged = self.engine.transport(action)?;
             self.transport = Some(acknowledged);
             self.revision = next;
-            return Ok(Some(serde_json::json!(acknowledged)));
+            let state = serde_json::json!(acknowledged);
+            self.events
+                .publish(next, EventKind::Transport, state.clone(), None);
+            return Ok(Some(state));
         }
         self.require_writer()?;
         if matches!(command, Command::ProjectUndo(_) | Command::ProjectRedo(_)) {
@@ -331,11 +380,21 @@ impl<E: EngineControl> Session<E> {
             let record = self.prepare_journal(next, edit)?;
             self.engine.restore_project(&payload)?;
             self.history.apply(undo, &mut self.project);
-            return Ok(self.finish_journal(next, record));
+            let outcome = self.finish_journal(next, record);
+            let (undo_depth, redo_depth) = self.history.depth();
+            self.events.publish(
+                next,
+                EventKind::History,
+                serde_json::json!({
+                    "command":request.command, "undoDepth":undo_depth, "redoDepth":redo_depth
+                }),
+                None,
+            );
+            return Ok(outcome);
         }
         if let Command::ProjectTransaction(transaction) = command {
             let (staged, commands) = self.stage_transaction(request, transaction)?;
-            let record = self.prepare_commands(next, &commands)?;
+            let (record, delta) = self.prepare_commands(next, &commands)?;
             self.engine
                 .apply_transaction(&commands)
                 .map_err(|(index, err)| match index {
@@ -343,7 +402,9 @@ impl<E: EngineControl> Session<E> {
                     None => err,
                 })?;
             self.commit_edit(staged, None);
-            return Ok(self.finish_journal(next, record));
+            let outcome = self.finish_journal(next, record);
+            self.events.publish(next, EventKind::Model, delta, None);
+            return Ok(outcome);
         }
         let command = &self
             .manifests
@@ -352,10 +413,13 @@ impl<E: EngineControl> Session<E> {
         staged.apply(command)?;
         self.check_asset(command)?;
         checkpoint::check_history_size(&staged)?;
-        let record = self.prepare_commands(next, std::slice::from_ref(command))?;
+        let (record, delta) = self.prepare_commands(next, std::slice::from_ref(command))?;
         self.engine.apply(command)?;
         self.commit_edit(staged, Gesture::from_command(command));
-        Ok(self.finish_journal(next, record))
+        let outcome = self.finish_journal(next, record);
+        self.events
+            .publish(next, EventKind::Model, delta, gain_gesture(command));
+        Ok(outcome)
     }
 
     /// O(checkpoint bytes + journal bytes), plus model validation and replay costs.
@@ -399,6 +463,9 @@ impl<E: EngineControl> Session<E> {
                 session.history = History::default();
                 session.revision = next.max(journal.revision());
                 active.journal = Some(journal);
+                session.events.opened(session.revision, serde_json::json!({
+                    "command":"project.open", "readOnly":active.read_only, "recoveredEdits":count
+                }));
 
                 if count == 0 && warning.is_none() && !active.read_only {
                     return Ok(None);
@@ -536,16 +603,19 @@ impl<E: EngineControl> Session<E> {
     }
 
     /// O(command bytes), after route validation and parameter normalization.
-    fn prepare_commands(&self, next: u64, commands: &[Command]) -> Result<Option<Vec<u8>>, Error> {
-        if self.active_file.is_none() {
-            return Ok(None);
-        }
+    fn prepare_commands(
+        &self,
+        next: u64,
+        commands: &[Command],
+    ) -> Result<(Option<Vec<u8>>, Value), Error> {
         let commands = commands
             .iter()
             .map(Command::to_route)
-            .collect::<Result<_, _>>()
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
-        self.prepare_journal(next, Edit::Commands { commands })
+        let delta = serde_json::json!({"commands":commands});
+        let record = self.prepare_journal(next, Edit::Commands { commands })?;
+        Ok((record, delta))
     }
 
     fn prepare_journal(&self, next: u64, edit: Edit<&Project>) -> Result<Option<Vec<u8>>, Error> {
