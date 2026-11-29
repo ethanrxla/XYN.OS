@@ -358,7 +358,8 @@ impl<E: EngineControl> Session<E> {
         Ok(self.finish_journal(next, record))
     }
 
-    /// O(checkpoint model + journal replay). Restore the engine once, after replay.
+    /// O(checkpoint bytes + journal bytes), plus model validation and replay costs.
+    /// Check the migrated model budget before recovery and restore the engine once.
     fn open_project(&mut self, options: &ProjectOpen, next: u64) -> Result<Option<Value>, Error> {
         if options.read_only && options.take_over_stale_lock {
             return Err(error(
@@ -374,6 +375,7 @@ impl<E: EngineControl> Session<E> {
             |session, active| {
                 let (checkpoint, bytes) = active.read_recovery_input()?;
                 let saved = checkpoint::decode(&checkpoint)?;
+                checkpoint::check_open_model_size(&saved.project)?;
                 let recovered = Journal::for_checkpoint(&checkpoint, saved.revision).recover(
                     saved.project,
                     &bytes,
@@ -410,7 +412,8 @@ impl<E: EngineControl> Session<E> {
         )
     }
 
-    /// O(project size) serialization and an atomic replacement, before clearing the journal.
+    /// O(model bytes) serialization plus atomic replacement and journal I/O.
+    /// An existing destination also requires bounded checkpoint parsing and model validation.
     fn save_project(&mut self, active: &mut ActiveFile) -> Result<Option<Value>, Error> {
         match active.files.read_checkpoint() {
             Ok(bytes) if checkpoint::decode(&bytes).is_ok() => {}

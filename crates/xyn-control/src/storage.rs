@@ -22,8 +22,10 @@ const TEMP_PREFIX: &str = ".xyn-save-";
 const LOCK_DIRECTORY: &str = ".xyn-locks";
 const JOURNAL_DIRECTORY: &str = ".xyn-journals";
 const MAX_ASSET_BYTES: u64 = 1 << 30;
-/// Checkpoint storage budget, independent of the 1 MiB native frame.
+/// Canonical project model budget, independent of the 1 MiB native frame.
 pub const MAX_CHECKPOINT_BYTES: usize = 2 * 1024 * 1024;
+/// A stored checkpoint includes up to 256 bytes for schema, revision and journal coverage.
+pub const MAX_CHECKPOINT_FILE_BYTES: usize = MAX_CHECKPOINT_BYTES + 256;
 pub(crate) const MAX_JOURNAL_BYTES: usize = 32 * MAX_MESSAGE_BYTES;
 
 /// Host-supplied storage accessed only by the control thread. Implementations
@@ -58,6 +60,7 @@ pub trait ProjectStore: std::fmt::Debug + Send {
 
 /// A project checkpoint and its sidecars. Writes must be refused in read-only mode.
 pub trait ProjectFileAccess: std::fmt::Debug + Send {
+    /// Read at most `MAX_CHECKPOINT_FILE_BYTES` of checkpoint data.
     fn read_checkpoint(&self) -> io::Result<Vec<u8>>;
     /// Return at most 32 MiB plus one byte to detect an oversized tail.
     fn read_journal(&self) -> io::Result<Vec<u8>>;
@@ -111,7 +114,7 @@ impl RootedProjectStore {
 }
 
 impl ProjectStore for RootedProjectStore {
-    /// O(path length + file size) with a two MiB read limit.
+    /// O(path length + file size) with the checkpoint file limit.
     fn read(&mut self, path: &str) -> io::Result<Vec<u8>> {
         let (dir, name) = self.parent(path)?;
         read_checkpoint(&dir, name)
@@ -172,7 +175,7 @@ fn publish_to(
     bytes: &[u8],
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    if bytes.len() > MAX_CHECKPOINT_BYTES {
+    if bytes.len() > MAX_CHECKPOINT_FILE_BYTES {
         return Err(oversized());
     }
     check_destination(dir, name)?;
@@ -195,12 +198,13 @@ fn check_destination(dir: &File, name: &str) -> io::Result<()> {
     }
 }
 
+/// O(file bytes) up to the checkpoint file limit plus one byte.
 fn read_checkpoint(dir: &File, name: &str) -> io::Result<Vec<u8>> {
     let file = open_regular(dir, name, OFlags::RDONLY)?;
     let mut bytes = Vec::new();
-    file.take(MAX_CHECKPOINT_BYTES as u64 + 1)
+    file.take(MAX_CHECKPOINT_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_CHECKPOINT_BYTES {
+    if bytes.len() > MAX_CHECKPOINT_FILE_BYTES {
         return Err(oversized());
     }
     Ok(bytes)
