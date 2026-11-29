@@ -2,7 +2,7 @@ Effort: high (block G3, prompt 20b)
 
 # 20b: Devin review fixes for #59 and #61 to #63
 
-Branches: put each fix on the branch its PR lives on, one commit per item with its test, then merge forward to the stack tip in order: `codex/c3-lab-builds` (#59), `codex/c3-lab-ab`, `codex/c3-scan-sandbox` (#61), `codex/c3-review-fixes` (#62), `codex/c3-lab-measure` (#63), `codex/c3-validator` (#64), `codex/c3-trace-stats` (#65), `codex/c3-recall-consent` (20a), `codex/c3-recall-timeline` (21), `codex/c3-patch-destinations` (22), `codex/c3-lab-contracts` (23). Push each. Never rebase or force-push. Run the suite under `umask 022`. Each test must fail before its fix and pass after. Block H (21 to 23) already ran before this prompt, so merge forward into its branches instead of re-cutting them.
+Branches: put each fix on the branch its PR lives on, one commit per item with its test, then merge forward to the stack tip in order: `codex/c3-lab-builds` (#59), `codex/c3-lab-ab`, `codex/c3-scan-sandbox` (#61), `codex/c3-review-fixes` (#62), `codex/c3-lab-measure` (#63), `codex/c3-validator` (#64), `codex/c3-trace-stats` (#65), `codex/c3-recall-consent` (#66, 20a), `codex/c3-recall-timeline` (21), `codex/c3-patch-destinations` (22), `codex/c3-lab-contracts` (23). Push each. Never rebase or force-push. Run the suite under `umask 022`. Each test must fail before its fix and pass after. Block H (21 to 23) already ran before this prompt, so merge forward into its branches instead of re-cutting them.
 
 Items marked (verified) Claude traced in the code. The rest are Devin's claims: confirm each first, and if one is wrong, skip it and say why in the notes file. Do the red items first.
 
@@ -51,6 +51,10 @@ Items marked (verified) Claude traced in the code. The rest are Devin's claims: 
 17. `profiler_row` reports the previous cycle's busy time for a follower that was signalled but hasn't woken yet (stale awake and finish timestamps before the signal). Validate wait and busy as one activation sequence, and withhold durations when that phase didn't happen. Add a fixture with a triggered follower whose awake and finish come before its signal.
 18. `time_ns` drops pw-top times recorded in decimal-comma locales (`1,5us`). Accept a comma decimal separator.
 19. When the clock geometry is missing, `profiler_row` reports driver node latency as the quantum. Keep latency separate from processing geometry, and set the driver quantum only from a valid clock duration and rate. Add a partial-clock fixture.
+
+## #66 `codex/c3-recall-consent` (`export.rs`)
+
+20. (red, verified, consent) Around line 377, `dir.sync_all()?` returns early on an I/O error after publish has already hard-linked the WAV, so the final `allowed()` recheck and `withdraw` are skipped. A revoked or expired grant can then leave a published WAV behind whenever the directory sync fails. Keep the sync result, recheck consent whichever way it went, withdraw if consent has ended, and only then return the sync error. Test: inject a sync failure that also moves the grant clock past the deadline, then assert the destination is removed and the audit records the withdrawal.
 
 ## For Ethan: two sandbox security findings (#61), confirm and propose only
 
