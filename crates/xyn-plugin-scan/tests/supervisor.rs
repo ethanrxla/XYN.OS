@@ -892,3 +892,30 @@ fn sandbox_accepts_normal_umask() {
     supervisor.retry_verified(&staged, candidate.hash).unwrap();
     assert!(matches!(done(&supervisor, &staged), Status::Succeeded(_)));
 }
+
+#[test]
+fn launcher_exec_denial_is_not_a_plugin_exit_or_quarantine() {
+    let dir = Directory::new();
+    let non_executable = dir.fixture("not-executable");
+    let input = dir.fixture("success");
+    let denied =
+        Supervisor::new_with_sandbox(non_executable, Limits::default(), sandbox()).unwrap();
+    denied.scan(&input).unwrap();
+    let status = done(&denied, &input);
+    assert_eq!(denied.quarantine_reason(&input), None, "{status:?}");
+    assert_eq!(
+        status,
+        Status::LaunchFailed {
+            errno: libc::EACCES
+        }
+    );
+    for code in [126, 127] {
+        let path = dir.fixture(&format!("exit-{code}"));
+        let scanner = supervisor(Duration::from_secs(2));
+        scanner.scan(&path).unwrap();
+        assert_eq!(
+            done(&scanner, &path),
+            Status::Quarantined(Failure::BadExit { code })
+        );
+    }
+}

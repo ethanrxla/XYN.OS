@@ -302,6 +302,7 @@ impl ScanQueue {
             Status::Succeeded(manifest) => QueueStatus::Succeeded(manifest),
             Status::Cancelled => QueueStatus::Cancelled,
             Status::Changed => QueueStatus::Changed,
+            Status::LaunchFailed { errno } => QueueStatus::StartFailed(StartError::Exec { errno }),
             Status::Quarantined(reason) => {
                 if attempts < self.limits.max_attempts
                     && matches!(reason, Failure::Crash { .. } | Failure::Timeout)

@@ -179,7 +179,7 @@ impl Walker {
             };
             let (hash, moduleinfo) = if let Some((root, _)) = bundle {
                 if !self.bundles.contains_key(root) {
-                    let contents = inspect_vst3(root, self.limits)?;
+                    let contents = inspect(root, self.limits, None, true)?;
                     self.bundles.insert(root.clone(), contents);
                 }
                 let contents = &self.bundles[root];
@@ -187,7 +187,7 @@ impl Walker {
             } else {
                 let fd = stream.fd().map_err(|e| io_error(&path, e))?;
                 let module = read_regular(fd, name, &path)?;
-                let (hash, _) = hash_file(module, &path, self.limits.max_file_bytes, None)?;
+                let (hash, _) = hash_file(module, &path, self.limits.max_file_bytes, None, |_| {})?;
                 let combined = Sha256::digest(hash).into();
                 (combined, None)
             };
@@ -231,6 +231,7 @@ fn hash_file(
     path: &Path,
     limit: u64,
     mut copy: Option<&mut File>,
+    mut observe: impl FnMut(&[u8]),
 ) -> Result<(ContentHash, u64), Error> {
     let first = file.metadata().map_err(|e| io_error(path, e))?;
     if first.len() > limit {
@@ -249,6 +250,7 @@ fn hash_file(
             .filter(|&size| size <= limit)
             .ok_or_else(|| Error::TooLarge(path.to_owned()))?;
         digest.update(&buffer[..read]);
+        observe(&buffer[..read]);
         if let Some(copy) = copy.as_mut() {
             copy.write_all(&buffer[..read])
                 .map_err(|e| io_error(path, e))?;
@@ -272,11 +274,16 @@ pub struct BundleContents {
 /// The digest covers all regular files and directory names in deterministic relative-path
 /// order. Symlinks and special files are refused to prevent partial identities.
 pub fn inspect_vst3(path: &Path, limits: Limits) -> Result<BundleContents, Error> {
-    inspect(path, limits, None)
+    inspect(path, limits, None, false)
 }
 
 // A private staging copy is populated from the same bytes read for hashing.
-fn inspect(path: &Path, limits: Limits, stage: Option<&Path>) -> Result<BundleContents, Error> {
+fn inspect(
+    path: &Path,
+    limits: Limits,
+    stage: Option<&Path>,
+    skip_symlinks: bool,
+) -> Result<BundleContents, Error> {
     let root = open_directory(path).map_err(|e| io_error(path, e))?;
     let mut stack = vec![(
         PathBuf::new(),
@@ -286,7 +293,8 @@ fn inspect(path: &Path, limits: Limits, stage: Option<&Path>) -> Result<BundleCo
     let mut tree = Vec::new();
     let mut entries = 0;
     let mut total_bytes = 0u64;
-    let mut moduleinfo = None;
+    let mut standard_info = None;
+    let mut legacy_info = None;
     let mut linux_module = false;
     while let Some((parent, depth, dir)) = stack.last_mut() {
         let Some(entry) = dir.next() else {
@@ -312,10 +320,8 @@ fn inspect(path: &Path, limits: Limits, stage: Option<&Path>) -> Result<BundleCo
         let kind = rustix::fs::statat(fd, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
             .map(|stat| FileType::from_raw_mode(stat.st_mode))
             .map_err(|e| io_error(&full, e))?;
-        if kind == FileType::Symlink && relative == Path::new("Contents/moduleinfo.json") {
-            continue;
-        }
         match kind {
+            FileType::Symlink if skip_symlinks => continue,
             FileType::Directory => {
                 if let Some(stage) = stage {
                     std::fs::create_dir(stage.join(&relative)).map_err(|e| io_error(&full, e))?;
@@ -330,9 +336,9 @@ fn inspect(path: &Path, limits: Limits, stage: Option<&Path>) -> Result<BundleCo
                 ));
             }
             FileType::RegularFile => {
-                let mut file = match read_regular(fd, name, &full) {
+                let file = match read_regular(fd, name, &full) {
                     Err(Error::Io { error, .. })
-                        if relative == Path::new("Contents/moduleinfo.json")
+                        if skip_symlinks
                             && error.raw_os_error()
                                 == Some(rustix::io::Errno::LOOP.raw_os_error()) =>
                     {
@@ -352,26 +358,24 @@ fn inspect(path: &Path, limits: Limits, stage: Option<&Path>) -> Result<BundleCo
                 } else {
                     limits.max_file_bytes
                 };
-                let (digest, size) = if relative == Path::new("Contents/moduleinfo.json") {
-                    let limit = limits.max_moduleinfo_bytes.min(limit);
-                    let mut bytes = Vec::new();
-                    Read::by_ref(&mut file)
-                        .take(limit.saturating_add(1))
-                        .read_to_end(&mut bytes)
-                        .map_err(|e| io_error(&full, e))?;
-                    moduleinfo = Some(decode_moduleinfo(&bytes, limit).map_err(
-                        |error| match error {
-                            ModuleInfoError::Invalid => Error::InvalidModuleInfo(full.clone()),
-                            ModuleInfoError::TooLarge => Error::TooLarge(full.clone()),
-                        },
-                    )?);
-                    if let Some(copy) = copy.as_mut() {
-                        copy.write_all(&bytes).map_err(|e| io_error(&full, e))?;
-                    }
-                    (Sha256::digest(&bytes).into(), bytes.len() as u64)
-                } else {
-                    hash_file(file, &full, limit, copy.as_mut())?
+                let mut prefix = Vec::new();
+                let slot = match relative.to_str() {
+                    Some("Contents/Resources/moduleinfo.json") => Some(&mut standard_info),
+                    Some("Contents/moduleinfo.json") => Some(&mut legacy_info),
+                    _ => None,
                 };
+                let prefix_limit = limits.max_moduleinfo_bytes.saturating_add(1);
+                let (digest, size) = hash_file(file, &full, limit, copy.as_mut(), |bytes| {
+                    if slot.is_some() {
+                        let count = prefix_limit
+                            .saturating_sub(prefix.len() as u64)
+                            .min(bytes.len() as u64);
+                        prefix.extend_from_slice(&bytes[..count as usize]);
+                    }
+                })?;
+                if let Some(slot) = slot {
+                    *slot = Some((full, prefix));
+                }
                 total_bytes = total_bytes
                     .checked_add(size)
                     .ok_or_else(|| Error::TooLarge(path.to_owned()))?;
@@ -386,6 +390,15 @@ fn inspect(path: &Path, limits: Limits, stage: Option<&Path>) -> Result<BundleCo
     if !linux_module {
         return Err(Error::IncompleteBundle(path.to_owned()));
     }
+    let moduleinfo = standard_info
+        .or(legacy_info)
+        .map(|(full, bytes)| {
+            decode_moduleinfo(&bytes, limits.max_moduleinfo_bytes).map_err(|error| match error {
+                ModuleInfoError::Invalid => Error::InvalidModuleInfo(full),
+                ModuleInfoError::TooLarge => Error::TooLarge(full),
+            })
+        })
+        .transpose()?;
     tree.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     let mut digest = Sha256::new();
     digest.update(b"xyn-vst3-bundle-1");
@@ -466,6 +479,7 @@ pub(crate) fn stage(path: &Path, destination: &Path) -> Result<(PathBuf, Content
                 max_moduleinfo_bytes: 1 << 20,
             },
             Some(&staged),
+            path != bundle,
         )?;
         let relative = path
             .strip_prefix(bundle)
@@ -480,7 +494,7 @@ pub(crate) fn stage(path: &Path, destination: &Path) -> Result<(PathBuf, Content
         let file = read_regular(&dir, name, path)?;
         let target = destination.join(name);
         let mut stream = File::create_new(&target).map_err(|e| io_error(path, e))?;
-        let (hash, _) = hash_file(file, path, 256 << 20, Some(&mut stream))?;
+        let (hash, _) = hash_file(file, path, 256 << 20, Some(&mut stream), |_| {})?;
         Ok((target, Sha256::digest(hash).into()))
     }
 }

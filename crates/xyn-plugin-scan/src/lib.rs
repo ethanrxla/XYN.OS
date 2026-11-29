@@ -101,6 +101,7 @@ pub enum Failure {
     BadExit { code: i32 },
     OutputOverflow { stream: Output, limit: usize },
     BadManifest,
+    Exec { errno: i32 },
     SandboxSetup,
     Changed,
     StartChild(#[serde(with = "state::error_kind")] io::ErrorKind),
@@ -115,6 +116,7 @@ pub enum Status {
     Cancelled,
     Changed,
     Quarantined(Failure),
+    LaunchFailed { errno: i32 },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -131,6 +133,7 @@ pub enum StartError {
     Busy,
     Quarantined(Failure),
     WorkerStart(io::ErrorKind),
+    Exec { errno: i32 },
 }
 
 /// A completed scan with the sandbox state actually observed by the supervisor.
@@ -352,6 +355,7 @@ fn publish(
             }
             Ok(None) => Status::Cancelled,
             Err(Failure::Changed) => Status::Changed,
+            Err(Failure::Exec { errno }) => Status::LaunchFailed { errno },
             Err(failure) => {
                 state.quarantine.insert(path.clone(), failure.clone());
                 Status::Quarantined(failure)
@@ -467,14 +471,12 @@ fn run(
     if Instant::now() >= deadline {
         return Err(Failure::Timeout);
     }
-    let child = policy
-        .command(&scanner, path, work.path())
-        .stdin(Stdio::null())
+    let mut command = policy.command(&scanner, path, work.path());
+    command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(|error| Failure::StartChild(error.kind()))?;
+        .process_group(0);
+    let (child, exec_channel) = sandbox::spawn(command)?;
     attempt.pid.store(child.id(), Ordering::Release);
     let mut child = RunningChild(child, false);
     let mut stdout = child.0.stdout.take().expect("stdout piped");
@@ -548,6 +550,7 @@ fn run(
             if header_len.is_none() {
                 return Err(Failure::SandboxSetup);
             }
+            sandbox::exec_error(&exec_channel)?;
             if let Some(signal) = status.signal() {
                 return Err(Failure::Crash { signal });
             }
