@@ -83,3 +83,10 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - The legacy arm and paged edit regressions failed with `RESOURCE_LIMIT` before the fixes. The tests now verify single edits, transactions, undo, redo, paging and mixer latency above one frame. They also verify that a model at exactly 2 MiB can shrink and be restored, and that rejected growth leaves the engine, model and journal unchanged.
 - Rust 1.99.1 fmt, Clippy with warnings denied, locked build and locked workspace tests passed on mixer (64), journal (87), audio clips `9e9bdef` (92), automation `6a274f7` (97) and hardening `79687af` (110). No dependency or licence changes.
 - Pending: Claude runs `scripts/check`. To roll back, revert the 16f changes on the affected branches and keep checkpoint and journal backups together. Stopped before block C.
+
+### Chain 16g done
+
+- Journal implementation `c2a8bfd` gives checkpoint files a 256-byte envelope allowance above the 2 MiB model limit. A model at the limit saves and reopens both in place and at a new path. Saving clears a full 4,096-record journal so edits can resume.
+- Open still checks the migrated model before journal recovery and engine restore. Audio clips `09ad094` covers replacing a valid schema 4 checkpoint whose migration exceeds the open budget. The destination check continues to protect unrelated files. Both save-at-limit regressions and the schema 4 replacement regression failed on the previous code and now pass.
+- Rust 1.99.1 fmt, Clippy with warnings denied, locked build and locked workspace tests passed on mixer `8e3779d` (64), journal (89), audio clips (95), automation `34d0741` (100) and hardening `af7e98a` (113). No dependency or licence changes.
+- Pending: Claude runs `scripts/check`. Roll back through Git reverts and keep checkpoint and journal backups together. Earlier readers reject checkpoint files larger than 2 MiB. Stopped before block C.
