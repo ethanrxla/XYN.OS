@@ -50,7 +50,7 @@ fn scanner() -> &'static Path {
     PATH.get_or_init(|| {
         // The executable lives next to the harness in Cargo's build output.
         let mut output = std::env::current_exe().unwrap();
-        output.set_extension("fake-scanner");
+        output.set_extension(format!("fake-scanner-{}", std::process::id()));
         let directory = Directory::new();
         let source = directory.0.join("fake_scanner.rs");
         fs::write(&source, SOURCE).unwrap();
@@ -856,16 +856,26 @@ fn state_reserves_space_for_quarantine_ahead_of_large_good_manifests() {
 fn sandbox_accepts_normal_umask() {
     const CHILD: &str = "XYN_SCAN_UMASK_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let status = Command::new("sh")
+        let result = Command::new("sh")
             .args(["-c", "umask 022 && exec \"$@\"", "xyn-test"])
             .arg(std::env::current_exe().unwrap())
             .args(["--exact", "sandbox_accepts_normal_umask", "--nocapture"])
-            .env(CHILD, "1")
-            .status()
+            .env(CHILD, scanner())
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(
+            result.status.success(),
+            "{}
+{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
         return;
     }
+    assert_ne!(
+        scanner().as_os_str(),
+        std::env::var_os(CHILD).as_deref().unwrap()
+    );
     let dir = Directory::new();
     let path = dir.fixture("success");
     let supervisor = supervisor(Duration::from_secs(2));
