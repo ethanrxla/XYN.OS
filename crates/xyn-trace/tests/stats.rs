@@ -169,3 +169,18 @@ fn top_timing_uses_the_recording_decimal_separator() {
     let row = history.readings(&driver).next_back().unwrap();
     assert_eq!((row.wait_ns, row.busy_ns), (Some(2500), Some(200_000)));
 }
+
+#[test]
+fn profiler_keeps_driver_latency_separate_from_missing_clock_geometry() {
+    let samples = stats::parse_profiler(include_bytes!(
+        "fixtures/profiler-partial-clock.json-stream"
+    ))
+    .unwrap();
+    let mut history = History::default();
+    history.record(&graph(42, false), &samples[0]);
+    let driver = NodeKey::named("Driver");
+    let row = history.readings(&driver).next_back().unwrap();
+    assert_eq!(row.latency_seconds, Some(64.0 / 48_000.0));
+    assert_eq!((row.quantum_frames, row.sample_rate_hz), (None, None));
+    assert_eq!(row.cycle, Some(18));
+}

@@ -323,7 +323,9 @@ fn profiler_row(
     let signal = value["signal"].as_u64().filter(|&v| v != 0);
     let awake = value["awake"].as_u64().filter(|&v| v != 0);
     let finish = value["finish"].as_u64().filter(|&v| v != 0);
-    let geometry = fraction(&value["latency"]);
+    let latency = fraction(&value["latency"]);
+    let driver_row = value["type"] == "driver";
+    let geometry = latency.filter(|_| !driver_row);
     let status = value["status"].as_str();
     let activation = signal
         .zip(awake)
@@ -344,12 +346,12 @@ fn profiler_row(
         rate: geometry.map(|(_, r)| r),
         wait_ns,
         busy_ns,
-        latency_seconds: geometry.and_then(|(q, r)| (q > 0).then(|| f64::from(q) / f64::from(r))),
+        latency_seconds: latency.and_then(|(q, r)| (q > 0).then(|| f64::from(q) / f64::from(r))),
         counter: value["xrun_count"]
             .as_u64()
             .filter(|&v| v < u64::from(u32::MAX)),
         awake_in_cycle,
-        driver_row: value["type"] == "driver",
+        driver_row,
     })
 }
 
