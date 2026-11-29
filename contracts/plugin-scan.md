@@ -9,22 +9,61 @@ its own worker. These operations belong off the audio callback.
 - `Supervisor::new(scanner, Limits)` accepts a caller-configured absolute
   executable path. `Limits::default()` gives ten seconds and
   `MAX_OUTPUT_BYTES` of 1 MiB per output stream. `ConfigError` identifies an
-  invalid path, timeout or limit. The launcher is responsible for filesystem
-  and network sandboxing.
+  invalid path, timeout, limit or sandbox configuration. The supervisor
+  locates the installed `xyn-scan-sandbox` binary alongside the calling
+  executable. `new_with_sandbox` accepts a trusted launcher path and
+  explicit runtime-library paths, including a scanner's closure on NixOS.
+  Failure to start the launcher or complete mandatory setup fails the scan.
 - `scan` and `retry` schedule one child with one absolute plugin path.
   `StartError` reports a bad plugin path, Busy, Quarantined or worker launch
   failure. `retry` is the explicit override for a quarantined path.
   `status`, `quarantine_reason` and `cancel` expose state without performing
   child I/O. Lookups are O(log paths). Cancelling an active scan wins against
-  a pending result and leaves existing quarantine intact. Timeout and
-  cancellation kill the running process group and reap the direct child.
+  a pending result and leaves existing quarantine intact. At timeout,
+  cancellation or process exit, the worker terminates the process group
+  before reaping the direct child. `child_pid` exposes the active child ID
+  for diagnostics.
 - `Status` is Running, Cancelling, Succeeded, Cancelled or Quarantined.
   `Failure` names timeout, crash signal, exit code, `Output` overflow (Stdout
-  or Stderr), bad manifest, spawn error or process I/O. The child prints
+  or Stderr), bad manifest, sandbox setup failure, spawn error or process I/O. The child prints
   exactly one JSON `Manifest` with vendor, name, `Format` (VST3, CLAP, LV2),
   UID, version and `Parameter` entries. Parameter IDs are unique and
   finite values must satisfy min <= default <= max. Parsing and collection
   are O(output bytes), subject to byte limits.
+
+## Sandbox
+
+The trusted launcher starts in a fresh private directory with an empty
+environment. It closes inherited descriptors above the standard streams,
+sets no-new-privileges and disables core dumps. The scanner receives null
+stdin, the manifest pipe on stdout and a bounded diagnostics pipe on stderr.
+Only fixed `LANG=C`, `LC_ALL=C` and `TMPDIR=.` values enter the scanner
+environment. The launcher replaces itself with the scanner after setup.
+
+`sandbox::Config` holds the launcher, trusted library paths and
+`ResourceLimits`. Defaults are 2 GiB address space, five CPU seconds,
+64 open files, 32 MiB per file and 32 processes per Linux user. Existing
+lower limits take precedence. Linux may exempt privileged callers from
+the per-user process cap. The separate supervisor wall timeout still applies.
+
+Landlock probes the kernel before adding read-only access for the selected
+plugin and read/execute access for the scanner and supplied library paths.
+Write access is granted to the working directory. A partial policy is
+reported for an older ABI lacking some requested rights. If Landlock is
+unavailable, the scanner runs with the remaining safeguards and a clear
+Unavailable filesystem status. A seccomp filter denies socket creation
+and reports whether it was applied. It also prevents the child from changing
+its process group or session. These are separate capabilities, and the
+report can show different enforcement states for each.
+
+`Supervisor::result` returns a `Completion` with the terminal status and a
+`sandbox::Report`. The report carries `AppliedLimits`, the Landlock ABI
+when known, `Enforcement` states, and any failed setup `Stage`. An early
+launch failure or cancellation may leave capabilities Unverified.
+`ScanQueue::scan_result` exposes live completions and `child_pid` exposes
+the running child, when present. Previously persisted queue results have
+no live sandbox report. Setup work scales with the descriptors and
+configured paths. No sandbox work runs on the audio callback.
 
 ## Discovery and queue
 
@@ -32,8 +71,8 @@ its own worker. These operations belong off the audio callback.
   symlink entries. It returns `Candidate` records for `.clap` files and
   `Contents/x86_64-linux/*.so` modules in VST3 bundles. A candidate stores the
   module path, optional bundle path, format, `ContentHash` and optional
-  moduleinfo. The SHA-256 identity includes binary contents and any metadata
-  file contents. Directory walking and hashing cost O(visited entries +
+  moduleinfo. The SHA-256 VST3 identity includes relative paths and file
+  contents across the complete bundle. CLAP identity uses the single file. Directory walking and hashing cost O(visited entries +
   bytes read + candidates log candidates). The caller supplies depth, entry,
   file-byte and manifest-byte bounds. `discovery::Error` reports depth,
   total entries, size, malformed moduleinfo or path-specific I/O.
@@ -75,6 +114,9 @@ unsupported-version or invalid-entry data. `state::Error` separates those
 errors from I/O. Encoding and decoding cost O(bytes + entries log entries).
 Rare platform-specific I/O kinds serialize as Other.
 
-Tests use a fake scanner and empty or tiny fixture bundles. Real VST3, CLAP
-and LV2 loading, sandbox deployment, trust of bundle updates between
-discovery and scan, and the Control API for scanner status remain open.
+Tests use a fake scanner and empty or tiny fixture bundles. The cloud
+runner verified resource limits, descriptor cleanup and network denial.
+It reported Landlock unavailable, so actual filesystem-denial assertions
+require a Linux runner with Landlock support. Real VST3, CLAP and LV2
+loading, launcher packaging, trust of bundle updates between discovery
+and scan, and the Control API for scanner status remain open.

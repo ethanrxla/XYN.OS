@@ -1,8 +1,8 @@
 //! Asynchronous supervisor for a caller-configured scanner executable on Linux.
 //!
 //! One scan at a time per supervisor bounds concurrent resource use. The child receives
-//! one absolute plugin path as an argument. The caller provides a trusted launcher and
-//! any filesystem or network isolation required by deployment.
+//! one absolute plugin path as an argument, after confinement by the installed
+//! xyn-scan-sandbox launcher. Each completed attempt carries a sandbox report.
 //!
 //! A worker thread polls both pipes without blocking. Timeout and cancellation kill the
 //! child process group while the child is running, then reap the direct child. Pipe limits
@@ -10,6 +10,7 @@
 
 pub mod discovery;
 pub mod queue;
+pub mod sandbox;
 pub mod state;
 
 use std::{
@@ -20,10 +21,10 @@ use std::{
         unix::process::{CommandExt, ExitStatusExt},
     },
     path::{Component, Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, ExitStatus, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -31,7 +32,7 @@ use std::{
 
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
-    process::{Pid, Signal, kill_process_group},
+    process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid},
 };
 use serde::{Deserialize, Serialize};
 
@@ -97,6 +98,7 @@ pub enum Failure {
     BadExit { code: i32 },
     OutputOverflow { stream: Output, limit: usize },
     BadManifest,
+    SandboxSetup,
     StartChild(#[serde(with = "state::error_kind")] io::ErrorKind),
     ProcessIo(#[serde(with = "state::error_kind")] io::ErrorKind),
 }
@@ -115,6 +117,7 @@ pub enum ConfigError {
     ScannerPath,
     Timeout,
     OutputLimit,
+    Sandbox,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -125,16 +128,24 @@ pub enum StartError {
     WorkerStart(io::ErrorKind),
 }
 
-#[derive(Debug)]
+/// A completed scan with the sandbox state actually observed by the supervisor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Completion {
+    pub status: Status,
+    pub sandbox: sandbox::Report,
+}
+
+#[derive(Debug, Clone)]
 struct Active {
     path: PathBuf,
     cancelled: Arc<AtomicBool>,
+    pid: Arc<AtomicU32>,
 }
 
 #[derive(Debug, Default)]
 struct State {
     active: Option<Active>,
-    outcomes: BTreeMap<PathBuf, Status>,
+    outcomes: BTreeMap<PathBuf, Completion>,
     quarantine: BTreeMap<PathBuf, Failure>,
 }
 
@@ -142,12 +153,35 @@ struct State {
 pub struct Supervisor {
     scanner: PathBuf,
     limits: Limits,
+    sandbox: sandbox::Config,
     state: Arc<Mutex<State>>,
 }
 
 impl Supervisor {
-    /// O(scanner path length). The scanner must be an absolute executable path.
+    /// Find the trusted launcher alongside the calling executable.
     pub fn new(scanner: PathBuf, limits: Limits) -> Result<Self, ConfigError> {
+        let current = std::env::current_exe().map_err(|_| ConfigError::Sandbox)?;
+        let directory = current.parent().ok_or(ConfigError::Sandbox)?;
+        // Cargo integration binaries sit in target/*/deps, one level below binaries.
+        let directory = if directory.file_name().is_some_and(|part| part == "deps") {
+            directory.parent().ok_or(ConfigError::Sandbox)?
+        } else {
+            directory
+        };
+        Self::new_with_sandbox(
+            scanner,
+            limits,
+            sandbox::Config::system(directory.join("xyn-scan-sandbox")),
+        )
+    }
+
+    /// O(scanner and policy path lengths). Configure a trusted installed launcher and
+    /// explicit library paths, e.g. the scanner's runtime closure on NixOS.
+    pub fn new_with_sandbox(
+        scanner: PathBuf,
+        limits: Limits,
+        sandbox: sandbox::Config,
+    ) -> Result<Self, ConfigError> {
         if !valid_path(&scanner) {
             return Err(ConfigError::ScannerPath);
         }
@@ -157,9 +191,13 @@ impl Supervisor {
         if !(1..=MAX_OUTPUT_BYTES).contains(&limits.output_bytes) {
             return Err(ConfigError::OutputLimit);
         }
+        if !sandbox.valid() {
+            return Err(ConfigError::Sandbox);
+        }
         Ok(Self {
             scanner,
             limits,
+            sandbox,
             state: Arc::default(),
         })
     }
@@ -188,21 +226,29 @@ impl Supervisor {
             return Err(StartError::Busy);
         }
 
-        let path = plugin.to_owned();
-        let cancelled = Arc::new(AtomicBool::new(false));
         let active = Active {
-            path: path.clone(),
-            cancelled: cancelled.clone(),
+            path: plugin.to_owned(),
+            cancelled: Arc::default(),
+            pid: Arc::default(),
         };
+        let attempt = active.clone();
         let shared = self.state.clone();
         let scanner = self.scanner.clone();
+        let sandbox = self.sandbox.clone();
         let limits = self.limits;
         thread::Builder::new()
             .name("xyn-plugin-scanner".into())
             .spawn(move || {
-                let outcome = run(&scanner, &path, limits, &cancelled);
+                let mut report = sandbox::Report::default();
+                let outcome = run(&scanner, &sandbox, limits, &attempt, &mut report);
                 let mut state = shared.lock().unwrap();
-                publish(&mut state, path, outcome, cancelled.load(Ordering::Acquire));
+                publish(
+                    &mut state,
+                    attempt.path,
+                    outcome,
+                    attempt.cancelled.load(Ordering::Acquire),
+                    report,
+                );
             })
             .map_err(|error| StartError::WorkerStart(error.kind()))?;
         state.active = Some(active);
@@ -221,7 +267,26 @@ impl Supervisor {
                 Status::Running
             });
         }
-        state.outcomes.get(plugin).cloned()
+        state
+            .outcomes
+            .get(plugin)
+            .map(|result| result.status.clone())
+    }
+
+    /// O(log recorded paths). The most recent completed attempt, including its report.
+    pub fn result(&self, plugin: &Path) -> Option<Completion> {
+        self.state.lock().unwrap().outcomes.get(plugin).cloned()
+    }
+
+    /// O(path length). A diagnostic snapshot of the running child ID.
+    pub fn child_pid(&self, plugin: &Path) -> Option<u32> {
+        let state = self.state.lock().unwrap();
+        let active = state
+            .active
+            .as_ref()
+            .filter(|active| active.path == plugin)?;
+        let pid = active.pid.load(Ordering::Acquire);
+        (pid != 0).then_some(pid)
     }
 
     /// O(log quarantined paths). A cancelled retry preserves the prior quarantine.
@@ -254,6 +319,7 @@ fn publish(
     path: PathBuf,
     outcome: Result<Option<Manifest>, Failure>,
     cancelled: bool,
+    sandbox: sandbox::Report,
 ) {
     let status = if cancelled {
         Status::Cancelled
@@ -270,7 +336,7 @@ fn publish(
             }
         }
     };
-    state.outcomes.insert(path, status);
+    state.outcomes.insert(path, Completion { status, sandbox });
     state.active = None;
 }
 
@@ -282,18 +348,46 @@ fn valid_path(path: &Path) -> bool {
 
 struct RunningChild(Child, bool);
 
+impl RunningChild {
+    fn pid(&self) -> Pid {
+        Pid::from_raw(self.0.id() as i32).expect("positive child pid")
+    }
+
+    fn reap(&mut self) -> io::Result<ExitStatus> {
+        // Keep the group's leader waitable until after signalling, so Linux
+        // cannot recycle its PID while we are targeting the process group.
+        let _ = kill_process_group(self.pid(), Signal::KILL);
+        let _ = self.0.kill();
+        loop {
+            match self.0.wait() {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                result => {
+                    self.1 = true;
+                    return result;
+                }
+            }
+        }
+    }
+
+    fn poll_exit(&mut self) -> Result<Option<ExitStatus>, Failure> {
+        match waitid(
+            WaitId::Pid(self.pid()),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(Some(_)) => self
+                .reap()
+                .map(Some)
+                .map_err(|error| Failure::ProcessIo(error.kind())),
+            Ok(None) | Err(rustix::io::Errno::INTR) => Ok(None),
+            Err(error) => Err(Failure::ProcessIo(io::Error::from(error).kind())),
+        }
+    }
+}
+
 impl Drop for RunningChild {
     fn drop(&mut self) {
         if !self.1 {
-            if let Some(pid) = Pid::from_raw(self.0.id() as i32) {
-                let _ = kill_process_group(pid, Signal::KILL);
-            }
-            let _ = self.0.kill();
-            while self
-                .0
-                .wait()
-                .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
-            {}
+            let _ = self.reap();
         }
     }
 }
@@ -307,27 +401,34 @@ fn nonblocking(pipe: &impl AsFd) -> Result<(), Failure> {
 /// The timeout starts before spawn, and the worker checks it at least every poll.
 fn run(
     scanner: &Path,
-    path: &Path,
+    policy: &sandbox::Config,
     limits: Limits,
-    cancelled: &AtomicBool,
+    attempt: &Active,
+    report: &mut sandbox::Report,
 ) -> Result<Option<Manifest>, Failure> {
-    if cancelled.load(Ordering::Acquire) {
+    if attempt.cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
     let deadline = Instant::now()
         .checked_add(limits.timeout)
         .ok_or(Failure::Timeout)?;
-    let mut child = RunningChild(
-        Command::new(scanner)
-            .arg(path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .map_err(|e| Failure::StartChild(e.kind()))?,
-        false,
-    );
+    let scanner = scanner
+        .canonicalize()
+        .map_err(|error| Failure::StartChild(error.kind()))?;
+    let work = tempfile::Builder::new()
+        .prefix("xyn-scan-")
+        .tempdir()
+        .map_err(|error| Failure::StartChild(error.kind()))?;
+    let child = policy
+        .command(&scanner, &attempt.path, work.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|error| Failure::StartChild(error.kind()))?;
+    attempt.pid.store(child.id(), Ordering::Release);
+    let mut child = RunningChild(child, false);
     let mut stdout = child.0.stdout.take().expect("stdout piped");
     let mut stderr = child.0.stderr.take().expect("stderr piped");
     nonblocking(&stdout)?;
@@ -335,19 +436,59 @@ fn run(
     let mut manifest_bytes = Vec::with_capacity(limits.output_bytes);
     let mut out = 0;
     let mut err = 0;
+    let mut header = Vec::new();
+    let mut header_len = None;
     loop {
-        if cancelled.load(Ordering::Acquire) {
+        let cancelled = attempt.cancelled.load(Ordering::Acquire);
+        let timed_out = Instant::now() >= deadline;
+        let exited = if cancelled || timed_out {
+            None
+        } else {
+            child.poll_exit()?
+        };
+        let stderr_read = read_available(
+            &mut stderr,
+            Output::Stderr,
+            limits.output_bytes + sandbox::MAX_REPORT_BYTES,
+            &mut err,
+            |bytes| {
+                if header_len.is_some() || header.len() >= sandbox::MAX_REPORT_BYTES {
+                    return;
+                }
+                let n = bytes
+                    .iter()
+                    .position(|&byte| byte == b'\n')
+                    .map_or(bytes.len(), |n| n + 1)
+                    .min(sandbox::MAX_REPORT_BYTES - header.len());
+                header.extend_from_slice(&bytes[..n]);
+                if header.last() == Some(&b'\n')
+                    && let Some(body) = header.strip_prefix(sandbox::PREFIX)
+                    && let Ok(parsed) = serde_json::from_slice(body)
+                {
+                    *report = parsed;
+                    header_len = Some(header.len());
+                }
+            },
+        );
+        if cancelled {
             return Ok(None);
         }
-        if Instant::now() >= deadline {
+        if timed_out {
             return Err(Failure::Timeout);
         }
-
-        let exited = child
-            .0
-            .try_wait()
-            .map_err(|e| Failure::ProcessIo(e.kind()))?;
-        child.1 = exited.is_some();
+        if report.setup_error.is_some() {
+            return Err(Failure::SandboxSetup);
+        }
+        let stderr_at_limit = header_len
+            .is_some_and(|header_len| err.saturating_sub(header_len) > limits.output_bytes)
+            || matches!(stderr_read, Err(Failure::OutputOverflow { .. }));
+        if stderr_at_limit {
+            return Err(Failure::OutputOverflow {
+                stream: Output::Stderr,
+                limit: limits.output_bytes,
+            });
+        }
+        stderr_read?;
         read_available(
             &mut stdout,
             Output::Stdout,
@@ -355,14 +496,10 @@ fn run(
             &mut out,
             |bytes| manifest_bytes.extend_from_slice(bytes),
         )?;
-        read_available(
-            &mut stderr,
-            Output::Stderr,
-            limits.output_bytes,
-            &mut err,
-            |_| {},
-        )?;
         if let Some(status) = exited {
+            if header_len.is_none() {
+                return Err(Failure::SandboxSetup);
+            }
             if let Some(signal) = status.signal() {
                 return Err(Failure::Crash { signal });
             }
@@ -373,7 +510,6 @@ fn run(
             }
             return decode_manifest(&manifest_bytes).map(Some);
         }
-
         thread::sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())));
     }
 }
@@ -391,6 +527,8 @@ fn read_available(
         match pipe.read(&mut buffer[..max_read]) {
             Ok(0) => return Ok(()),
             Ok(count) if count > limit - *used => {
+                on_bytes(&buffer[..limit - *used]);
+                *used = limit;
                 return Err(Failure::OutputOverflow { stream, limit });
             }
             Ok(count) => {
@@ -459,6 +597,7 @@ mod publication_tests {
                 state.active = Some(Active {
                     path: path.clone(),
                     cancelled: cancelled.clone(),
+                    pid: Arc::default(),
                 });
                 if let Some(reason) = &prior {
                     state.quarantine.insert(path.clone(), reason.clone());
@@ -474,6 +613,7 @@ mod publication_tests {
                     path.clone(),
                     result,
                     cancelled.load(Ordering::Acquire),
+                    sandbox::Report::default(),
                 );
             }
             assert_eq!(supervisor.status(&path), Some(Status::Cancelled));

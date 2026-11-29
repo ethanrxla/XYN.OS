@@ -10,7 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use xyn_plugin_scan::{Failure, Format, Limits, Output, StartError, Status, Supervisor};
+use xyn_plugin_scan::{
+    Completion, Failure, Format, Limits, Output, StartError, Status, Supervisor,
+    sandbox::{Config, Enforcement, ResourceLimits},
+};
 
 struct Directory(PathBuf);
 
@@ -63,13 +66,23 @@ fn scanner() -> &'static Path {
     })
 }
 
+fn sandbox() -> Config {
+    let mut config = Config::system(PathBuf::from(env!("CARGO_BIN_EXE_xyn-scan-sandbox")));
+    if Path::new("/nix/store").is_dir() {
+        // Cargo's Nix fixture binary uses the Nix dynamic-loader closure.
+        config.library_paths.push("/nix/store".into());
+    }
+    config
+}
+
 fn supervisor(timeout: Duration) -> Supervisor {
-    Supervisor::new(
+    Supervisor::new_with_sandbox(
         scanner().to_owned(),
         Limits {
             timeout,
             output_bytes: 4096,
         },
+        sandbox(),
     )
     .unwrap()
 }
@@ -167,6 +180,10 @@ fn quarantine_records_crash_bad_exit_malformed_output_and_each_stream_limit() {
             Some(why.clone()),
             "{mode}"
         );
+        assert!(
+            supervisor.result(&path).unwrap().sandbox.no_new_privileges,
+            "{mode}"
+        );
         assert_eq!(
             supervisor.scan(&path),
             Err(StartError::Quarantined(why)),
@@ -195,13 +212,8 @@ fn explicit_retry_can_clear_quarantine_after_success() {
     assert_eq!(supervisor.quarantine_reason(&path), None);
 }
 
-fn child_pid(fixture: &Path) -> u32 {
-    eventually(|| {
-        fs::read_to_string(fixture.with_extension("pid"))
-            .ok()?
-            .parse()
-            .ok()
-    })
+fn child_pid(supervisor: &Supervisor, fixture: &Path) -> u32 {
+    eventually(|| supervisor.child_pid(fixture))
 }
 
 fn assert_reaped(pid: u32) {
@@ -215,7 +227,7 @@ fn hanging_child_times_out_while_status_and_busy_checks_remain_available() {
     let other = dir.fixture("success");
     let supervisor = supervisor(Duration::from_secs(1));
     supervisor.scan(&path).unwrap();
-    let pid = child_pid(&path);
+    let pid = child_pid(&supervisor, &path);
     assert_eq!(supervisor.status(&path), Some(Status::Running));
     assert_eq!(supervisor.status(&other), None);
     assert_eq!(supervisor.scan(&other), Err(StartError::Busy));
@@ -242,7 +254,7 @@ fn cancellation_reaps_a_running_child_and_preserves_prior_quarantine() {
     );
     fs::write(&path, "hang").unwrap();
     supervisor.retry(&path).unwrap();
-    let pid = child_pid(&path);
+    let pid = child_pid(&supervisor, &path);
     assert!(supervisor.cancel(&path));
     assert!(matches!(
         supervisor.status(&path),
@@ -422,7 +434,7 @@ fn queue_submit_is_responsive_during_hang_and_attempt_budget_bounds_batch() {
     );
     assert_eq!(queue.submit(path.clone(), [1; 32]), Submit::Accepted);
     queue.poll(0);
-    child_pid(&path);
+    eventually(|| queue.child_pid(&path));
     assert_eq!(queue.submit(next.clone(), [2; 32]), Submit::Accepted);
     assert_eq!(
         queue.status(&path),
@@ -512,4 +524,154 @@ fn persisted_queue_restores_backoff_known_good_and_hash_keyed_quarantine() {
         restored.poll(1001);
         matches!(restored.status(&malformed), Some(QueueStatus::Succeeded(_))).then_some(())
     });
+}
+
+fn probes(
+    supervisor: &Supervisor,
+    path: &Path,
+) -> (Completion, std::collections::BTreeMap<String, bool>) {
+    supervisor.scan(path).unwrap();
+    let status = done(supervisor, path);
+    let result = supervisor.result(path).unwrap();
+    assert_eq!(result.status, status);
+    let Status::Succeeded(manifest) = &result.status else {
+        panic!("{result:?}");
+    };
+    let values = manifest
+        .parameters
+        .iter()
+        .map(|parameter| (parameter.id.clone(), parameter.default == 1.0))
+        .collect();
+    (result, values)
+}
+
+#[test]
+fn sandbox_limits_environment_and_network_and_reports_all_caps() {
+    let dir = Directory::new();
+    let supervisor = supervisor(Duration::from_secs(5));
+    let (result, values) = probes(&supervisor, &dir.fixture("sandbox-env-network"));
+    assert!(!values["environment_leak"]);
+    let report = result.sandbox;
+    assert!(
+        report.environment_scrubbed
+            && report.private_working_directory
+            && report.descriptors_closed
+            && report.no_new_privileges
+            && report.core_dumps_disabled
+    );
+    assert_eq!(report.resources.address_space_bytes, Some(2 << 30));
+    assert_eq!(report.resources.cpu_seconds, Some(5));
+    assert_eq!(report.resources.open_files, Some(64));
+    assert_eq!(report.resources.file_size_bytes, Some(32 << 20));
+    assert_eq!(report.resources.processes, Some(32));
+    match report.network {
+        Enforcement::Applied => {
+            assert!(!values["udp_socket"]);
+            assert!(!values["unix_socket"]);
+            eprintln!("Network: UDP and Unix socket creation denied.");
+        }
+        Enforcement::Unavailable => {
+            eprintln!("Network socket-denial checks skipped: seccomp unavailable.")
+        }
+        state => panic!("unexpected network report: {state:?}"),
+    }
+}
+
+#[test]
+fn sandbox_filesystem_confines_scanner_when_landlock_is_available() {
+    let dir = Directory::new();
+    let unlisted = dir.0.join("unlisted.txt");
+    fs::write(&unlisted, b"isolated fixture").unwrap();
+    let fixture = dir.fixture("sandbox-filesystem");
+    fs::write(
+        &fixture,
+        format!("sandbox-filesystem\n{}", unlisted.display()),
+    )
+    .unwrap();
+    let (result, values) = probes(&supervisor(Duration::from_secs(5)), &fixture);
+    match result.sandbox.filesystem {
+        Enforcement::Applied | Enforcement::Partial => {
+            assert!(result.sandbox.landlock_abi.is_some());
+            assert!(!values["outside_read"]);
+            assert!(!values["outside_write"]);
+            assert!(!fixture.with_extension("outside-write").exists());
+            eprintln!(
+                "Landlock ABI {:?}: unlisted read and outside write denied.",
+                result.sandbox.landlock_abi
+            );
+        }
+        Enforcement::Unavailable => {
+            assert_eq!(result.sandbox.landlock_abi, None);
+            eprintln!("Filesystem denial checks skipped: Landlock unavailable on this kernel.");
+        }
+        state => panic!("unexpected filesystem report: {state:?}"),
+    }
+}
+
+#[test]
+fn sandbox_rejects_over_limit_memory_and_a_single_spawn_probe() {
+    let dir = Directory::new();
+    let mut policy = sandbox();
+    policy.resources = ResourceLimits {
+        address_space_bytes: 128 << 20,
+        processes: 1,
+        ..ResourceLimits::default()
+    };
+    let supervisor =
+        Supervisor::new_with_sandbox(scanner().to_owned(), Limits::default(), policy).unwrap();
+    let (memory, values) = probes(&supervisor, &dir.fixture("sandbox-memory"));
+    assert!(!values["oversized_reserve"]);
+    assert_eq!(
+        memory.sandbox.resources.address_space_bytes,
+        Some(128 << 20)
+    );
+    let (fork, values) = probes(&supervisor, &dir.fixture("sandbox-process"));
+    assert_eq!(fork.sandbox.resources.processes, Some(1));
+    if fork.sandbox.process_limit_enforced {
+        assert!(!values["child_started"]);
+        assert!(values["process_limit"]);
+        eprintln!("Process limit denied the single bounded spawn probe.");
+    } else {
+        eprintln!("Process limit test skipped for privileged execution.");
+    }
+}
+
+#[test]
+fn sandbox_closes_an_inherited_descriptor_before_scanner_exec() {
+    use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
+    use std::os::fd::AsRawFd;
+    let dir = Directory::new();
+    let path = dir.fixture("hang");
+    let file = fs::File::open(&path).unwrap();
+    let inherited = fcntl_dupfd_cloexec(&file, 100).unwrap();
+    fcntl_setfd(&inherited, FdFlags::empty()).unwrap();
+    let supervisor = supervisor(Duration::from_secs(5));
+    supervisor.scan(&path).unwrap();
+    let pid = child_pid(&supervisor, &path);
+    eventually(|| {
+        let exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        (exe == scanner()).then_some(())
+    });
+    assert!(!Path::new(&format!("/proc/{pid}/fd/{}", inherited.as_raw_fd())).exists());
+    assert!(supervisor.cancel(&path));
+    assert_eq!(done(&supervisor, &path), Status::Cancelled);
+    assert!(supervisor.result(&path).unwrap().sandbox.descriptors_closed);
+    assert_reaped(pid);
+}
+
+#[test]
+fn a_missing_launcher_never_runs_the_scanner_unconfined() {
+    let dir = Directory::new();
+    let input = dir.fixture("success");
+    let policy = Config::system(dir.0.join("missing-launcher"));
+    let supervisor =
+        Supervisor::new_with_sandbox(scanner().to_owned(), Limits::default(), policy).unwrap();
+    supervisor.scan(&input).unwrap();
+    assert_eq!(
+        done(&supervisor, &input),
+        Status::Quarantined(Failure::StartChild(std::io::ErrorKind::NotFound))
+    );
+    let report = supervisor.result(&input).unwrap().sandbox;
+    assert_eq!(report.filesystem, Enforcement::Unverified);
+    assert!(!report.no_new_privileges);
 }

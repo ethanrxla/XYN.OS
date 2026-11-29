@@ -117,6 +117,16 @@ impl ScanQueue {
         self.jobs.get(path).map(|job| &job.status)
     }
 
+    /// O(log jobs). Most recent actual scan completion. Restored cached entries have no live report.
+    pub fn scan_result(&self, path: &Path) -> Option<crate::Completion> {
+        self.supervisor.result(path)
+    }
+
+    /// O(path length). Current child identity for an active job.
+    pub fn child_pid(&self, path: &Path) -> Option<u32> {
+        self.supervisor.child_pid(path)
+    }
+
     pub fn budget_exhausted(&self) -> bool {
         self.starts >= self.limits.batch_attempt_budget
     }
