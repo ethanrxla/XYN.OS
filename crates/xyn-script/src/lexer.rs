@@ -237,7 +237,13 @@ impl<'a> Lexer<'a> {
                 return Ok(TokenKind::Key { pitch, mode });
             }
             let digits = ending.strip_prefix('-').unwrap_or(ending);
-            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            let decimal_subtraction = ending.starts_with('-')
+                && self.peek() == Some('.')
+                && starts_number(&self.source[self.next..]);
+            if !decimal_subtraction
+                && !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+            {
                 let octave = ending
                     .parse::<i16>()
                     .map_err(|_| self.error(start, "note octave out of range"))?;

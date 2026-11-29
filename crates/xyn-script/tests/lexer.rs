@@ -214,3 +214,13 @@ fn ratio_can_start_denominator_with_decimal_point() {
     );
     assert_eq!(tokens[0].span, Span { start: 0, end: 4 });
 }
+
+#[test]
+fn negative_note_octave_does_not_consume_decimal_subtraction() {
+    let tokens = lex("A-1.5 Bb-1.foo").unwrap();
+    assert_eq!(tokens[0].kind, TokenKind::Identifier("A"));
+    assert_eq!(tokens[1].kind, TokenKind::Punctuation(Punctuation::Minus));
+    assert_eq!(tokens[2].kind, TokenKind::Number(1.5));
+    assert!(matches!(tokens[3].kind, TokenKind::Note { octave: -1, .. }));
+    assert_eq!(tokens[4].kind, TokenKind::Punctuation(Punctuation::Dot));
+}
