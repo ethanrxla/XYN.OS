@@ -102,12 +102,6 @@ impl Authority {
         deadline == u64::MAX || self.now() < deadline
     }
 
-    // Hold the consent gate over publication to order rename against revocation.
-    pub(crate) fn publication_guard(&self) -> Option<impl Drop + '_> {
-        let guard = self.audit.lock().unwrap();
-        self.allowed().then_some(guard)
-    }
-
     fn tick(&self, tick: u64) {
         self.control_tick.fetch_max(tick, Ordering::AcqRel);
     }
@@ -154,8 +148,10 @@ impl GrantHandle {
     /// O(1). The next callback observes the new deadline without locks or syscalls.
     pub fn revoke(&self, now: u64) {
         let authority = &self.0;
-        let guard = authority.audit.lock().unwrap();
+        authority.deadline.store(0, Ordering::Release);
         authority.tick(now);
+        let guard = authority.audit.lock().unwrap();
+        // Order concurrent grant decisions with their audit entries.
         authority.deadline.store(0, Ordering::Release);
         authority.append(guard, AuditKind::Revoked);
     }

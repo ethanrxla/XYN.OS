@@ -306,7 +306,7 @@ impl SealedExport<'_> {
         name: &OsStr,
         format: WavFormat,
     ) -> Result<ExportReport, ExportError> {
-        self.write_inner(directory, name, format, || Ok(()))
+        self.write_inner(directory, name, format, |from, to| fs::rename(from, to))
     }
 
     fn write_inner(
@@ -314,7 +314,7 @@ impl SealedExport<'_> {
         directory: &Path,
         name: &OsStr,
         format: WavFormat,
-        before_rename: impl FnOnce() -> io::Result<()>,
+        publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
     ) -> Result<ExportReport, ExportError> {
         self.export.access.check_authority()?;
         let path = destination_name(name)?;
@@ -359,18 +359,8 @@ impl SealedExport<'_> {
         )?;
         writer.flush()?;
         writer.get_ref().sync_all()?;
-        before_rename()?;
-        {
-            let _consent = match export.access.authority {
-                Some(authority) => Some(
-                    authority
-                        .publication_guard()
-                        .ok_or(ExportError::PermissionDenied)?,
-                ),
-                None => None,
-            };
-            fs::rename(&temp.0, &target)?;
-        }
+        export.access.check_authority()?;
+        publish(&temp.0, &target)?;
         dir.sync_all()?;
         Ok(ExportReport {
             frames: export.end - export.start,
@@ -517,6 +507,83 @@ mod tests {
             .unwrap();
         registry.enable(1, Consent::Enable).unwrap();
         registry
+    }
+
+    fn managed_source() -> (crate::policy::PolicyRegistry<1>, crate::policy::GrantHandle) {
+        use crate::policy::{Descriptor, PolicyRegistry, SourceClass, SourceId};
+        let mut registry = PolicyRegistry::new(1 << 20, 16);
+        let grant = registry
+            .register(
+                Descriptor {
+                    id: SourceId(1),
+                    class: SourceClass::Microphone,
+                },
+                SourceConfig {
+                    sample_rate: 8,
+                    seconds: 1,
+                    channels: 1,
+                    queue_blocks: 2,
+                    first_frame: 0,
+                },
+            )
+            .unwrap();
+        grant.grant(0, Some(10)).unwrap();
+        registry.start(SourceId(1), 0).unwrap();
+        (registry, grant)
+    }
+
+    fn seal_first(worker: crate::policy::PolicyWorker<'_, 1>) -> SealedExport<'_> {
+        worker.worker.drain();
+        let mut export = worker
+            .access
+            .begin(worker.worker, Selection::Sequences(0..1))
+            .unwrap()
+            .allocate()
+            .unwrap();
+        assert!(export.copy_next(worker.worker).unwrap());
+        export.seal(worker.worker).unwrap()
+    }
+
+    #[test]
+    fn revocation_stops_capture_while_publication_is_blocked() {
+        use crate::{PushOutcome, policy::SourceId};
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let dir = Directory::new();
+        let (mut registry, grant) = managed_source();
+        let mut session = registry.session(SourceId(1)).unwrap();
+        let (mut producer, worker) = session.split();
+        assert_eq!(producer.push(1, &[0.5]), PushOutcome::Queued);
+        let sealed = seal_first(worker);
+        thread::scope(|scope| {
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let (revoked_tx, revoked_rx) = mpsc::channel();
+            let directory = &dir.0;
+            let writer = scope.spawn(move || {
+                sealed.write_inner(
+                    directory,
+                    OsStr::new("clip.wav"),
+                    WavFormat::Pcm24,
+                    |from, to| {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        fs::rename(from, to)
+                    },
+                )
+            });
+            entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            scope.spawn(move || {
+                grant.revoke(2);
+                revoked_tx.send(()).unwrap();
+            });
+            let revoked = revoked_rx.recv_timeout(Duration::from_secs(2));
+            let pushed = producer.push(2, &[1.0]);
+            release_tx.send(()).unwrap();
+            let _publication = writer.join().unwrap();
+            assert!(revoked.is_ok());
+            assert_eq!(pushed, PushOutcome::PermissionDenied);
+        });
     }
 
     #[test]
@@ -701,7 +768,7 @@ mod tests {
             &directory.0,
             OsStr::new("clip.wav"),
             WavFormat::Pcm24,
-            || {
+            |_, _| {
                 Err(io::Error::other(
                     "simulated failure immediately before rename",
                 ))
