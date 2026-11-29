@@ -1,0 +1,222 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+use xyn_media::{WavEncoding, WavOptions, decode_file, export_wav, hash_file};
+use xyn_meter::{Config, Meter};
+
+const RATE: u32 = 48_000;
+
+struct Fixture {
+    temp: tempfile::TempDir,
+    plan: PathBuf,
+    source: PathBuf,
+    output: PathBuf,
+    pcm: Vec<f32>,
+}
+
+impl Fixture {
+    fn new(frames: usize, amplitude: f32) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("plan");
+        fs::create_dir(&root).unwrap();
+        let plan = root.join("project.json");
+        let source = root.join("source.wav");
+        let output = temp.path().join("out.wav");
+        let pcm: Vec<_> = (0..frames)
+            .flat_map(|i| [amplitude * (i as f32 * std::f32::consts::TAU / 48.0).sin(); 2])
+            .collect();
+        export_wav(
+            &source,
+            WavOptions::new(RATE, 2, WavEncoding::Float32),
+            |wav| wav.write(&pcm),
+        )
+        .unwrap();
+        let fixture = Self {
+            temp,
+            plan,
+            source,
+            output,
+            pcm,
+        };
+        fixture.set_document(fixture.document());
+        fixture
+    }
+
+    fn document(&self) -> Value {
+        json!({
+            "schemaVersion":1, "sampleRate":RATE,"lengthFrames":self.pcm.len()/2,"blockSize":8192,
+            "sources": {"tone":{"path":"source.wav","sha256":hash_file(&self.source).unwrap().to_string()}},
+            "tracks":[{"id":"tracks","kind":"bus","clips":[{"source":"tone","timelineStart":0,"length":self.pcm.len()/2}]}]
+        })
+    }
+
+    fn set_document(&self, document: Value) {
+        fs::write(&self.plan, serde_json::to_vec(&document).unwrap()).unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_xyn-render"))
+            .arg(&self.plan)
+            .arg(&self.output)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn report_path(&self) -> PathBuf {
+        self.output.with_extension("wav.json")
+    }
+
+    fn report(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.report_path()).unwrap()).unwrap()
+    }
+}
+
+fn ok(output: Output) {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn fails(output: Output, message: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains(message),
+        "expected {message:?}, got {stderr}"
+    );
+}
+
+#[test]
+fn integer_round_trip_and_report_match_direct_meter() {
+    let fixture = Fixture::new(153_001, 0.125);
+    ok(fixture.command(&["--format", "24"]));
+    let mut samples = Vec::new();
+    let info = decode_file(&fixture.output, |_, block| {
+        samples.extend_from_slice(block);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(info.spec.bit_depth, Some(24));
+    assert_eq!(info.frames, 153_001);
+    assert_eq!(samples.len(), fixture.pcm.len());
+    assert!(
+        samples
+            .iter()
+            .zip(&fixture.pcm)
+            .all(|(actual, expected)| (actual - expected).abs() <= 2.0 / 8388608.0)
+    );
+
+    let (mut meter, reader) = Meter::new(Config {
+        sample_rate: RATE,
+        channels: 2,
+        max_block_frames: 4800,
+        rms_window_frames: 4800,
+        peak_hold_frames: u32::MAX,
+        peak_release_db_per_second: 20.0,
+    })
+    .unwrap();
+    let mut max_short = f64::NEG_INFINITY;
+    for block in fixture.pcm.chunks(9600) {
+        meter.process(block).unwrap();
+        max_short = max_short.max(reader.try_read().unwrap().short_term_lufs);
+    }
+    let readings = meter.finish();
+    let max_short = max_short.max(readings.short_term_lufs);
+    let sample_peak = readings
+        .channels
+        .iter()
+        .map(|channel| channel.sample_peak)
+        .fold(0.0, f64::max);
+    let true_peak = readings
+        .channels
+        .iter()
+        .map(|channel| channel.true_peak)
+        .fold(0.0, f64::max);
+    let report = fixture.report();
+    assert_eq!(report["lengthFrames"], 153_001);
+    assert_eq!(report["clippedSamples"], 0);
+    for (key, expected) in [
+        ("samplePeak", sample_peak),
+        ("truePeak", true_peak),
+        ("integratedLufs", readings.integrated_lufs),
+        ("maxShortTermLufs", max_short),
+    ] {
+        assert!(
+            (report[key].as_f64().unwrap() - expected).abs() < 1e-10,
+            "{key}: {}",
+            report[key]
+        );
+    }
+}
+
+#[test]
+fn clipping_writes_report_and_requires_explicit_override() {
+    let fixture = Fixture::new(480, 1.5);
+    fails(fixture.command(&["--format", "16"]), "render clipped");
+    assert!(!fixture.output.exists());
+    assert!(fixture.report()["clippedSamples"].as_u64().unwrap() > 0);
+    assert_eq!(fixture.report()["clipped"], true);
+    ok(fixture.command(&["--allow-clip"]));
+    assert!(fixture.output.is_file());
+}
+
+#[test]
+fn validates_source_containment_and_hash_on_the_opened_file() {
+    let fixture = Fixture::new(480, 0.1);
+    let outside = fixture.temp.path().join("outside.wav");
+    fs::copy(&fixture.source, &outside).unwrap();
+    let link = fixture.plan.parent().unwrap().join("outside-link.wav");
+    symlink(&outside, link).unwrap();
+    for (path, expected) in [
+        (outside.to_str().unwrap(), "source path must be relative"),
+        ("../outside.wav", "source path must be relative"),
+        ("outside-link.wav", "source path leaves the plan directory"),
+    ] {
+        let mut doc = fixture.document();
+        doc["sources"]["tone"]["path"] = json!(path);
+        fixture.set_document(doc);
+        fails(fixture.command(&[]), expected);
+        assert!(!fixture.output.exists());
+    }
+    let mut doc = fixture.document();
+    doc["sources"]["tone"]["sha256"] = json!("0".repeat(64));
+    fixture.set_document(doc);
+    fails(fixture.command(&[]), "hash mismatch");
+    assert!(!fixture.output.exists());
+    let local_link = fixture.plan.parent().unwrap().join("in-root.wav");
+    symlink(Path::new("source.wav"), local_link).unwrap();
+    let mut doc = fixture.document();
+    doc["sources"]["tone"]["path"] = json!("in-root.wav");
+    fixture.set_document(doc);
+    ok(fixture.command(&[]));
+}
+
+#[test]
+fn failure_publishing_report_disposes_of_staged_audio() {
+    let fixture = Fixture::new(480, 0.1);
+    fs::create_dir(fixture.report_path()).unwrap();
+    let before = fs::read_dir(fixture.temp.path()).unwrap().count();
+    let output = fixture.command(&[]);
+    assert!(!output.status.success());
+    assert!(!fixture.output.exists());
+    assert_eq!(fs::read_dir(fixture.temp.path()).unwrap().count(), before);
+}
+
+#[test]
+fn resampling_uses_output_rate_for_file_and_report_length() {
+    let fixture = Fixture::new(4801, 0.125);
+    ok(fixture.command(&["--format", "32", "--rate", "44100"]));
+    let info = decode_file(&fixture.output, |_, _| Ok(())).unwrap();
+    assert_eq!(info.spec.sample_rate, 44_100);
+    assert_eq!(info.spec.bit_depth, Some(32));
+    assert_eq!(info.frames, 4411);
+    assert_eq!(fixture.report()["lengthFrames"], 4411);
+    assert_eq!(fixture.report()["sampleRate"], 44_100);
+}

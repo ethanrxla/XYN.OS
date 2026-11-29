@@ -44,4 +44,58 @@ The generated fixtures for the T08 length and headroom reference and the
 T10 alignment reference run with `cargo test -p xyn-render --locked`. The
 three-path impulse test requires zero samples of alignment error. The
 allocation test uses the workspace's already-locked MIT-compatible
-`allocation-counter` dev dependency. The crate has no runtime dependencies.
+`allocation-counter` dev dependency. The core renderer uses the Rust standard library.
+
+## Render a plan file
+
+```sh
+xyn-render plan.json out.wav --format 24 --rate 44100
+```
+
+The version-1 JSON below shows one audio track. Replace the example digest
+with the lowercase SHA-256 of the encoded source. Assets resolve relative
+to the plan file, and the decoded sample rate must match the plan.
+
+```json
+{
+  "schemaVersion": 1,
+  "sampleRate": 48000,
+  "lengthFrames": 48000,
+  "blockSize": 1024,
+  "sources": {
+    "sample": {
+      "path": "samples/tone.wav",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "tracks": [
+    {
+      "id": "audio",
+      "clips": [{"source": "sample", "timelineStart": 0, "length": 48000}]
+    }
+  ]
+}
+```
+
+Tracks default to kind `audio`. The optional `bus` kind starts with unity
+balance. The optional top-level `master` uses the same properties as a
+track and defaults to ID `master`. Track fields include `output`, `sends`,
+`gain`, `pan`, `mute`, `solo`, `gainAutomation`, `panAutomation` and
+`inserts`. Sends specify `target`, `tap` (`preFader` or `postFader`) and
+optional linear `gain`. Automation points use `frame` and `value`.
+Insert kinds are `gain` with `gain`, `polarity`, and `delay` with `samples`.
+Clips can set `sourceOffset`, linear `gain` and `fadeIn` or `fadeOut`.
+A fade takes `frames` and `curve` (`linear`, `equalPower` or `exponential`).
+Use `centrePanDb` to override the pan law.
+
+Output is stereo at 44.1, 48 or 96 kHz. `--format 16` and `--format 24`
+write dithered integers, and `--format 32` writes float. The default format
+is 24-bit and the default rate is the plan rate. Rate conversion stages
+the render as private float PCM before resampling.
+
+The report is written to `out.wav.json`. It measures the output-rate
+signal before quantization. Silent or unavailable loudness is JSON
+`null`. Samples at full scale or a true peak above full scale mark the
+render as clipped. A clipped render writes its report and exits with an
+error unless `--allow-clip` is set. Successful reports and audio files
+are each published by atomic rename, with the WAV published last.

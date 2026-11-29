@@ -7,13 +7,16 @@ mod wav;
 mod waveform;
 
 use std::fmt::{self, Display, Formatter, Write as _};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-pub use audio::{AudioFormat, AudioInfo, AudioSpec, MAX_CHANNELS, decode_file};
+pub use audio::{
+    AudioFormat, AudioInfo, AudioSpec, MAX_CHANNELS, decode_file, decode_verified_file,
+};
 pub use resample::resample_file;
 pub use wav::{WavEncoding, WavOptions, WavReport, WavStream, export_wav};
 pub use waveform::{Peak, Waveform, Zoom, open_waveform};
@@ -27,6 +30,7 @@ pub enum Error {
     Unsupported(&'static str),
     ResourceLimit(&'static str),
     SourceChanged,
+    HashMismatch,
     InvalidCache(&'static str),
 }
 
@@ -40,6 +44,7 @@ impl Display for Error {
             Self::Unsupported(reason) => write!(f, "unsupported audio: {reason}"),
             Self::ResourceLimit(reason) => write!(f, "audio limit reached: {reason}"),
             Self::SourceChanged => f.write_str("audio source changed during import"),
+            Self::HashMismatch => f.write_str("audio source hash mismatch"),
             Self::InvalidCache(reason) => write!(f, "invalid waveform cache: {reason}"),
         }
     }
@@ -91,4 +96,17 @@ fn hash_reader(mut reader: impl Read) -> Result<AssetHash, Error> {
             Err(err) => return Err(err.into()),
         }
     }
+}
+
+fn ensure_unchanged(file: &File, before: &Metadata) -> Result<(), Error> {
+    let after = file.metadata()?;
+    if before.len() != after.len()
+        || before.mtime() != after.mtime()
+        || before.mtime_nsec() != after.mtime_nsec()
+        || before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
+    {
+        return Err(Error::SourceChanged);
+    }
+    Ok(())
 }

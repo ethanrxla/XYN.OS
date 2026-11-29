@@ -79,6 +79,25 @@ pub fn decode_file(
     decode(File::open(path)?, on_block)
 }
 
+/// Verify the encoded bytes in O(file bytes), then decode from the same
+/// open descriptor. The callback may receive blocks before a late error.
+pub fn decode_verified_file(
+    mut file: File,
+    expected: crate::AssetHash,
+    on_block: impl FnMut(AudioSpec, &[f32]) -> io::Result<()>,
+) -> Result<AudioInfo, Error> {
+    let original = file.metadata()?;
+    file.rewind()?;
+    if crate::hash_reader(&mut file)? != expected {
+        return Err(Error::HashMismatch);
+    }
+    crate::ensure_unchanged(&file, &original)?;
+    file.rewind()?;
+    let info = decode(file.try_clone()?, on_block)?;
+    crate::ensure_unchanged(&file, &original)?;
+    Ok(info)
+}
+
 pub(super) fn decode(
     mut file: File,
     mut on_block: impl FnMut(AudioSpec, &[f32]) -> io::Result<()>,

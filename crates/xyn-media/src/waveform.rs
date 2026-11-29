@@ -1,10 +1,12 @@
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::audio;
-use crate::{AssetHash, AudioFormat, AudioInfo, AudioSpec, Error, MAX_CHANNELS, hash_reader};
+use crate::{
+    AssetHash, AudioFormat, AudioInfo, AudioSpec, Error, MAX_CHANNELS, ensure_unchanged,
+    hash_reader,
+};
 
 const VERSION: u32 = 1;
 const MAGIC: &[u8; 4] = b"XYNW";
@@ -155,19 +157,6 @@ pub fn open_waveform(
         info,
         path,
     })
-}
-
-fn ensure_unchanged(file: &File, before: &Metadata) -> Result<(), Error> {
-    let after = file.metadata()?;
-    if before.len() != after.len()
-        || before.mtime() != after.mtime()
-        || before.mtime_nsec() != after.mtime_nsec()
-        || before.ctime() != after.ctime()
-        || before.ctime_nsec() != after.ctime_nsec()
-    {
-        return Err(Error::SourceChanged);
-    }
-    Ok(())
 }
 
 // Points are written in order of the frame completing each window. Ties
