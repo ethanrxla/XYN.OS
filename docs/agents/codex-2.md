@@ -136,3 +136,8 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 
 - Branch `codex/c2-scenes`, implementation `005b7f8`. Added durable ordered scenes and slots, acknowledged launch intent, stop and arrangement overrides, and arrangement capture. Schema 9 opens schema 8 with empty session collections. Launch plans use the mock engine.
 - Formatting, Clippy with warnings denied, locked build and 170 locked workspace tests passed, including 200 generated launch sequences. One ffmpeg fixture test is opt-in. No dependency or licence changes. Pending: Claude runs `scripts/check`. Revert the implementation and keep a schema 8 checkpoint with its sidecars to roll back.
+
+### Chain 27 done
+
+- Branch `codex/c2-bundle`, implementation `6e395d2`. Added portable bundle save-as, revision-tagged environment metadata, private journal and writer lock, named snapshots, missing-plugin placeholders and paged asset audit. Schema 10 preserves opaque plugin state references and opens older bare checkpoints. Save-as leaves the working project open. Audit locates moved assets among regular siblings.
+- Formatting, Clippy with warnings denied, locked build and 173 locked workspace tests passed. The separate ffmpeg fixture test passed. The Linux pseudo-terminal smoke test passed three times. No dependency or licence changes. Pending: Claude runs `scripts/check`. Roll back by reverting the implementation and retaining a schema 9 checkpoint with its sidecars. Stopped at the end of block E.
