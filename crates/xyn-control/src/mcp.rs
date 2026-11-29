@@ -335,6 +335,77 @@ fn tool(route: &str) -> Value {
                 "items": {"type": "integer", "minimum": 0, "maximum": 127}}}),
             json!(["patternId", "steps"]),
         ),
+        "note.add" => (
+            "Insert caller-identified piano-roll notes",
+            json!({"patternId":id,"notes":{"type":"array","minItems":1,"maxItems":512,
+                "items":{"type":"object","required":["noteId","startTick","lengthTicks","pitch","velocity"],
+                    "properties":{"noteId":id,"startTick":{"type":"integer","minimum":0},
+                    "lengthTicks":{"type":"integer","minimum":1},"pitch":{"type":"integer","minimum":0,"maximum":127},
+                    "velocity":{"type":"integer","minimum":1,"maximum":127}},"additionalProperties":false}}}),
+            json!(["patternId", "notes"]),
+        ),
+        "note.remove" | "note.move" | "note.resize" | "note.setVelocity" | "note.quantize"
+        | "note.transpose" | "note.duplicate" => {
+            let (description, fields, extra) = match route {
+                "note.remove" => ("Remove selected notes", json!({}), vec![]),
+                "note.move" => (
+                    "Shift selected notes in time and pitch",
+                    json!({
+                        "tickDelta":{"type":"integer"},"pitchDelta":{"type":"integer"}
+                    }),
+                    vec!["tickDelta", "pitchDelta"],
+                ),
+                "note.resize" => (
+                    "Resize selected notes",
+                    json!({"lengthTicks":{"type":"integer","minimum":1},
+                    "anchor":{"enum":["start","end"]}}),
+                    vec!["lengthTicks"],
+                ),
+                "note.setVelocity" => (
+                    "Set velocity on selected notes",
+                    json!({"velocity":{"type":"integer","minimum":1,"maximum":127}}),
+                    vec!["velocity"],
+                ),
+                "note.quantize" => (
+                    "Quantize selected note boundaries",
+                    json!({"gridTicks":{"type":"integer","minimum":1},
+                    "strength":{"type":"integer","minimum":0,"maximum":100},"mode":{"enum":["start","startAndEnd"]}}),
+                    vec!["gridTicks", "strength"],
+                ),
+                "note.transpose" => (
+                    "Transpose selected notes in semitones",
+                    json!({"semitones":{"type":"integer"}}),
+                    vec!["semitones"],
+                ),
+                _ => (
+                    "Duplicate selected notes with fresh IDs",
+                    json!({"tickDelta":{"type":"integer"},
+                    "newNoteIds":{"type":"array","minItems":1,"maxItems":512,"items":id}}),
+                    vec!["tickDelta", "newNoteIds"],
+                ),
+            };
+            let mut properties = json!({"patternId":id,"noteIds":{"type":"array","minItems":1,"maxItems":512,"items":id}});
+            properties
+                .as_object_mut()
+                .expect("properties")
+                .extend(fields.as_object().expect("fields").clone());
+            let mut required = vec!["patternId", "noteIds"];
+            required.extend(extra);
+            (description, properties, json!(required))
+        }
+        "pattern.notesInRange" => (
+            "Read a page of piano-roll notes by their starting tick and pitch",
+            json!({"patternId":id,"startTick":{"type":"integer","minimum":0},"endTick":{"type":"integer","minimum":1},
+                "minPitch":{"type":"integer","minimum":0,"maximum":127},"maxPitch":{"type":"integer","minimum":0,"maximum":127},
+                "cursor":{"type":"integer","minimum":0}}),
+            json!(["patternId", "startTick", "endTick"]),
+        ),
+        "pattern.duplicate" => (
+            "Duplicate a pattern clip as a linked instance or independent copy",
+            json!({"clipId":id,"newClipId":id,"newPatternId":id,"trackId":id,
+                "startTick":{"type":"integer","minimum":0},"mode":{"enum":["linked","independent"]}}),
+            json!(["clipId", "newClipId", "startTick", "mode"]),
+        ),
         "pattern.setNotes" => (
             "Replace the pattern's notes in integer ticks",
             json!({"patternId": id, "notes": {"type": "array", "maxItems": MAX_PATTERN_NOTES, "items": {

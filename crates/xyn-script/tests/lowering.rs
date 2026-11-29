@@ -524,3 +524,31 @@ fn sends_resolve_bus_names_independently_of_audio_track_names() {
     .unwrap_err();
     assert!(error.message.contains("ambiguous"));
 }
+
+#[test]
+fn quick_note_forms_share_one_mock_service_transaction() {
+    let (mut session, bindings) = setup();
+    let pattern = uuid(54);
+    let note = uuid(55);
+    let reply = direct(
+        &mut session,
+        "verse",
+        "pattern.create",
+        json!({"patternId":pattern,"name":"Verse"}),
+    );
+    assert_eq!(reply.status, Status::Applied);
+    let source = format!(
+        "notes Verse add(\"{note}\", 101, 100, 60, 96)\nnotes Verse move(\"{note}\", 10, -1)\nnotes Verse quantize(\"{note}\", 120, 100)\nnotes Verse transpose([\"{note}\"], 2)"
+    );
+    let before = snapshot(&mut session);
+    let reply = session.dispatch(script(&source, &before, &bindings, "notes"));
+    assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    let after = snapshot(&mut session);
+    assert_eq!(after.revision, before.revision + 1);
+    assert_eq!(
+        after.result.unwrap()["patterns"][pattern]["notes"][0],
+        json!({
+            "noteId":note,"startTick":120,"lengthTicks":100,"pitch":61,"velocity":96
+        })
+    );
+}

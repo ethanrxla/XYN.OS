@@ -197,6 +197,21 @@ fn file_and_inline_scripts_share_live_state_and_repl_history_routes() {
     let result = snapshot.result.unwrap();
     assert_eq!(result["tracks"][TRACK_ID]["effectChain"], json!([instance]));
     assert_eq!(result["redoDepth"], 2);
+    let client = xyn_cli::SocketClient::new(socket.clone());
+    let pattern = "00000000-0000-4000-8000-000000000009";
+    let note_id = "00000000-0000-4000-8000-000000000010";
+    client
+        .command(
+            "pattern.create",
+            json!({"patternId":pattern,"name":"Verse"}),
+            None,
+        )
+        .unwrap();
+    let script = format!("notes Verse add(\"{note_id}\", 0, 120, 60, 96)");
+    let reply = success(xyn().args(["-c", &script]).output().unwrap());
+    assert_eq!(reply.revision, 10);
+    let snapshot = client.query("project.get").unwrap().result.unwrap();
+    assert_eq!(snapshot["patterns"][pattern]["notes"][0]["noteId"], note_id);
     stop.store(true, Ordering::Release);
     UnixStream::connect(&socket).unwrap();
     server.join().unwrap();

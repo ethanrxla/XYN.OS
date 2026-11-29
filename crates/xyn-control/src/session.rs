@@ -21,6 +21,7 @@ const MAX_ERROR_MESSAGE_BYTES: usize = 512;
 const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
 const MAX_POINT_RECEIPT_BYTES: usize = 16 * 1024;
+const MAX_NOTE_RECEIPT_BYTES: usize = 384 * 1024;
 const SNAPSHOT_ENVELOPE_RESERVE: usize = 1024;
 const PAGE_BYTES: usize = 128 * 1024;
 const PAGE_STRING_BYTES: usize = 4096;
@@ -178,22 +179,11 @@ impl<E: EngineControl> Session<E> {
             Command::ProjectGet(_)
                 | Command::MixerLatency(_)
                 | Command::FxParameters(_)
+                | Command::NotesInRange(_)
                 | Command::EventsSubscribe(_)
                 | Command::SessionRestrict(_)
         );
-        if !is_query
-            && let Err(err) = check_mutation_size(
-                &request,
-                if matches!(
-                    command,
-                    Command::TempoMapSet(_) | Command::AutomationSetPoints(_)
-                ) {
-                    MAX_POINT_RECEIPT_BYTES
-                } else {
-                    MAX_RECEIPT_BYTES
-                },
-            )
-        {
+        if !is_query && let Err(err) = check_mutation_size(&request, mutation_limit(&request)) {
             return self.failed(request.request_id, err);
         }
         let response = match self.execute(&request, &command) {
@@ -250,7 +240,7 @@ impl<E: EngineControl> Session<E> {
     fn preview(&self, mut request: Request, transaction: &Transaction) -> Response {
         request.command = "project.transaction".into();
         let staged = (|| {
-            check_mutation_size(&request, MAX_RECEIPT_BYTES)?;
+            check_mutation_size(&request, mutation_limit(&request))?;
             self.check_context(&request, true)?;
             let next = self.next_revision()?;
             self.require_writer()?;
@@ -337,6 +327,15 @@ impl<E: EngineControl> Session<E> {
                 ErrorCode::Unsupported,
                 "restrict through the native socket",
             ));
+        }
+        if let Command::NotesInRange(args) = command {
+            if args.cursor.is_some() && request.expected_revision.is_none() {
+                return Err(error(
+                    ErrorCode::InvalidArgument,
+                    "expectedRevision is required when fetching a page",
+                ));
+            }
+            return self.project.notes_in_range(args).map(Some);
         }
         if let Command::ProjectGet(args) = command {
             if args.cursor.is_some() && request.expected_revision.is_none() {
@@ -830,6 +829,27 @@ impl ActiveFile {
             ErrorCode::LoadFailed,
             "checkpoint changed during open; try again",
         ))
+    }
+}
+
+fn mutation_limit(request: &Request) -> usize {
+    let note_route = |route: &str| route.starts_with("note.") || route == "pattern.setNotes";
+    if note_route(&request.command)
+        || (request.command == "project.transaction"
+            && request.args["commands"].as_array().is_some_and(|commands| {
+                commands
+                    .iter()
+                    .any(|entry| entry["command"].as_str().is_some_and(note_route))
+            }))
+    {
+        MAX_NOTE_RECEIPT_BYTES
+    } else if matches!(
+        request.command.as_str(),
+        "tempoMap.set" | "automation.setPoints"
+    ) {
+        MAX_POINT_RECEIPT_BYTES
+    } else {
+        MAX_RECEIPT_BYTES
     }
 }
 

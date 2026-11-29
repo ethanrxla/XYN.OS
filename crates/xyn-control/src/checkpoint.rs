@@ -10,7 +10,7 @@ use crate::{
     storage::{MAX_CHECKPOINT_BYTES, MAX_CHECKPOINT_FILE_BYTES},
 };
 
-pub(crate) const SCHEMA_VERSION: u32 = 7;
+pub(crate) const SCHEMA_VERSION: u32 = 8;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,6 +130,31 @@ pub(crate) fn decode_project(mut value: Value, version: u32) -> Result<Project, 
                 ErrorCode::LoadFailed,
                 "legacy project contains automation",
             ));
+        }
+    }
+    if version < 8
+        && let Some(patterns) = value.get_mut("patterns").and_then(Value::as_object_mut)
+    {
+        for (pattern_id, pattern) in patterns {
+            if let Some(notes) = pattern.get_mut("notes").and_then(Value::as_array_mut) {
+                for (index, note) in notes.iter_mut().enumerate() {
+                    let fields = note.as_object_mut().ok_or_else(|| {
+                        error(ErrorCode::LoadFailed, "legacy note must be an object")
+                    })?;
+                    if fields
+                        .insert(
+                            "noteId".into(),
+                            crate::project::generated_note_id(pattern_id, index).into(),
+                        )
+                        .is_some()
+                    {
+                        return Err(error(
+                            ErrorCode::LoadFailed,
+                            "legacy note already has an ID",
+                        ));
+                    }
+                }
+            }
         }
     }
     let project: Project = serde_json::from_value(value).map_err(load_error)?;

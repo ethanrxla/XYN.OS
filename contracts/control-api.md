@@ -62,9 +62,9 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. Checkpoint reads and writes allow 2 MiB plus 256 bytes.
 
-Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 7` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
+Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 8` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
-Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 7. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
+Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 8. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
 
 ### Snapshot and delta events
 
@@ -451,3 +451,47 @@ The keyboard mixer pages inserts with PgUp/PgDn and keeps their absolute slot
 numbers. A gain nudge that clamps to the current value leaves history intact.
 Schema 7 stores muted tracks. Omitted mute is false, including in schema 6
 checkpoints and older journals. Clone retains mute and starts disarmed.
+
+### Piano-roll edits
+
+Schema 8 gives every note a canonical lowercase UUID. For old models,
+including historical journal replacements, migration derives UUIDv8 from
+SHA-256 of `xyn.note:<pattern UUID>:<zero-based original index>`, taking the
+first 16 bytes and setting UUID version and variant bits. Legacy
+`pattern.setNotes` replaces a pattern's notes using the same derivation.
+Step routes remain available.
+
+`note.add` accepts `patternId` and `notes` with `noteId`, `startTick`,
+`lengthTicks`, `pitch` and `velocity`. The other edits accept `patternId`
+and `noteIds`. `note.move` takes signed `tickDelta` and `pitchDelta`,
+`note.resize` takes `lengthTicks` and optional `anchor` of `start` or `end`,
+and `note.setVelocity` takes `velocity`. `note.quantize` takes positive
+`gridTicks`, `strength` from 0–100 and optional `mode` of `start` or
+`startAndEnd`. `note.transpose` takes signed `semitones`. `note.duplicate`
+takes `tickDelta` and one fresh ID per input ID in `newNoteIds`.
+`note.remove` needs only the selection. Edit batches allow up to 512 notes
+and are reversible, including in transactions. Failed bounds and overlap
+checks identify the affected notes. Edits do not clamp pitches or crop notes.
+
+Patterns hold at most 4,096 notes. The project limit is 65,536 notes and
+the existing canonical model byte limit also applies. Edits maintain
+`(startTick, pitch, noteId)` order in O((n+k) log(n+k) + patterns) with
+O(n+k) staging space for n existing and k edited notes.
+`pattern.notesInRange` selects starting ticks in `[startTick, endTick)` and
+optionally filters inclusive `minPitch` and `maxPitch`. Pages contain up to
+256 notes. Continue with `nextCursor` and the same revision. The query costs
+O(log n + k) for k candidate starting ticks read in the interval.
+
+`pattern.duplicate` takes the source `clipId`, a fresh `newClipId`,
+`startTick`, optional `trackId` and a `mode`. A `linked` copy points to
+the same pattern. An `independent` copy requires `newPatternId` and generates
+fresh note IDs from that pattern ID. Clip `patternId` values show sharing in
+snapshots. Clip overlap rules still apply.
+
+XynScript quick forms emit revision-checked transactions, for example
+`notes Verse add("<note UUID>", 0, 120, 60, 96)`,
+`notes Verse move("<note UUID>", 120, -1)`,
+`notes Verse quantize("<note UUID>", 120, 75, startAndEnd)` and
+`notes Verse transpose(["<note UUID>"], 2)`. The pattern reference can
+be a name or UUID. Note commands and transactions using them allow up to
+384 KiB of request data within the native frame limit.

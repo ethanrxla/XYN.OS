@@ -1,4 +1,5 @@
 mod arrangement;
+mod notes;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -149,7 +150,14 @@ pub fn lower(
 }
 
 #[derive(Debug, Deserialize)]
+struct PatternName {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct Snapshot {
+    #[serde(default)]
+    patterns: BTreeMap<String, PatternName>,
     tracks: BTreeMap<String, Track>,
     routes: BTreeMap<String, RouteConnect>,
     #[serde(default)]
@@ -249,6 +257,11 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
                     .ok_or_else(|| at(statement.span, "expected a numbered channel assignment"))?;
                 self.clone_track(slot, value, statement.span)
             }
+            StatementKind::Notes {
+                pattern,
+                operation,
+                args,
+            } => self.note_statement(pattern, operation, args, statement.span),
             StatementKind::Expr(expr) => self.call(expr).map(|_| ()),
             StatementKind::Quick {
                 command,

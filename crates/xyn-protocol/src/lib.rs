@@ -11,6 +11,8 @@ mod events;
 pub use events::*;
 mod json_limits;
 pub use json_limits::*;
+mod notes;
+pub use notes::*;
 mod manifest;
 pub use manifest::*;
 mod routes;

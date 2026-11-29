@@ -3,6 +3,10 @@ use crate::{
     AutomationSetPoints, Capability, Error, ErrorCode, Request, Restrict, Subscribe, TempoMapSet,
     TransportCommand, TransportSeek, TransportSetTempo,
 };
+use crate::{
+    NoteAdd, NoteDuplicate, NoteMove, NoteQuantize, NoteRemove, NoteResize, NoteSetVelocity,
+    NoteTranspose, NotesInRange, PatternDuplicate,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -91,6 +95,16 @@ routes! {
     PatternCreate(PatternCreate) => "pattern.create": Edit,
     PatternSetSteps(PatternSetSteps) => "pattern.setSteps": Edit,
     PatternSetNotes(PatternSetNotes) => "pattern.setNotes": Edit,
+    NoteAdd(NoteAdd) => "note.add": Edit,
+    NoteRemove(NoteRemove) => "note.remove": Edit,
+    NoteMove(NoteMove) => "note.move": Edit,
+    NoteResize(NoteResize) => "note.resize": Edit,
+    NoteSetVelocity(NoteSetVelocity) => "note.setVelocity": Edit,
+    NoteQuantize(NoteQuantize) => "note.quantize": Edit,
+    NoteTranspose(NoteTranspose) => "note.transpose": Edit,
+    NoteDuplicate(NoteDuplicate) => "note.duplicate": Edit,
+    PatternDuplicate(PatternDuplicate) => "pattern.duplicate": Edit,
+    NotesInRange(NotesInRange) => "pattern.notesInRange": Read,
     ClipPlace(ClipPlace) => "clip.place": Edit,
     AssetRegister(AssetRegister) => "asset.register": Edit,
     AudioClipPlace(AudioClipPlace) => "audioClip.place": Edit,
@@ -130,6 +144,15 @@ impl Command {
                 | Self::PatternCreate(_)
                 | Self::PatternSetSteps(_)
                 | Self::PatternSetNotes(_)
+                | Self::NoteAdd(_)
+                | Self::NoteRemove(_)
+                | Self::NoteMove(_)
+                | Self::NoteResize(_)
+                | Self::NoteSetVelocity(_)
+                | Self::NoteQuantize(_)
+                | Self::NoteTranspose(_)
+                | Self::NoteDuplicate(_)
+                | Self::PatternDuplicate(_)
                 | Self::ClipPlace(_)
                 | Self::AssetRegister(_)
                 | Self::AudioClipPlace(_)
@@ -415,7 +438,7 @@ pub struct ProjectOpen {
 pub const TICKS_PER_BEAT: u32 = 960;
 pub const DEFAULT_PATTERN_STEPS: u16 = 16;
 pub const MAX_PATTERN_STEPS: u16 = 256;
-pub const MAX_PATTERN_NOTES: usize = 64;
+pub const MAX_PATTERN_NOTES: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

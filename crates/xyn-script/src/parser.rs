@@ -182,6 +182,24 @@ impl<'a> Parser<'a> {
 
     fn statement(&mut self) -> Result<Statement<'a>, ParseError> {
         let start = self.current().span.start;
+        if self.current().kind == T::Identifier("notes") {
+            self.bump();
+            let pattern = self.expr(0, 0, false, false)?;
+            let operation = self.identifier()?;
+            self.expect(P::LeftParen, "expected '(' after note operation")?;
+            let args = self.arguments(P::RightParen, 0, false, false)?;
+            let end = self
+                .expect(P::RightParen, "expected ')' after note arguments")?
+                .end;
+            return Ok(Statement {
+                kind: StatementKind::Notes {
+                    pattern,
+                    operation,
+                    args,
+                },
+                span: Span { start, end },
+            });
+        }
         if let Some((command, receiver)) = self.quick_head() {
             self.bump();
             if receiver.is_some() {

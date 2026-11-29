@@ -3,10 +3,14 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use xyn_protocol::{
-    ClipPlace, DEFAULT_PATTERN_STEPS, Error, ErrorCode, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS,
-    PatternCreate, PatternNote, PatternSetNotes, PatternSetSteps, TICK_TIME_DENOMINATOR,
+    ClipPlace, DEFAULT_PATTERN_STEPS, Error, ErrorCode, MAX_PATTERN_STEPS, Note, PatternCopyMode,
+    PatternCreate, PatternDuplicate, PatternSetNotes, PatternSetSteps, TICK_TIME_DENOMINATOR,
     TICKS_PER_BEAT,
 };
+
+mod notes;
+pub(crate) use notes::generated_note_id;
+use notes::{identified, validate_notes};
 
 const TICKS_PER_STEP: u32 = TICKS_PER_BEAT / 4;
 const TICKS_PER_BAR: u32 = TICKS_PER_BEAT * 4;
@@ -18,7 +22,7 @@ const MAX_CLIPS: usize = 1024;
 pub(super) struct Pattern {
     name: String,
     steps: Vec<u8>,
-    notes: Vec<PatternNote>,
+    notes: Vec<Note>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,14 +80,53 @@ impl Project {
 
     /// O(notes log notes) validation with O(notes) temporary space.
     pub(super) fn set_pattern_notes(&mut self, args: &PatternSetNotes) -> Result<(), Error> {
-        let pattern = self.pattern(&args.pattern_id)?;
-        validate_notes(&args.notes, ticks(pattern.steps.len()))?;
-        self.patterns
-            .get_mut(&args.pattern_id)
-            .expect("validated pattern")
+        let notes = args
             .notes
-            .clone_from(&args.notes);
-        Ok(())
+            .iter()
+            .enumerate()
+            .map(|(index, note)| identified(&args.pattern_id, index, note))
+            .collect();
+        self.replace_notes(&args.pattern_id, notes)
+    }
+
+    /// O(notes log notes + clip validation) for independent copies and O(clip
+    /// validation) for a linked instance of the same pattern.
+    pub(super) fn duplicate_pattern(&mut self, args: &PatternDuplicate) -> Result<(), Error> {
+        let source = self
+            .clips
+            .get(&args.clip_id)
+            .ok_or_else(|| error(ErrorCode::NotFound, "source pattern clip not found"))?
+            .clone();
+        let pattern_id = match (args.mode, args.new_pattern_id.as_deref()) {
+            (PatternCopyMode::Linked, None) => source.pattern_id,
+            (PatternCopyMode::Independent, Some(new)) => {
+                let source = self.pattern(&source.pattern_id)?.clone();
+                self.create_pattern(&PatternCreate {
+                    pattern_id: new.into(),
+                    name: source.name,
+                    length_steps: None,
+                })?;
+                self.patterns.get_mut(new).expect("created pattern").steps = source.steps;
+                let mut notes = source.notes;
+                for (index, note) in notes.iter_mut().enumerate() {
+                    note.note_id = generated_note_id(new, index);
+                }
+                self.replace_notes(new, notes)?;
+                new.into()
+            }
+            _ => {
+                return Err(invalid(
+                    "newPatternId is required only for independent copies",
+                ));
+            }
+        };
+        self.place_clip(&ClipPlace {
+            clip_id: args.new_clip_id.clone(),
+            track_id: args.track_id.clone().unwrap_or(source.track_id),
+            pattern_id,
+            start_tick: Some(args.start_tick),
+            bar: None,
+        })
     }
 
     /// O(clips × tempo points + clips log clips) wrong-range and overlap validation.
@@ -180,10 +223,7 @@ impl Project {
                 pattern_id: id.clone(),
                 steps: pattern.steps,
             })?;
-            self.set_pattern_notes(&PatternSetNotes {
-                pattern_id: id,
-                notes: pattern.notes,
-            })?;
+            self.replace_notes(&id, pattern.notes)?;
         }
         for (id, clip) in clips {
             self.insert_pattern_clip(&ClipPlace {
@@ -228,35 +268,4 @@ fn clip_end(start: u32, length: u32) -> Result<u32, Error> {
     start
         .checked_add(length)
         .ok_or_else(|| invalid("clip exceeds the timeline"))
-}
-
-fn validate_notes(notes: &[PatternNote], length: u32) -> Result<(), Error> {
-    if notes.len() > MAX_PATTERN_NOTES {
-        return Err(error(
-            ErrorCode::ResourceLimit,
-            "pattern note capacity reached",
-        ));
-    }
-    let mut ranges = Vec::with_capacity(notes.len());
-    for note in notes {
-        if note.pitch > 127 || !(1..=127).contains(&note.velocity) || note.length_ticks == 0 {
-            return Err(invalid(
-                "expected pitch 0–127, velocity 1–127 and positive note length",
-            ));
-        }
-        let end = note
-            .start_tick
-            .checked_add(note.length_ticks)
-            .filter(|end| *end <= length)
-            .ok_or_else(|| invalid("note exceeds the pattern length"))?;
-        ranges.push((note.pitch, note.start_tick, end));
-    }
-    ranges.sort_unstable();
-    if ranges
-        .windows(2)
-        .any(|pair| pair[0].0 == pair[1].0 && pair[0].2 > pair[1].1)
-    {
-        return Err(invalid("notes of the same pitch overlap"));
-    }
-    Ok(())
 }

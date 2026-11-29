@@ -423,7 +423,7 @@ fn schema_three_checkpoint_starts_at_revision_zero_and_saves_as_seven() {
     assert_eq!(open(&mut reopened, "recover-v3").revision, 2);
     save(&mut reopened, "upgrade");
     let saved: Value = serde_json::from_slice(&fs::read(folder.checkpoint()).unwrap()).unwrap();
-    assert_eq!(saved["schemaVersion"], 7);
+    assert_eq!(saved["schemaVersion"], 8);
     assert_eq!(saved["revision"], 2);
     assert_eq!(saved["project"]["tracks"][TRACK]["gainDb"], -9.0);
 }

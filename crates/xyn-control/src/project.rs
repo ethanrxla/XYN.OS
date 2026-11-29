@@ -2,6 +2,7 @@ mod audio;
 mod automation;
 mod mixer;
 mod timeline;
+pub(crate) use timeline::generated_note_id;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -161,6 +162,7 @@ impl Project {
             Command::ProjectGet(_)
             | Command::EventsSubscribe(_)
             | Command::SessionRestrict(_)
+            | Command::NotesInRange(_)
             | Command::ProjectPreview(_)
             | Command::ProjectNew(_)
             | Command::MixerLatency(_)
@@ -330,6 +332,15 @@ impl Project {
             Command::PatternCreate(args) => self.create_pattern(args)?,
             Command::PatternSetSteps(args) => self.set_pattern_steps(args)?,
             Command::PatternSetNotes(args) => self.set_pattern_notes(args)?,
+            Command::NoteAdd(_)
+            | Command::NoteRemove(_)
+            | Command::NoteMove(_)
+            | Command::NoteResize(_)
+            | Command::NoteSetVelocity(_)
+            | Command::NoteQuantize(_)
+            | Command::NoteTranspose(_)
+            | Command::NoteDuplicate(_) => self.edit_notes(command)?,
+            Command::PatternDuplicate(args) => self.duplicate_pattern(args)?,
             Command::ClipPlace(args) => self.place_clip(args)?,
             Command::AssetRegister(args) => self.register_asset(args)?,
             Command::AudioClipPlace(args) => self.place_audio(args)?,
