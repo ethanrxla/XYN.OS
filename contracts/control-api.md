@@ -60,7 +60,7 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 ### Project files
 
-The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. It caps file reads and writes at 1 MiB.
+The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. It caps checkpoint reads and writes at 2 MiB.
 
 Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 6` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
@@ -193,6 +193,26 @@ The bare XynScript selector `master` resolves the mixer master. Ordinary names, 
 `"Master"`, resolve only user tracks. Duplicate user labels still produce an ambiguity error.
 Native graph commands address the master by `masterTrackId` like other UUID endpoints.
 
+### Checkpoint and history size
+
+Checkpoint reads, encoding and atomic writes use a separate 2 MiB storage limit.
+The additional MiB leaves room for legacy track-kind and master migration and
+checkpoint metadata. The native frame remains 1 MiB. A file above the storage
+limit fails open with `LOAD_FAILED`. Reading and writing take O(file bytes).
+Checkpoint parsing requires object-shaped envelopes and project payloads at
+each schema version. It rejects duplicate keys at every depth before migration
+or engine restore. Parsing takes O(file bytes + object-key lookups) and linear
+space within the input bound.
+
+Live and replayed undo and redo share the 2 MiB canonical model size rule.
+A journal record can hold a full model plus 1024 bytes of record envelope.
+Ordinary edits retain the existing snapshot validation. Oversized restored
+snapshots continue to use revision-checked `project.get` pages.
+
+XynScript reserves `master`, `mixer` and numbered `channel` selectors in
+alias declarations. A conflicting declaration fails at its source span before
+the request is sent.
+
 ### Assets, audio clips and tempo map
 
 - `asset.register` takes canonical lowercase `sha256`, a root-relative `path`, `sampleRate` (8000–384000 Hz) and positive source `frames`. The control layer checks the actual SHA-256 of a regular file opened without symlinks or traversal under the configured project root. The path limit is 4096 bytes and file limit 1 GiB. This model preview takes audio format metadata from the host and hashes the file without decoding it. Recovery validates registry metadata and references without reading source files. An adapter must check availability and integrity before using an asset.
@@ -227,7 +247,7 @@ An engine adapter can use this function with its scheduled block ticks.
 
 ### Untrusted input bounds
 
-Native messages, MCP input lines and checkpoint files are capped at 1 MiB. Before JSON
+Native messages and MCP input lines are capped at 1 MiB. Before JSON
 deserialization, the raw structure scan limits nesting to 64 containers, each array or
 object to 4096 items, and each encoded string to 24 KiB excluding quotes. The scan is
 O(input bytes), uses a 64-entry stack, and leaves syntax validation to the JSON parser.
@@ -238,8 +258,8 @@ deadlines. The native service keeps mutation receipts only for requests that fit
 16 KiB cap so the full supported numeric point arrays fit. Transactions retain
 their 8192-byte cap. Paths are root-relative and limited to 4096 bytes.
 
-Project open reads at most 1 MiB plus one byte for the checkpoint, and 32 MiB plus one
-byte for the journal. A journal accepts at most 4096 records, each at most 1 MiB plus
+Project open reads at most 2 MiB plus one byte for the checkpoint, and 32 MiB plus one
+byte for the journal. A journal accepts at most 4096 records, each at most 2 MiB plus
 1024 bytes with checksum and metadata. It applies the same structural JSON limits per
 record. Recovery stops at the first bad record, including a resource-limit violation.
 Checkpoint arrangement validation builds the clip ranges once, then sorts and checks

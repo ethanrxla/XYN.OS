@@ -1,10 +1,13 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use xyn_protocol::{Error, ErrorCode, MAX_MESSAGE_BYTES};
+use xyn_protocol::{Error, ErrorCode};
+
+mod strict_json;
 
 use crate::{
     journal::JournalCoverage,
     project::{Project, error},
+    storage::MAX_CHECKPOINT_BYTES,
 };
 
 pub(crate) const SCHEMA_VERSION: u32 = 6;
@@ -56,7 +59,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<DecodedCheckpoint, Error> {
     check_size(bytes)?;
     xyn_protocol::check_json_limits(bytes)
         .map_err(|limit| error(ErrorCode::ResourceLimit, limit.to_string()))?;
-    let checkpoint: Checkpoint = serde_json::from_slice(bytes).map_err(load_error)?;
+    let checkpoint = parse_checkpoint(bytes)?;
     if !matches!(checkpoint.schema_version, 1..=SCHEMA_VERSION) {
         return Err(error(
             ErrorCode::Unsupported,
@@ -177,8 +180,34 @@ fn migrate_mixer(project: &mut Value, version: u32) -> Result<(), Error> {
     Ok(())
 }
 
+/// O(model bytes). History can restore a migrated model larger than a native frame.
+pub(crate) fn check_history_size(project: &Project) -> Result<(), Error> {
+    let model =
+        serde_json::to_vec(project).map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
+    check_size(&model)
+}
+
+/// O(file bytes + object-key lookups). Check object shape and reject duplicate keys before migration.
+fn parse_checkpoint(bytes: &[u8]) -> Result<Checkpoint, Error> {
+    let doc = strict_json::read(bytes).map_err(load_error)?;
+    if !doc.is_object() {
+        return Err(error(
+            ErrorCode::LoadFailed,
+            "checkpoint must be a JSON object",
+        ));
+    }
+    let checkpoint: Checkpoint = serde_json::from_value(doc).map_err(load_error)?;
+    if !checkpoint.project.is_object() {
+        return Err(error(
+            ErrorCode::LoadFailed,
+            "project must be a JSON object",
+        ));
+    }
+    Ok(checkpoint)
+}
+
 fn check_size(bytes: &[u8]) -> Result<(), Error> {
-    if bytes.len() > MAX_MESSAGE_BYTES {
+    if bytes.len() > MAX_CHECKPOINT_BYTES {
         return Err(error(
             ErrorCode::ResourceLimit,
             "project file exceeds size limit",

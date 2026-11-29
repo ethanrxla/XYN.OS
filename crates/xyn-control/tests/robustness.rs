@@ -438,7 +438,7 @@ fn native_and_checkpoint_limits_are_enforced_before_model_deserialization() {
     let path = files.0.join("project.json");
     let mut session = files.session();
     let mut at_limit = VALID_LEGACY_PROJECT.to_vec();
-    at_limit.resize(MAX_MESSAGE_BYTES, b' ');
+    at_limit.resize(xyn_control::storage::MAX_CHECKPOINT_BYTES, b' ');
     for (id, bytes, code) in [
         (
             "truncated",
