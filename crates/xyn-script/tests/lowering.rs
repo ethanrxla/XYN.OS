@@ -453,3 +453,74 @@ fn quoted_track_references_prefer_ids_and_require_exact_unique_labels() {
     .unwrap_err();
     assert!(duplicate.message.contains("ambiguous track"));
 }
+
+#[test]
+fn indexed_mixer_automation_sets_and_clears_track_gain() {
+    let (mut session, bindings) = setup();
+    for (request_id, source, present) in [
+        ("enable", "mixer[2].automate(step, [[0, 0.5]])", true),
+        ("clear", "mixer[2].clearAutomation()", false),
+    ] {
+        let before = snapshot(&mut session);
+        let reply = session.dispatch(script(source, &before, &bindings, request_id));
+        assert_eq!(reply.status, Status::Applied, "{reply:?}");
+        let model = snapshot(&mut session).result.unwrap();
+        assert_eq!(
+            model["automationLanes"].as_object().unwrap().len(),
+            usize::from(present)
+        );
+        if present {
+            let lane = model["automationLanes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .next()
+                .unwrap();
+            assert_eq!(lane["target"]["kind"], "trackGain");
+        }
+    }
+}
+
+#[test]
+fn sends_resolve_bus_names_independently_of_audio_track_names() {
+    let (mut session, bindings) = setup();
+    let bus = uuid(51);
+    let track = uuid(52);
+    for (route, id) in [("bus.create", &bus), ("track.create", &track)] {
+        let reply = direct(
+            &mut session,
+            route,
+            route,
+            json!({"trackId":id,"name":"Room"}),
+        );
+        assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    }
+    let before = snapshot(&mut session);
+    let reply = session.dispatch(script(r#"ch2 send "Room""#, &before, &bindings, "room"));
+    assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    let model = snapshot(&mut session).result.unwrap();
+    assert_eq!(
+        model["sends"].as_object().unwrap().values().next().unwrap()["targetBusId"],
+        bus
+    );
+
+    let by_id = format!(r#"ch2 send "{track}""#);
+    let error = lower(&by_id, &before, &bindings, "audio-id".into(), || uuid(99)).unwrap_err();
+    assert!(error.message.contains("must be a bus"));
+    let reply = direct(
+        &mut session,
+        "another-bus",
+        "bus.create",
+        json!({"trackId":uuid(53),"name":"Room"}),
+    );
+    assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    let error = lower(
+        r#"ch2 send "Room""#,
+        &snapshot(&mut session),
+        &bindings,
+        "two".into(),
+        || uuid(99),
+    )
+    .unwrap_err();
+    assert!(error.message.contains("ambiguous"));
+}

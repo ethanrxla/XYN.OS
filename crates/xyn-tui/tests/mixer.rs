@@ -148,6 +148,31 @@ fn mixer_socket_actions_match_the_same_native_edits() {
     );
     assert_eq!(state()["tracks"], tui["tracks"]);
 
+    for gain in [24, 23] {
+        remote
+            .command("track.set", json!({"trackId":TRACK,"gainDb":gain}), None)
+            .unwrap();
+    }
+    remote.command("project.undo", json!({}), None).unwrap();
+    mixer.refresh().unwrap();
+    let before = remote.query("project.get").unwrap();
+    assert_eq!(before.result.as_ref().unwrap()["redoDepth"], 1);
+    mixer.apply(Action::Gain(1.0)).unwrap();
+    let after = remote.query("project.get").unwrap();
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.result, before.result);
+
+    for slot in 1..=12 {
+        mixer
+            .apply(Action::Insert(format!("fixture:{slot}")))
+            .unwrap();
+    }
+    mixer.apply(Action::Remove(12)).unwrap();
+    assert_eq!(
+        mixer.tracks[TRACK].effects().last().unwrap().plugin_id,
+        "fixture:11"
+    );
+
     exit.store(true, Ordering::Release);
     UnixStream::connect(socket).unwrap();
     worker.join().unwrap();
