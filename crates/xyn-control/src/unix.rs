@@ -22,6 +22,7 @@ use crate::{
 };
 
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_RESTRICTIONS: usize = 8;
 
 /// A per-user listener accessible through a private directory and a mode 0600 socket.
 #[derive(Debug)]
@@ -100,16 +101,29 @@ impl Drop for LocalListener {
 /// O(frame size) control-thread framing, plus dispatch. Malformed frames get
 /// one structured response and the caller can keep accepting clients.
 pub fn serve_client<E: EngineControl>(
-    mut stream: UnixStream,
+    stream: UnixStream,
     session: &mut Session<E>,
 ) -> io::Result<()> {
+    serve_client_before(stream, session, Instant::now() + IO_TIMEOUT)
+}
+
+fn serve_client_before<E: EngineControl>(
+    mut stream: UnixStream,
+    session: &mut Session<E>,
+    deadline: Instant,
+) -> io::Result<()> {
     let mut capabilities = Capabilities::full();
-    let mut restricted = false;
+    let mut restrictions = 0;
     loop {
-        let frame = match read_frame(&mut stream) {
+        let frame = match read_frame_before(&mut stream, deadline) {
             Ok(frame) => frame,
-            Err(err) if restricted && err.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(err) if restrictions != 0 && err.kind() == io::ErrorKind::UnexpectedEof => {
+                return Ok(());
+            }
             Err(err) => {
+                if restrictions != 0 && Instant::now() >= deadline {
+                    return Ok(());
+                }
                 let code = match err.kind() {
                     io::ErrorKind::InvalidData => ErrorCode::ResourceLimit,
                     io::ErrorKind::UnexpectedEof
@@ -139,19 +153,29 @@ pub fn serve_client<E: EngineControl>(
             }
         };
         if request.command == "session.restrict" {
+            if restrictions == MAX_RESTRICTIONS {
+                let response = session.failed(
+                    request.request_id,
+                    error(
+                        ErrorCode::ResourceLimit,
+                        "connection scope frame limit reached",
+                    ),
+                );
+                return write_frame_before(&mut stream, &response, deadline);
+            }
             let response = match session.restrict(&request, &capabilities) {
                 Ok((response, narrowed)) => {
                     capabilities = narrowed;
-                    restricted = true;
                     response
                 }
                 Err(err) => session.failed(request.request_id, err),
             };
-            write_frame(&mut stream, &response)?;
-            if restricted {
-                continue;
+            write_frame_before(&mut stream, &response, deadline)?;
+            if restrictions == 0 && response.status == Status::Failed {
+                return Ok(());
             }
-            return Ok(());
+            restrictions += 1;
+            continue;
         }
         if let Some(capability) = required_capability(&request.command)
             && !capabilities.allows(capability)
@@ -307,7 +331,10 @@ impl EventStream {
 }
 
 fn read_frame(stream: &mut UnixStream) -> io::Result<Vec<u8>> {
-    let deadline = Instant::now() + IO_TIMEOUT;
+    read_frame_before(stream, Instant::now() + IO_TIMEOUT)
+}
+
+fn read_frame_before(stream: &mut UnixStream, deadline: Instant) -> io::Result<Vec<u8>> {
     let mut header = [0; 4];
     read_exact(stream, &mut header, deadline)?;
     read_body(stream, header, deadline)
@@ -347,6 +374,14 @@ fn read_exact(stream: &mut UnixStream, mut buffer: &mut [u8], deadline: Instant)
 }
 
 fn write_frame(stream: &mut UnixStream, value: &impl Serialize) -> io::Result<()> {
+    write_frame_before(stream, value, Instant::now() + IO_TIMEOUT)
+}
+
+fn write_frame_before(
+    stream: &mut UnixStream,
+    value: &impl Serialize,
+    deadline: Instant,
+) -> io::Result<()> {
     let frame = serde_json::to_vec(value).map_err(io::Error::other)?;
     if frame.len() > MAX_MESSAGE_BYTES {
         return Err(io::Error::new(
@@ -354,9 +389,25 @@ fn write_frame(stream: &mut UnixStream, value: &impl Serialize) -> io::Result<()
             "frame exceeds size limit",
         ));
     }
-    stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    stream.write_all(&(frame.len() as u32).to_be_bytes())?;
-    stream.write_all(&frame)
+    for mut bytes in [&(frame.len() as u32).to_be_bytes()[..], &frame] {
+        while !bytes.is_empty() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "frame write timed out",
+                ));
+            }
+            stream.set_write_timeout(Some(remaining))?;
+            match stream.write(bytes) {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+                Ok(size) => bytes = &bytes[size..],
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -550,6 +601,59 @@ mod event_tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn limits_the_number_of_scope_frames() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let mut session = Session::new(Engine);
+        std::thread::scope(|scope| {
+            scope.spawn(|| serve_client(server, &mut session).unwrap());
+            for _ in 0..8 {
+                let reply = on_socket(
+                    &mut client,
+                    "session.restrict",
+                    json!({"capabilities":["read"]}),
+                );
+                assert_eq!(reply.status, Status::Applied);
+            }
+            let reply = on_socket(
+                &mut client,
+                "session.restrict",
+                json!({"capabilities":["read"]}),
+            );
+            drop(client);
+            assert_eq!(reply.error.unwrap().code, ErrorCode::ResourceLimit);
+        });
+    }
+
+    #[test]
+    fn scope_frames_share_one_connection_deadline() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let mut session = Session::new(Engine);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                serve_client_before(
+                    server,
+                    &mut session,
+                    Instant::now() + Duration::from_millis(200),
+                )
+                .unwrap()
+            });
+            assert_eq!(
+                on_socket(
+                    &mut client,
+                    "session.restrict",
+                    json!({"capabilities":["read"]})
+                )
+                .status,
+                Status::Applied
+            );
+            client
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            assert_eq!(client.read(&mut [0]).unwrap(), 0);
+        });
     }
 
     #[test]

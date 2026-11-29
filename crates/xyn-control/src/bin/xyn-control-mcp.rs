@@ -35,5 +35,5 @@ fn main() -> io::Result<()> {
         .filter(|path| path.is_absolute())
         .ok_or_else(invalid)?;
     let scope = scope.unwrap_or_else(Capabilities::agent);
-    xyn_control::mcp::serve_scoped(&socket, &scope, io::stdin().lock(), io::stdout())
+    xyn_control::mcp::serve_stdio(&socket, &scope)
 }

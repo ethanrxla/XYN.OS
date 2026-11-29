@@ -104,12 +104,19 @@ MCP `xyn_events_subscribe` uses the same filter. The bridge acknowledges the
 tool call before forwarding events as `notifications/message` with level
 `info` and logger `xyn.events`. Each bridge has one subscription. It forwards
 one event at a time, so a blocked output uses the native queue and resync rule.
+A native event read error ends the subscription and sends a terminal
+notification with level `error` and data code `EVENT_STREAM_ERROR`. A new
+subscription call replaces the previous filter and releases its native slot
+before retrying a subscriber-limit response. Stdio writes have a one-second
+deadline per JSON line. A failed write disables further output and stops
+the subscription so EOF can shut down the bridge.
 
 ### Connection capabilities
 
 The owning user's native socket admits ordinary full-access requests. A client
 can send `session.restrict` as its first frame with a `capabilities` array. It
-can send further restriction frames before the application request. Each
+can send up to eight restriction frames. One three-second deadline covers
+the restriction exchange and reading the application request. Each
 restriction must be a subset of the connection's current authority. A request to
 add a missing capability is rejected and the current scope stays in effect.
 The normal request limit and event-stream behavior still apply. Scopes live
@@ -145,12 +152,17 @@ and changes include the changed field names. The diff includes up to 128
 entries and describes the full result with `total` and `truncated`.
 
 Preview runs the real transaction's staging, normalization, validation and
-size checks against a copy. Staging takes O(model bytes + input bytes + sum
+size checks against a copy, including preparing the prospective journal
+record when a project file is attached. Staging takes O(model bytes + input bytes + sum
 of edit costs), and the diff takes O(model bytes + map lookups). Failed
-validation returns the transaction's error inside the preview result. Engine
+validation returns the transaction's error inside the preview result. An
+absent or empty `commands` array returns a forecast with `wouldApply: false`,
+an empty diff and `INVALID_ARGUMENT`. Engine
 acknowledgment and journal I/O take place only during application. Preview
 leaves the active model, revision, history, journal and mutation receipts
-untouched. CLI examples include `xyn run --dry-run edit.xyn`,
+untouched. Asset registration previews hash at most 16 MiB in total per
+request. A larger verification returns `RESOURCE_LIMIT` in the forecast.
+CLI examples include `xyn run --dry-run edit.xyn`,
 `xyn --dry-run -c 'ch2 vol -6'` and `:preview ch2 vol -6` in the REPL.
 
 ### Transport and integration
