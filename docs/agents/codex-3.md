@@ -197,3 +197,76 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - No dependency changes. Audited public types, calls, fields and enum variants in the four crates against their contracts. The documents describe defaults, limits, error outcomes, complexity, callback constraints, fixture coverage and the remaining architect decisions.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review. Real validators, live PipeWire and Landlock filesystem denial still need target verification.
 - Roll back by reverting this notes commit and the contract commit.
+
+## Prompt 20b — done
+
+The fixes were merged forward and pushed through `codex/c3-lab-contracts`,
+including the existing Block H branches. Regressions were exercised against
+the pre-fix behavior and again after each change.
+
+| Item | Branch | Implementation |
+| --- | --- | --- |
+| 0 | `codex/c3-review-fixes` | `7a259eb`, `fb7ed72` isolate fixture outputs and linker intermediates |
+| 1 | `codex/c3-lab-builds` | `db90b0b` prefers standard moduleinfo and hashes both paths |
+| 2 | `codex/c3-lab-builds` | `1b5f9c8` skips symlinks in scanner discovery and keeps Lab strict |
+| 3 | `codex/c3-lab-builds` | `c7af7b3` enforces the encoded registry budget |
+| 4 | `codex/c3-lab-builds` | `599380e` preserves valid stores at a lower record cap |
+| 5 | `codex/c3-lab-builds` | `52aee7b` frees pending entries on schema rejection |
+| 6 | `codex/c3-scan-sandbox` | `479aa64` reports exec errno separately from plugin exits |
+| 7 | `codex/c3-review-fixes` | `7c31801` rechecks ambiguous topology before applying plans |
+| 8 | `codex/c3-review-fixes` | `130d4ba` evicts removed supervisor history |
+| 9 | `codex/c3-review-fixes` | `e1e08db` charges only confirmed launcher starts |
+| 10 | `codex/c3-review-fixes` | `05e6c2e` shares inspection bounds and distinguishes staging errors |
+| 11 | `codex/c3-lab-measure` | `7ac79a1` uses the overlap available at each lag |
+| 12 | `codex/c3-lab-measure` | `cc9cec2` leaves the lag unknown for zero correlation |
+| 13 | `codex/c3-review-fixes` | `3d6912c` forgets explicitly deleted routes on user patch apply |
+| 14 | `codex/c3-validator` | `4608e60` passes the exact staged VST3 bundle root argument |
+| 15 | `codex/c3-validator` | `c605375` accepts exit 1 only with recognizable SDK help |
+| 16 | `codex/c3-trace-stats` | `cd69ac9` diagnoses malformed profiler JSON |
+| 17 | `codex/c3-trace-stats` | `a958a1d` validates activation timestamps and phase |
+| 18 | `codex/c3-trace-stats` | `807395b` parses decimal-comma timing |
+| 19 | `codex/c3-trace-stats` | `2b0cbd8` separates driver clock geometry and latency |
+| 20 | `codex/c3-recall-consent` | `522db19` checks consent after either sync result and withdraws |
+
+**Scanner CI diagnosis.** Concurrent harnesses under UID 1000 compiled to
+the same scanner executable and linker object paths. The revised exec
+report recorded `ENOENT` during a race, and the linker log showed competing
+access to the same object path. A separate no-execute-bit fixture confirmed
+`EACCES` had previously appeared as plugin exit 126. The original CI jobs
+logged only generic exit statuses, so their exact errno is unavailable.
+Putting the process ID in the basename isolated both compiler intermediates
+and executable paths. Four concurrent runs of all 26 scanner integration
+tests with eight threads each passed under umask 022 without raising the
+sandbox process cap. The single-spawn limit test still ran.
+
+**Decisions for Ethan.**
+
+- **S1 confirmed.** The launcher filter covers sockets and group changes, and
+  Landlock governs filesystem access. The applied reports do not establish a
+  signal boundary for same-UID processes. Put scanner and validator workers in
+  a supervisor-owned PID namespace with a trusted init and reaper. Keep the
+  supervisor outside it and report process isolation separately. This would
+  need Linux namespace support, an authorized launch mechanism and worker
+  lifecycle tests.
+- **S2 confirmed.** `Launch::confine` records an unavailable seccomp policy
+  and continues to execution. Treat network and process-group filtering as a
+  required setup stage and report a typed failure before running the tool
+  when installation fails. An injected setup failure can verify the
+  behavior with the existing seccomp dependency. Unsupported kernels would
+  need a supported deployment configuration to run scans.
+
+- Stack tip `codex/c3-lab-contracts` includes contract updates in `e3c4676`.
+  Commit `5cbed22` updates the existing cancellation test for item 9's
+  launch accounting.
+- Rust 1.99.1. `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, and
+  `cargo test --workspace --locked` passed under umask 022.
+  Workspace results were 262 passed, 0 failed and 1 ignored. The ignored
+  media fixture requires FFmpeg with the specified codec encoders.
+- No dependency changes. Tests used workspace fixtures and fake binaries.
+  Pending: Claude runs scripts/check, Nix lint and VM validation and opens
+  or updates the stacked draft PRs. Real validators, live PipeWire and
+  Landlock filesystem enforcement still need target verification.
+- Roll back by reverting the relevant item and test commit on its owning
+  branch and merging the revert forward. Revert the notes and contract
+  commits on the tip if rolling back the entire review pass.
