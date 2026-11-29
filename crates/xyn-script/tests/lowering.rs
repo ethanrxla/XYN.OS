@@ -358,3 +358,98 @@ Kick.clearAutomation()
         .contains("built-in")
     );
 }
+
+#[test]
+fn aliases_resolve_ascii_case_insensitively_before_track_names() {
+    let (mut session, bindings) = setup();
+    let before = snapshot(&mut session);
+    let request = script(
+        "let KICK = channel8\nkick.compress(threshold=-24db)",
+        &before,
+        &bindings,
+        "alias",
+    );
+    assert_eq!(session.dispatch(request).status, Status::Applied);
+    let after = snapshot(&mut session).result.unwrap();
+    assert_eq!(after["tracks"][uuid(1)]["effects"], json!({}));
+    assert_eq!(
+        after["tracks"][uuid(2)]["effects"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn aliases_reject_names_that_differ_only_by_ascii_case() {
+    let (mut session, bindings) = setup();
+    let duplicate = lower(
+        "let KICK = channel8\nlet kick = channel2\nkick.compress(threshold=-24db)",
+        &snapshot(&mut session),
+        &bindings,
+        "duplicate".into(),
+        || uuid(100),
+    )
+    .unwrap_err();
+    assert!(duplicate.message.contains("track alias is already bound"));
+}
+
+#[test]
+fn quoted_track_references_prefer_ids_and_require_exact_unique_labels() {
+    let (mut session, bindings) = setup();
+    direct(
+        &mut session,
+        "lowercase",
+        "track.create",
+        json!({"trackId":uuid(3),"name":"kick"}),
+    );
+    let before = snapshot(&mut session);
+    for (slot, name, id) in [
+        (2, "Drum bus".into(), uuid(2)),
+        (2, uuid(2), uuid(2)),
+        (8, "Kick".into(), uuid(1)),
+        (8, "kick".into(), uuid(3)),
+    ] {
+        let request = script(
+            &format!(r#"channel{slot}.route("{name}")"#),
+            &before,
+            &bindings,
+            "lookup",
+        );
+        assert_eq!(
+            request.args["commands"][0]["args"]["destination"]["trackId"],
+            id
+        );
+    }
+    direct(
+        &mut session,
+        "remove",
+        "track.remove",
+        json!({"trackId":uuid(1)}),
+    );
+    let unknown = lower(
+        r#"channel8.route("Kick")"#,
+        &snapshot(&mut session),
+        &bindings,
+        "missing".into(),
+        || uuid(100),
+    )
+    .unwrap_err();
+    assert!(unknown.message.contains("unknown track"));
+    direct(
+        &mut session,
+        "duplicate",
+        "track.create",
+        json!({"trackId":uuid(4),"name":"kick"}),
+    );
+    let duplicate = lower(
+        r#"channel8.route("kick")"#,
+        &snapshot(&mut session),
+        &bindings,
+        "dup".into(),
+        || uuid(100),
+    )
+    .unwrap_err();
+    assert!(duplicate.message.contains("ambiguous track"));
+}

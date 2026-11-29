@@ -434,6 +434,11 @@ impl Project {
         let output = self.track_mut(&args.new_track_id)?;
         output.gain_db = gain;
         output.muted = muted;
+        self.copy_automation(
+            &args.source_track_id,
+            &args.new_track_id,
+            &args.instance_ids,
+        )?;
         for route in outgoing {
             self.apply(&Command::RouteConnect(route))?;
         }

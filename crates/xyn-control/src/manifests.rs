@@ -1,5 +1,6 @@
 //! Host-registered descriptors and control-thread parameter normalization.
 
+use bigdecimal::{BigDecimal, ToPrimitive};
 use std::collections::{BTreeMap, BTreeSet};
 
 use xyn_protocol::{
@@ -112,7 +113,7 @@ impl Manifests {
                     };
                     let value = match &args.target {
                         AutomationTarget::TrackGain { .. } => {
-                            let (unit, db) = parse_display(display)?;
+                            let (unit, db) = parse_display(display, None)?;
                             let min = f64::from(xyn_model::GainDb::MIN);
                             let max = f64::from(xyn_model::GainDb::MAX);
                             if unit != ParameterUnit::Decibels || !(min..=max).contains(&db) {
@@ -163,7 +164,7 @@ impl Manifests {
                 "parameter ID not found in plugin manifest",
             )
         })?;
-        let (unit, value) = parse_display(display)?;
+        let (unit, value) = parse_display(display, Some((spec.min, spec.max)))?;
         if unit != spec.unit {
             return Err(invalid("display unit does not match the plugin parameter"));
         }
@@ -212,16 +213,40 @@ fn validate_spec(spec: &ParameterSpec) -> Result<(), Error> {
     }
 }
 
-fn parse_display(value: &str) -> Result<(ParameterUnit, f64), Error> {
+fn parse_display(
+    value: &str,
+    ratio_bounds: Option<(f64, f64)>,
+) -> Result<(ParameterUnit, f64), Error> {
     if value.chars().count() > MAX_LABEL_CHARS {
         return Err(invalid("display value exceeds length limit"));
     }
     let value = value.trim();
     if let Some((left, right)) = value.split_once(':') {
-        let left = finite_number(left)?;
-        let right = finite_number(right)?;
-        let ratio = left / right;
-        if left <= 0.0 || right <= 0.0 || !ratio.is_finite() || ratio <= 0.0 {
+        let valid_term = |term: &str| -> Result<BigDecimal, Error> {
+            if finite_number(term)? <= 0.0 {
+                return Err(invalid("expected a positive ratio term"));
+            }
+            term.trim()
+                .parse()
+                .map_err(|_| invalid("invalid decimal ratio term"))
+        };
+        let left = valid_term(left)?;
+        let right = valid_term(right)?;
+        let bound = |value: f64| {
+            value
+                .to_string()
+                .parse::<BigDecimal>()
+                .expect("finite manifest bounds")
+        };
+        if let Some((min, max)) = ratio_bounds
+            && (left < bound(min) * &right || left > bound(max) * &right)
+        {
+            return Err(invalid(
+                "display value is outside the declared parameter range",
+            ));
+        }
+        let ratio = (&left / &right).to_f64().unwrap_or(f64::NAN);
+        if !ratio.is_finite() || ratio <= 0.0 {
             return Err(invalid(
                 "expected two positive finite ratio terms and a finite ratio",
             ));

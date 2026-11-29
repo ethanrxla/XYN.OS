@@ -9,12 +9,13 @@ use xyn_protocol::{
 use crate::{
     checkpoint,
     project::{Project, error},
-    session::check_snapshot,
-    storage::{MAX_JOURNAL_BYTES, ProjectFileAccess},
+    storage::{MAX_CHECKPOINT_BYTES, MAX_JOURNAL_BYTES, ProjectFileAccess},
 };
 
 const MAX_RECORDS: usize = 4096;
-const MAX_RECORD_BYTES: usize = xyn_protocol::MAX_MESSAGE_BYTES + 1024;
+const MAX_RECORD_BYTES: usize = MAX_CHECKPOINT_BYTES + 1024;
+// Check a joined pair of maximum-size records without hashing arbitrary tails.
+const MAX_CHECKSUM_FRAME_BYTES: usize = 2 * MAX_RECORD_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -81,6 +82,47 @@ pub(crate) struct Recovery {
     pub trim_tail: bool,
 }
 
+#[derive(Debug)]
+struct ReplayFailure {
+    reason: String,
+    preserve: bool,
+}
+
+impl ReplayFailure {
+    fn corrupt(reason: &str) -> Self {
+        Self {
+            reason: reason.into(),
+            preserve: false,
+        }
+    }
+
+    fn incompatible(reason: &str) -> Self {
+        Self {
+            reason: format!("{reason}; journal preserved"),
+            preserve: true,
+        }
+    }
+}
+
+impl From<&str> for ReplayFailure {
+    fn from(reason: &str) -> Self {
+        Self::corrupt(reason)
+    }
+}
+
+impl From<Error> for ReplayFailure {
+    fn from(err: Error) -> Self {
+        if matches!(
+            err.code,
+            ErrorCode::Unsupported | ErrorCode::ResourceLimit | ErrorCode::LoadFailed
+        ) {
+            Self::incompatible(&err.message)
+        } else {
+            Self::corrupt(&err.message)
+        }
+    }
+}
+
 impl Journal {
     /// O(checkpoint bytes) to bind future records to the exact checkpoint.
     pub fn for_checkpoint(bytes: &[u8], revision: u64) -> Self {
@@ -123,7 +165,7 @@ impl Journal {
     }
 
     /// O(edit bytes) plus one bounded checksum and serialization. Run before engine apply.
-    pub fn prepare(&self, revision: u64, edit: Edit<&Value>) -> Result<Vec<u8>, Error> {
+    pub fn prepare(&self, revision: u64, edit: Edit<&Project>) -> Result<Vec<u8>, Error> {
         if self.write_failed {
             return Err(error(
                 ErrorCode::IoError,
@@ -177,29 +219,25 @@ impl Journal {
         let mut warning = None;
         let mut trim_tail = false;
         for line in bytes.split_inclusive(|&byte| byte == b'\n') {
-            let parsed = if self.bytes + line.len() > MAX_JOURNAL_BYTES
-                || self.records == MAX_RECORDS
-            {
-                Err("journal limit exceeded".to_owned())
-            } else {
-                decode_line(line).and_then(|record| {
-                    if self.bytes == 0
-                        && record.checkpoint != self.checkpoint
-                        && !covered_by_checkpoint(
-                            bytes,
-                            record.checkpoint,
-                            self.checkpoint.revision,
-                            coverage,
-                        )
-                    {
-                        self.mark_write_failed();
-                        return Err(
-                            "records belong to a different checkpoint; journal preserved".into(),
-                        );
-                    }
-                    self.replay_record(&project, record)
-                })
-            };
+            let parsed = decode_line(line).and_then(|record| {
+                if self.bytes + line.len() > MAX_JOURNAL_BYTES || self.records == MAX_RECORDS {
+                    return Err(ReplayFailure::incompatible("journal limit exceeded"));
+                }
+                if self.bytes == 0
+                    && record.checkpoint != self.checkpoint
+                    && !covered_by_checkpoint(
+                        bytes,
+                        record.checkpoint,
+                        self.checkpoint.revision,
+                        coverage,
+                    )
+                {
+                    return Err(ReplayFailure::incompatible(
+                        "records belong to a different checkpoint",
+                    ));
+                }
+                self.replay_record(&project, record)
+            });
             match parsed {
                 Ok((updated, revision)) => {
                     project = updated;
@@ -208,12 +246,15 @@ impl Journal {
                     self.prefix_checksum = extend_checksum(self.prefix_checksum, line);
                     self.records += 1;
                 }
-                Err(reason) => {
+                Err(failure) => {
                     warning = Some(format!(
-                        "journal recovery stopped at byte {}: {reason}",
-                        self.bytes
+                        "journal recovery stopped at byte {}: {}",
+                        self.bytes, failure.reason
                     ));
-                    trim_tail = !self.write_failed;
+                    trim_tail = !failure.preserve;
+                    if failure.preserve {
+                        self.mark_write_failed();
+                    }
                     break;
                 }
             }
@@ -230,7 +271,7 @@ impl Journal {
         &self,
         project: &Project,
         record: Record<Value>,
-    ) -> Result<(Project, u64), String> {
+    ) -> Result<(Project, u64), ReplayFailure> {
         if record.checkpoint != self.checkpoint {
             return Err("record belongs to a different checkpoint".into());
         }
@@ -247,9 +288,10 @@ impl Journal {
                 project,
                 schema_version,
             } => checkpoint::decode_project(project, schema_version),
-        }
-        .map_err(|err| format!("invalid model edit: {}", err.message))?;
-        check_snapshot(&staged).map_err(|err| err.message)?;
+        }?;
+        // Old schemas used their own wire projection. Canonical storage sizing
+        // allows bounded migration growth while preserving acknowledged edits.
+        checkpoint::check_history_size(&staged)?;
         Ok((staged, record.revision))
     }
 }
@@ -291,10 +333,12 @@ fn covered_by_checkpoint(
     previous == coverage.last_revision
 }
 
-/// O(record bytes). Verify raw bytes before deserializing.
-fn decode_line(line: &[u8]) -> Result<Record<Value>, String> {
-    if line.len() > MAX_RECORD_BYTES {
-        return Err("journal record exceeds size limit".into());
+/// O(record bytes) up to the checksum budget. Verify the frame and checksum
+/// before classifying a line as incompatible. JSON parsing has a smaller bound.
+fn decode_line(line: &[u8]) -> Result<Record<Value>, ReplayFailure> {
+    let frame_bytes = line.len();
+    if frame_bytes > MAX_CHECKSUM_FRAME_BYTES {
+        return Err("journal frame exceeds checksum limit".into());
     }
     let line = line.strip_suffix(b"\n").ok_or("incomplete record")?;
     let (sum, body) = line.split_at_checked(9).ok_or("missing checksum")?;
@@ -306,8 +350,20 @@ fn decode_line(line: &[u8]) -> Result<Record<Value>, String> {
     if checksum(body) != sum {
         return Err("checksum mismatch".into());
     }
-    xyn_protocol::check_json_limits(body).map_err(|limit| limit.to_string())?;
-    serde_json::from_slice(body).map_err(|_| "invalid record structure".into())
+    if frame_bytes > MAX_RECORD_BYTES {
+        return Err(ReplayFailure::incompatible(
+            "journal record exceeds size limit",
+        ));
+    }
+    xyn_protocol::check_json_limits(body)
+        .map_err(|limit| ReplayFailure::incompatible(&limit.to_string()))?;
+    serde_json::from_slice(body).map_err(|err| {
+        if err.is_data() {
+            ReplayFailure::incompatible("unsupported journal record structure")
+        } else {
+            ReplayFailure::corrupt("invalid record JSON")
+        }
+    })
 }
 
 fn replay_edits(project: &Project, commands: Vec<TransactionCommand>) -> Result<Project, Error> {
@@ -401,8 +457,10 @@ mod tests {
         line.extend(padded);
         line.push(b'\n');
         assert!(decode_line(&line).is_ok());
-        line.push(b'\n');
-        assert!(decode_line(&line).unwrap_err().contains("size limit"));
+        let oversized = large_record(&journal, 0, 1, MAX_RECORD_BYTES + 1);
+        let failure = decode_line(&oversized).unwrap_err();
+        assert!(failure.reason.contains("size limit"));
+        assert!(failure.preserve);
         journal.bytes = MAX_JOURNAL_BYTES - record.len();
         journal.records = MAX_RECORDS - 1;
         assert!(journal.prepare(1, edit()).is_ok());
@@ -417,6 +475,134 @@ mod tests {
             journal.prepare(1, edit()).unwrap_err().code,
             ErrorCode::ResourceLimit
         );
+    }
+
+    #[test]
+    fn incompatible_checksummed_record_is_preserved() {
+        let checkpoint = b"test checkpoint";
+        let journal = Journal::for_checkpoint(checkpoint, 0);
+        let body = serde_json::to_vec(&json!({
+            "checkpoint":journal.checkpoint, "previousRevision":0, "revision":1,
+            "edit":{"kind":"futureEdit"}
+        }))
+        .unwrap();
+        let mut bytes = format!("{:08x} ", checksum(&body)).into_bytes();
+        bytes.extend(body);
+        bytes.push(b'\n');
+        let result = journal.recover(Project::default(), &bytes, None);
+        assert!(!result.trim_tail);
+        assert!(result.warning.unwrap().contains("journal preserved"));
+    }
+
+    /// Make a checksummed historical record with valid trailing JSON whitespace.
+    fn large_record(journal: &Journal, previous: u64, revision: u64, len: usize) -> Vec<u8> {
+        let mut body = serde_json::to_vec(&json!({
+            "checkpoint":journal.checkpoint, "previousRevision":previous, "revision":revision,
+            "edit":{"kind":"commands","commands":[{"command":"track.create","args":{
+                "trackId":format!("00000000-0000-4000-8000-{revision:012}"),"name":"New track"
+            }}]}
+        }))
+        .unwrap();
+        body.resize(len - 10, b' ');
+        let mut line = format!("{:08x} ", checksum(&body)).into_bytes();
+        line.extend(body);
+        line.push(b'\n');
+        line
+    }
+
+    #[test]
+    fn oversized_checksummed_record_is_preserved_after_validation() {
+        let journal = Journal::for_checkpoint(b"test checkpoint", 0);
+        let line = large_record(&journal, 0, 1, MAX_RECORD_BYTES + 1);
+        let result = journal.recover(Project::default(), &line, None);
+        assert!(!result.trim_tail);
+        assert!(result.warning.unwrap().contains("journal preserved"));
+    }
+
+    #[test]
+    fn damaged_newline_between_large_records_is_trimmed_on_writable_open() {
+        use crate::{EngineControl, Session, storage::RootedProjectStore};
+        use std::{fs, os::unix::fs::OpenOptionsExt};
+
+        struct Mock;
+        impl EngineControl for Mock {
+            fn apply(&mut self, _: &Command) -> Result<(), Error> {
+                Ok(())
+            }
+            fn restore_project(&mut self, _: &Value) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+        let root = std::env::temp_dir().join(format!("xyn-journal-newline-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let start =
+            || Session::new(Mock).with_project_store(RootedProjectStore::new(&root).unwrap());
+        let call = |session: &mut Session<Mock>, id: &str, route: &str, args| {
+            session.dispatch(tool_request(id.into(), route.into(), args, None))
+        };
+        let mut session = start();
+        assert_eq!(
+            call(
+                &mut session,
+                "save",
+                "project.save",
+                json!({"path":"mix.json"})
+            )
+            .status,
+            xyn_protocol::Status::Applied
+        );
+        drop(session);
+        let checkpoint = fs::read(root.join("mix.json")).unwrap();
+        let journal = Journal::for_checkpoint(&checkpoint, 0);
+        let mut first = large_record(&journal, 0, 1, MAX_RECORD_BYTES / 2 + 64);
+        let second = large_record(&journal, 1, 2, MAX_RECORD_BYTES / 2 + 64);
+        assert!(decode_line(&first).is_ok() && decode_line(&second).is_ok());
+        *first.last_mut().unwrap() = b' ';
+        first.extend(second);
+        let dir = root.join(".xyn-journals");
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let file = dir.join("mix.json");
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .mode(0o600)
+            .create_new(true)
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .write_all(&first)
+            .unwrap();
+        let mut session = start();
+        let open = call(
+            &mut session,
+            "open",
+            "project.open",
+            json!({"path":"mix.json"}),
+        );
+        assert_eq!(open.status, xyn_protocol::Status::Applied);
+        assert!(
+            open.result.unwrap()["journalWarning"]
+                .as_str()
+                .unwrap()
+                .contains("checksum mismatch")
+        );
+        assert_eq!(fs::metadata(&file).unwrap().len(), 0);
+        let edit = call(
+            &mut session,
+            "edit",
+            "track.create",
+            json!({
+                "trackId":"00000000-0000-4000-8000-000000000123","name":"After recovery"
+            }),
+        );
+        assert_eq!(edit.status, xyn_protocol::Status::Applied, "{edit:?}");
     }
 
     #[test]

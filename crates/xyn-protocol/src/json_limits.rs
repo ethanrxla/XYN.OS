@@ -2,12 +2,14 @@ use std::fmt;
 
 pub const MAX_JSON_DEPTH: usize = 64;
 pub const MAX_JSON_ITEMS: usize = 4096;
+/// Largest emitted map: 32 inserts on each of 128 tracks and the master.
+pub const MAX_RESPONSE_JSON_ITEMS: usize = 129 * 32;
 pub const MAX_JSON_STRING_BYTES: usize = 24 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsonLimit {
     Depth,
-    Items,
+    Items(usize),
     StringBytes,
 }
 
@@ -15,7 +17,7 @@ impl fmt::Display for JsonLimit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Depth => write!(f, "JSON nesting exceeds {MAX_JSON_DEPTH} containers"),
-            Self::Items => write!(f, "JSON container exceeds {MAX_JSON_ITEMS} items"),
+            Self::Items(maximum) => write!(f, "JSON container exceeds {maximum} items"),
             Self::StringBytes => write!(
                 f,
                 "encoded JSON string exceeds {MAX_JSON_STRING_BYTES} bytes"
@@ -29,6 +31,15 @@ impl std::error::Error for JsonLimit {}
 /// O(bytes) preflight with O(MAX_JSON_DEPTH) stack space and no heap allocation.
 /// The caller still uses its normal JSON parser for syntax and type validation.
 pub fn check_json_limits(bytes: &[u8]) -> Result<(), JsonLimit> {
+    check_with_item_limit(bytes, MAX_JSON_ITEMS)
+}
+
+/// O(bytes) preflight for native responses, including the full mixer latency map.
+pub fn check_response_json_limits(bytes: &[u8]) -> Result<(), JsonLimit> {
+    check_with_item_limit(bytes, MAX_RESPONSE_JSON_ITEMS)
+}
+
+fn check_with_item_limit(bytes: &[u8], max_items: usize) -> Result<(), JsonLimit> {
     let mut separators = [0; MAX_JSON_DEPTH];
     let mut depth = 0;
     let mut string_start = None;
@@ -56,8 +67,8 @@ pub fn check_json_limits(bytes: &[u8]) -> Result<(), JsonLimit> {
             b',' if depth > 0 => {
                 let count = &mut separators[depth - 1];
                 *count += 1;
-                if *count >= MAX_JSON_ITEMS {
-                    return Err(JsonLimit::Items);
+                if *count >= max_items {
+                    return Err(JsonLimit::Items(max_items));
                 }
             }
             _ => {}
@@ -78,8 +89,8 @@ mod tests {
                 JsonLimit::Depth,
                 nested as fn(usize) -> String,
             ),
-            (MAX_JSON_ITEMS, JsonLimit::Items, array),
-            (MAX_JSON_ITEMS, JsonLimit::Items, object),
+            (MAX_JSON_ITEMS, JsonLimit::Items(MAX_JSON_ITEMS), array),
+            (MAX_JSON_ITEMS, JsonLimit::Items(MAX_JSON_ITEMS), object),
             (
                 MAX_JSON_STRING_BYTES,
                 JsonLimit::StringBytes,

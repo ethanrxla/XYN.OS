@@ -438,7 +438,7 @@ fn native_and_checkpoint_limits_are_enforced_before_model_deserialization() {
     let path = files.0.join("project.json");
     let mut session = files.session();
     let mut at_limit = VALID_LEGACY_PROJECT.to_vec();
-    at_limit.resize(MAX_MESSAGE_BYTES, b' ');
+    at_limit.resize(xyn_control::storage::MAX_CHECKPOINT_FILE_BYTES, b' ');
     for (id, bytes, code) in [
         (
             "truncated",
@@ -536,4 +536,100 @@ fn new_route_array_limits_have_live_at_limit_and_over_limit_coverage() {
         assert_eq!(failure.error.unwrap().code, ErrorCode::InvalidArgument);
         assert_eq!(snapshot(&mut session), previous);
     }
+}
+
+#[test]
+fn mcp_latency_round_trip_accepts_a_full_mixer() {
+    let files = InputFiles::new();
+    let mut tracks = serde_json::Map::new();
+    for track in 0..129 {
+        let chain: Vec<_> = (0..32).map(|slot| id(1000 + 32 * track + slot)).collect();
+        let effects: serde_json::Map<_, _> = chain
+            .iter()
+            .map(|instance| {
+                (
+                    instance.clone(),
+                    json!({"pluginId":"fixture","bypass":false,"parameters":{}}),
+                )
+            })
+            .collect();
+        tracks.insert(
+            id(track),
+            json!({
+                "name":"Track","kind":if track == 0 {"master"} else {"audio"},
+                "armed":false,"gainDb":0,"effects":effects,"effectChain":chain
+            }),
+        );
+    }
+    let checkpoint = json!({"schemaVersion":6,"revision":0,"project":{
+        "tracks":tracks,"patterns":{},"clips":{},"sends":{},"routes":{},
+        "assets":{},"audioClips":{},"tempoMap":xyn_protocol::TempoMap::default(),"automationLanes":{}
+    }});
+    std::fs::write(
+        files.0.join("project.json"),
+        serde_json::to_vec(&checkpoint).unwrap(),
+    )
+    .unwrap();
+    let listener = unix::LocalListener::bind(&files.0.join("runtime")).unwrap();
+    let socket = listener.path().to_owned();
+    let handle = std::thread::spawn(move || {
+        let mut session = files.session();
+        let reply = session.dispatch(request(
+            "open",
+            "project.open",
+            json!({"path":"project.json"}),
+        ));
+        assert_eq!(reply.status, Status::Applied, "{reply:?}");
+        unix::serve_client(listener.accept().unwrap(), &mut session).unwrap();
+    });
+    let input = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":",
+        "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"xyn_mixer_latency\"}}\n",
+    );
+    let mut output = Vec::new();
+    mcp::serve(&socket, Cursor::new(input), &mut output).unwrap();
+    handle.join().unwrap();
+    let text = std::str::from_utf8(&output).unwrap();
+    let result: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        result["result"]["isError"], false,
+        "{}",
+        result["result"]["structuredContent"]["error"]
+    );
+    assert_eq!(
+        result["result"]["structuredContent"]["result"]["pluginLatencySamples"]
+            .as_object()
+            .unwrap()
+            .len(),
+        4128
+    );
+}
+
+#[test]
+fn native_client_rejects_a_response_one_item_over_its_limit() {
+    let files = InputFiles::new();
+    let listener = unix::LocalListener::bind(&files.0.join("runtime")).unwrap();
+    let socket = listener.path().to_owned();
+    let limit = xyn_protocol::MAX_RESPONSE_JSON_ITEMS;
+    let handle = std::thread::spawn(move || {
+        let mut stream = listener.accept().unwrap();
+        let mut header = [0; 4];
+        stream.read_exact(&mut header).unwrap();
+        let mut payload = vec![0; u32::from_be_bytes(header) as usize];
+        stream.read_exact(&mut payload).unwrap();
+        let request = xyn_protocol::decode_request(&payload).unwrap();
+        let response = json!({"requestId":request.request_id,"revision":0,"status":"applied",
+            "result":vec![0; limit + 1]});
+        stream
+            .write_all(&frame(&serde_json::to_vec(&response).unwrap()))
+            .unwrap();
+    });
+    let error = unix::call(&socket, &request("oversized", "mixer.latency", json!({}))).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("JSON container exceeds {limit} items")
+    );
+    handle.join().unwrap();
 }

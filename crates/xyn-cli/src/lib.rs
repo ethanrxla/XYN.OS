@@ -51,7 +51,7 @@ impl SocketClient {
             }
             // The server's migrated model may exceed a single frame, but remains
             // bounded by the checkpoint and model limits.
-            if encoded.len() > 2 * xyn_protocol::MAX_MESSAGE_BYTES {
+            if encoded.len() > 4 * xyn_control::storage::MAX_CHECKPOINT_BYTES {
                 return Err("paged project exceeds client size limit".into());
             }
             if page["nextCursor"].is_null() {

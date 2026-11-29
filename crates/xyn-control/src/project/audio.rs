@@ -41,6 +41,11 @@ struct Fades {
 }
 
 impl Project {
+    /// O(assets) to protect registered source paths from checkpoint replacement.
+    pub(crate) fn has_asset_path(&self, path: &str) -> bool {
+        self.assets.values().any(|asset| asset.path == path)
+    }
+
     /// O(path bytes + log assets). The session verifies the content outside model replay.
     pub(super) fn register_asset(&mut self, args: &AssetRegister) -> Result<(), Error> {
         if args.sha256.len() != 64
