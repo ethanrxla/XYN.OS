@@ -60,3 +60,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - No dependency changes. Hold output on unplug even while recording and defer disruptive configuration. Reconnection is keyed by serial or bus path plus vendor, product and profile. Observations are fixture based.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 11 — done
+
+- Branch codex/c3-recall-policy. Implementation 620e242.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked: 180 passed, 0 failed, 1 ignored.
+- Reused proptest 1.12.0 (MIT OR Apache-2.0). Authorization uses adapter monotonic ticks. Revoked or expired callbacks withhold samples and disclose gaps. A denied block whose queue is already full is disclosed as queue loss. Managed exports require an active grant at publication, including retrospective ranges.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
