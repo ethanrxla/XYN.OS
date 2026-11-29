@@ -5,7 +5,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
-const MAX_TOKENS: usize = 1024;
+pub(crate) const MAX_TOKENS: usize = 1024;
 const MAX_DEPTH: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,15 +37,6 @@ impl From<LexError> for ParseError {
 /// space. Compact fractions are durations in named `duration` or `length` arguments and division
 /// elsewhere. Slash punctuation always divides.
 pub fn parse(source: &str) -> Result<Program<'_>, ParseError> {
-    if source.len() > MAX_SOURCE_BYTES {
-        return Err(ParseError {
-            span: Span {
-                start: 0,
-                end: source.len(),
-            },
-            message: "script exceeds source limit",
-        });
-    }
     let mut tokens = Vec::new();
     let mut fractions = BTreeMap::new();
     for token in lex(source)? {

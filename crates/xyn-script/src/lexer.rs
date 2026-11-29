@@ -4,6 +4,15 @@ use crate::{
 
 /// O(source bytes) time and space. Comments and newlines retain their own spans.
 pub fn lex(source: &str) -> Result<Vec<Token<'_>>, LexError> {
+    if source.len() > crate::MAX_SOURCE_BYTES {
+        return Err(LexError {
+            span: Span {
+                start: 0,
+                end: source.len(),
+            },
+            message: "script exceeds source limit",
+        });
+    }
     let mut lexer = Lexer { source, next: 0 };
     let mut tokens = Vec::new();
     while let Some(ch) = lexer.peek() {
@@ -32,6 +41,9 @@ pub fn lex(source: &str) -> Result<Vec<Token<'_>>, LexError> {
             ch if ch == '_' || ch.is_alphabetic() => lexer.word(start)?,
             _ => lexer.punctuation(start)?,
         };
+        if tokens.len() >= crate::parser::MAX_TOKENS - 1 {
+            return Err(lexer.error(start, "script exceeds lexer token limit"));
+        }
         tokens.push(Token {
             kind,
             span: Span {

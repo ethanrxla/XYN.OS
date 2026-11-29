@@ -25,7 +25,7 @@ enum Phase {
 }
 
 /// Run a local MCP bridge. Each line takes O(bytes) input processing and at
-/// most MAX_MESSAGE_BYTES + 2 bytes of framing storage. Oversized lines are
+/// most MAX_MESSAGE_BYTES + 1 bytes of framing storage. Oversized lines are
 /// discarded through their delimiter to recover for the next message.
 pub fn serve(socket: &Path, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
     let mut phase = Phase::default();
@@ -38,7 +38,7 @@ pub fn serve(socket: &Path, mut input: impl BufRead, mut output: impl Write) -> 
     loop {
         line.clear();
         let read = (&mut input)
-            .take(MAX_MESSAGE_BYTES as u64 + 2)
+            .take(MAX_MESSAGE_BYTES as u64 + 1)
             .read_until(b'\n', &mut line)?;
         if read == 0 {
             return Ok(());
@@ -48,16 +48,23 @@ pub fn serve(socket: &Path, mut input: impl BufRead, mut output: impl Write) -> 
             line.pop();
         }
         if line.len() > MAX_MESSAGE_BYTES {
-            if !newline {
-                input.skip_until(b'\n')?;
-            }
             write_response(
                 &mut output,
                 &rpc_error(Value::Null, -32001, "MCP message exceeds size limit"),
             )?;
+            if !newline {
+                input.skip_until(b'\n')?;
+            }
             continue;
         }
 
+        if let Err(limit) = xyn_protocol::check_json_limits(&line) {
+            write_response(
+                &mut output,
+                &rpc_error(Value::Null, -32001, &limit.to_string()),
+            )?;
+            continue;
+        }
         let response = match serde_json::from_slice::<Value>(&line) {
             Ok(request) => {
                 sequence = sequence

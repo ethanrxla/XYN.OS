@@ -7,6 +7,8 @@ mod arrangement;
 pub use arrangement::*;
 mod automation;
 pub use automation::*;
+mod json_limits;
+pub use json_limits::*;
 mod manifest;
 pub use manifest::*;
 mod routes;
@@ -92,6 +94,7 @@ pub struct Response {
 #[derive(Debug)]
 pub enum DecodeError {
     TooLarge(usize),
+    StructuralLimit(JsonLimit),
     Malformed(serde_json::Error),
     UnsupportedVersion(u32),
 }
@@ -100,6 +103,7 @@ impl std::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::TooLarge(n) => write!(f, "message of {n} bytes exceeds {MAX_MESSAGE_BYTES}"),
+            Self::StructuralLimit(limit) => limit.fmt(f),
             Self::Malformed(e) => write!(f, "malformed request: {e}"),
             Self::UnsupportedVersion(v) => {
                 write!(f, "apiVersion {v} unsupported, server speaks {API_VERSION}")
@@ -115,6 +119,7 @@ pub fn decode_request(frame: &[u8]) -> Result<Request, DecodeError> {
     if frame.len() > MAX_MESSAGE_BYTES {
         return Err(DecodeError::TooLarge(frame.len()));
     }
+    check_json_limits(frame).map_err(DecodeError::StructuralLimit)?;
     let req: Request = serde_json::from_slice(frame).map_err(DecodeError::Malformed)?;
     if req.api_version != API_VERSION {
         return Err(DecodeError::UnsupportedVersion(req.api_version));

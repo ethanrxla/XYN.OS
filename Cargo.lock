@@ -868,6 +868,7 @@ dependencies = [
 name = "xyn-script"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "xyn-control",

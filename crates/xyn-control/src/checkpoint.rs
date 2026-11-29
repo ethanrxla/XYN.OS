@@ -58,6 +58,8 @@ pub(crate) fn encode(
 /// The open path separately checks whether the canonical model fits its budget.
 pub(crate) fn decode(bytes: &[u8]) -> Result<DecodedCheckpoint, Error> {
     check_file_size(bytes)?;
+    xyn_protocol::check_json_limits(bytes)
+        .map_err(|limit| error(ErrorCode::ResourceLimit, limit.to_string()))?;
     let checkpoint = parse_checkpoint(bytes)?;
     if !matches!(checkpoint.schema_version, 1..=SCHEMA_VERSION) {
         return Err(error(

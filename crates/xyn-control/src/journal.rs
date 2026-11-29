@@ -355,6 +355,8 @@ fn decode_line(line: &[u8]) -> Result<Record<Value>, ReplayFailure> {
             "journal record exceeds size limit",
         ));
     }
+    xyn_protocol::check_json_limits(body)
+        .map_err(|limit| ReplayFailure::incompatible(&limit.to_string()))?;
     serde_json::from_slice(body).map_err(|err| {
         if err.is_data() {
             ReplayFailure::incompatible("unsupported journal record structure")
@@ -441,6 +443,38 @@ mod tests {
             assert!(recovered.trim_tail);
             assert_eq!(recovered.journal.revision(), 0);
         }
+    }
+
+    #[test]
+    fn journal_accepts_record_and_storage_caps_then_refuses_one_over() {
+        let mut journal = Journal::for_checkpoint(b"checkpoint", 0);
+        let edit = || Edit::Commands { commands: vec![] };
+        let record = journal.prepare(1, edit()).unwrap();
+        let body = &record[9..record.len() - 1];
+        let mut padded = body.to_vec();
+        padded.resize(MAX_RECORD_BYTES - 10, b' ');
+        let mut line = format!("{:08x} ", checksum(&padded)).into_bytes();
+        line.extend(padded);
+        line.push(b'\n');
+        assert!(decode_line(&line).is_ok());
+        let oversized = large_record(&journal, 0, 1, MAX_RECORD_BYTES + 1);
+        let failure = decode_line(&oversized).unwrap_err();
+        assert!(failure.reason.contains("size limit"));
+        assert!(failure.preserve);
+        journal.bytes = MAX_JOURNAL_BYTES - record.len();
+        journal.records = MAX_RECORDS - 1;
+        assert!(journal.prepare(1, edit()).is_ok());
+        journal.bytes += 1;
+        assert_eq!(
+            journal.prepare(1, edit()).unwrap_err().code,
+            ErrorCode::ResourceLimit
+        );
+        journal.bytes = 0;
+        journal.records += 1;
+        assert_eq!(
+            journal.prepare(1, edit()).unwrap_err().code,
+            ErrorCode::ResourceLimit
+        );
     }
 
     #[test]

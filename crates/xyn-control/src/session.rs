@@ -18,6 +18,7 @@ use crate::storage::{ProjectFileAccess, ProjectStore, validate_path};
 const MAX_ERROR_MESSAGE_BYTES: usize = 512;
 const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
+const MAX_POINT_RECEIPT_BYTES: usize = 16 * 1024;
 const SNAPSHOT_ENVELOPE_RESERVE: usize = 1024;
 const PAGE_BYTES: usize = 128 * 1024;
 const PAGE_STRING_BYTES: usize = 4096;
@@ -168,8 +169,16 @@ impl<E: EngineControl> Session<E> {
             command,
             Command::ProjectGet(_) | Command::MixerLatency(_) | Command::FxParameters(_)
         );
+        let receipt_limit = if matches!(
+            command,
+            Command::TempoMapSet(_) | Command::AutomationSetPoints(_)
+        ) {
+            MAX_POINT_RECEIPT_BYTES
+        } else {
+            MAX_RECEIPT_BYTES
+        };
         if !is_query
-            && serde_json::to_vec(&request).map_or(true, |bytes| bytes.len() > MAX_RECEIPT_BYTES)
+            && serde_json::to_vec(&request).map_or(true, |bytes| bytes.len() > receipt_limit)
         {
             return self.failed(
                 request.request_id,
@@ -775,6 +784,45 @@ mod tests {
             server.join().unwrap().unwrap();
             (serde_json::from_slice(&payload).unwrap(), size)
         })
+    }
+
+    #[test]
+    fn mutation_payload_caps_accept_the_boundary_and_refuse_one_byte_more() {
+        let mut session = Session::new(MockEngine);
+        for (command, max_bytes) in [
+            ("track.create", MAX_RECEIPT_BYTES),
+            ("automation.setPoints", MAX_POINT_RECEIPT_BYTES),
+        ] {
+            let sized = |id: &str, total| {
+                let mut req = if command == "track.create" {
+                    request(id, command, json!({"trackId":TRACK,"name":""}))
+                } else {
+                    request(
+                        id,
+                        command,
+                        json!({
+                            "target":{"kind":"trackGain","trackId":TRACK},
+                            "curve":"step","points":[{"tick":0,"value":""}]
+                        }),
+                    )
+                };
+                let pad = "x".repeat(total - serde_json::to_vec(&req).unwrap().len());
+                if command == "track.create" {
+                    req.args["name"] = pad.into();
+                } else {
+                    req.args["points"][0]["value"] = pad.into();
+                }
+                assert_eq!(serde_json::to_vec(&req).unwrap().len(), total);
+                req
+            };
+            let accepted_size = session.dispatch(sized(&format!("{command}-at"), max_bytes));
+            assert_eq!(
+                accepted_size.error.unwrap().code,
+                ErrorCode::InvalidArgument
+            );
+            let over = session.dispatch(sized(&format!("{command}-over"), max_bytes + 1));
+            assert_eq!(over.error.unwrap().code, ErrorCode::ResourceLimit);
+        }
     }
 
     #[test]

@@ -13,6 +13,7 @@ serde_json.workspace = true
 xyn-protocol = { path = "../xyn-protocol" }
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 xyn-control = { path = "../xyn-control" }
 
 [lints]
