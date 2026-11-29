@@ -92,3 +92,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - No dependency changes. Queue snapshots persist known-good manifests, quarantine and remaining backoff keyed by path and content hash. Corrupt or newer files are preserved beside the active file. The standalone supervisor continues to use in-memory state.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 13 — done
+
+- Branch codex/c3-fuzz. Implementation d799554.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked: 197 passed, 0 failed, 1 ignored.
+- Reused proptest 1.12.0 and allocation-counter 0.8.1 (both MIT OR Apache-2.0). Eight new tests cover measured small-input allocations and hard size rejection. The Trace property test caught a deliberate panic, which was removed before the full suite. Set PROPTEST_CASES for longer runs.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the implementation.
