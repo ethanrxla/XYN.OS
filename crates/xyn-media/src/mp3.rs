@@ -6,7 +6,7 @@ use crate::Error;
 // Symphonia's MP3 reader treats EOF inside a final frame as clean EOF.
 // Check frame extents independently without buffering audio or changing the
 // decoder file position. Complete untagged frames have no declared total.
-pub(super) fn check_extent(file: &File) -> Result<Option<u64>, Error> {
+pub(super) fn check_extent(file: &File) -> Result<(u64, Option<u64>), Error> {
     let mut end = file.metadata()?.len();
     let mut tag = [0; 3];
     if end >= 128 {
@@ -94,7 +94,7 @@ pub(super) fn check_extent(file: &File) -> Result<Option<u64>, Error> {
             declared_count = tagged_sample_count(&prefix[..len], header, position - frame_start);
         }
     }
-    Ok(declared_count)
+    Ok((end, declared_count))
 }
 
 // MPEG audio Layer III frames use 144 × bitrate / sample_rate for MPEG-1

@@ -9,7 +9,7 @@ use std::{
 use serde::Serialize;
 use tempfile::NamedTempFile;
 use xyn_media::{
-    Error as MediaError, WavEncoding, WavOptions, WavStream, export_wav, resample_file,
+    Error as MediaError, WavEncoding, WavOptions, WavStream, export_wav, resample_pcm,
 };
 use xyn_meter::{Config, Meter, MeterReader, Reading};
 
@@ -128,29 +128,64 @@ fn write_render(
 }
 
 pub(super) fn run(options: Options) -> Result<()> {
-    let mut renderer = plan::load(&options.plan)?.prepare()?;
+    run_with_staging_limit(options, 8192 * CHANNELS * size_of::<f32>())
+}
+
+fn run_with_staging_limit(options: Options, stage_bytes: usize) -> Result<()> {
+    let (plan, inputs) = plan::load(&options.plan)?;
+    let mut renderer = plan.prepare()?;
     let rate = options.rate.unwrap_or(renderer.sample_rate());
     let parent = plan::directory(&options.output);
     let mut measured = Measurements::new(rate)?;
     let mut report_path = options.output.as_os_str().to_owned();
     report_path.push(".json");
     let report_path = PathBuf::from(report_path);
+    let root = parent.canonicalize()?;
+    for destination in [&options.output, &report_path] {
+        let name = destination.file_name().ok_or("output must name a file")?;
+        let canonical = root.join(name);
+        if inputs.contains(&canonical)
+            || canonical
+                .canonicalize()
+                .is_ok_and(|resolved| inputs.contains(&resolved))
+        {
+            return Err(format!(
+                "output path collides with a render input: {}",
+                destination.display()
+            )
+            .into());
+        }
+    }
     let staged_wav = NamedTempFile::new_in(parent)?.into_temp_path();
     let wav_options = WavOptions::new(rate, CHANNELS, options.encoding);
 
     let output = if rate != renderer.sample_rate() && renderer.length_frames() != 0 {
-        // Float PCM preserves unquantized programme and headroom for resampling.
-        let intermediate = NamedTempFile::new_in(parent)?.into_temp_path();
-        export_wav(
-            &intermediate,
-            WavOptions::new(renderer.sample_rate(), CHANNELS, WavEncoding::Float32),
-            |writer| write_render(&mut renderer, writer, |_| Ok(())),
-        )?;
+        let source_rate = renderer.sample_rate();
+        let chunk_samples = stage_bytes / size_of::<f32>() / CHANNELS * CHANNELS;
+        if chunk_samples == 0 {
+            return Err("PCM staging limit is shorter than a frame".into());
+        }
         export_wav(&staged_wav, wav_options, |writer| {
-            resample_file(&intermediate, rate, |_, block| {
-                measured.measure(block)?;
-                writer.write(block).map_err(io::Error::other)
-            })?;
+            resample_pcm(
+                CHANNELS,
+                source_rate,
+                rate,
+                |submit| {
+                    loop {
+                        let block = renderer.next_block();
+                        if block.is_empty() {
+                            return Ok(());
+                        }
+                        for chunk in block.as_flattened().chunks(chunk_samples) {
+                            submit(chunk)?;
+                        }
+                    }
+                },
+                |block| {
+                    measured.measure(block)?;
+                    writer.write(block).map_err(io::Error::other)
+                },
+            )?;
             Ok(())
         })?
     } else {
@@ -181,4 +216,38 @@ pub(super) fn run(options: Options) -> Result<()> {
     staged_wav.persist(&options.output)?;
     directory.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_conversion_needs_only_a_bounded_source_chunk() {
+        let directory = tempfile::tempdir().unwrap();
+        let plan = directory.path().join("silence.json");
+        let output = directory.path().join("output.wav");
+        std::fs::write(
+            &plan,
+            br#"{"schemaVersion":1,"sampleRate":96000,"lengthFrames":4801}"#,
+        )
+        .unwrap();
+        run_with_staging_limit(
+            Options {
+                plan,
+                output: output.clone(),
+                encoding: xyn_media::WavEncoding::Int24,
+                rate: Some(44_100),
+                allow_clip: false,
+            },
+            512,
+        )
+        .unwrap();
+        assert_eq!(
+            xyn_media::decode_file(output, |_, _| Ok(()))
+                .unwrap()
+                .frames,
+            2205
+        );
+    }
 }
