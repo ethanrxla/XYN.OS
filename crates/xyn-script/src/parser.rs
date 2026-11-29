@@ -245,7 +245,7 @@ impl<'a> Parser<'a> {
             return None;
         };
         let next = &self.tokens[self.cursor + 1].kind;
-        if let T::Identifier(command @ ("vol" | "add" | "rm")) = next
+        if let T::Identifier(command @ ("vol" | "add" | "rm" | "send")) = next
             && first.strip_prefix("ch").is_some_and(|digits| {
                 !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit())
             })
@@ -253,7 +253,8 @@ impl<'a> Parser<'a> {
             return Some((command, Some(first)));
         }
         match (first, next) {
-            ("bpm", T::Number(_))
+            ("bus", T::String(_))
+            | ("bpm", T::Number(_))
             | ("recall", T::UnitNumber(_, _) | T::Number(_))
             | ("help", T::Identifier(_)) => Some((first, None)),
             _ => None,

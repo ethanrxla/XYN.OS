@@ -266,3 +266,95 @@ fn aliases_and_calls_match_and_limits_reject_unavailable_operations() {
         ErrorCode::RevisionConflict
     );
 }
+
+#[test]
+fn arrangement_statements_apply_together_through_the_mock_service() {
+    use std::fs;
+    use xyn_control::storage::RootedProjectStore;
+    let root = std::env::temp_dir().join(format!("xyn-script-arrangement-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    fs::write(root.join("kick.raw"), b"abc").unwrap();
+    let (session, bindings) = setup();
+    let mut session = session.with_project_store(RootedProjectStore::new(&root).unwrap());
+    assert_eq!(
+        direct(
+            &mut session,
+            "asset",
+            "asset.register",
+            json!({
+                "sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                "path":"kick.raw","sampleRate":48000,"frames":300
+            })
+        )
+        .status,
+        Status::Applied
+    );
+    let source = format!(
+        r#"
+bus "Room"
+let plate = bus("Plate")
+ch2 send "Room"
+Kick.send(plate, -6db, preFader)
+send("{}").sendSet(-12db, postFader)
+send("{}").sendRemove()
+sample("kick.raw").place(Kick, 0samples, 0samples, 240samples)
+clip("{}").trim(10samples, 200samples)
+clip("{}").fade(30samples, 10samples, equalPower)
+clip("{}").split(80samples)
+Kick.insert(comp)
+Kick.fx[1].automate(threshold, linear, [[0, -24db], [960, 0.75]])
+Kick.automate(step, [[0, -144db], [960, 1]])
+Kick.clearAutomation()
+"#,
+        uuid(103),
+        uuid(102),
+        uuid(104),
+        uuid(104),
+        uuid(104)
+    );
+    let before = snapshot(&mut session);
+    let request = script(&source, &before, &bindings, "arrange");
+    let reply = session.dispatch(request);
+    assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    assert_eq!(reply.revision, before.revision + 1);
+    let result = snapshot(&mut session).result.unwrap();
+    assert_eq!(result["sends"][uuid(103)]["gainDb"], -12.0);
+    assert!(result["sends"].get(uuid(102)).is_none());
+    assert_eq!(result["audioClips"][uuid(105)]["lengthSamples"], 80);
+    assert_eq!(result["audioClips"][uuid(106)]["offsetSamples"], 90);
+    assert_eq!(
+        result["audioClips"][uuid(106)]["fades"]["fadeIn"]["curve"],
+        "equalPower"
+    );
+    assert_eq!(
+        result["automationLanes"][format!("fx:{}:threshold", uuid(107))]["points"][0]["value"],
+        0.5
+    );
+    assert_eq!(
+        direct(&mut session, "undo", "project.undo", json!({})).status,
+        Status::Applied
+    );
+    let after = snapshot(&mut session).result.unwrap();
+    for key in ["tracks", "sends", "audioClips", "automationLanes"] {
+        assert_eq!(after[key], before.result.as_ref().unwrap()[key]);
+    }
+    assert!(
+        lower(
+            "let master = channel2\nmaster.insert(egg)",
+            &before,
+            &bindings,
+            "reserved".into(),
+            String::new
+        )
+        .unwrap_err()
+        .message
+        .contains("built-in")
+    );
+}

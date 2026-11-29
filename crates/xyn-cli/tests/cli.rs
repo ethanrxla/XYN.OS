@@ -164,11 +164,12 @@ fn file_and_inline_scripts_share_live_state_and_repl_history_routes() {
     repl.stdin
         .take()
         .unwrap()
-        .write_all(b":undo\n:redo\n:undo\n:undo\n:quit\n")
+        .write_all(b":undo\n:redo\n:undo\n:undo\n:latency\n:quit\n")
         .unwrap();
     let output = repl.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Latency and compensation (samples)"));
 
     let snapshot = success(xyn().arg("get").output().unwrap());
     assert_eq!(snapshot.revision, 8);

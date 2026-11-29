@@ -259,3 +259,30 @@ They exercise native request framing, the mixer, project open, asset, clip, temp
 and automation routes, checkpoint and journal decoding, and XynScript
 lexing, parsing and lowering. Deterministic tests cover resource-limit edges and
 load the regression corpus from `tests/fixtures/hardening/`.
+
+### XynScript arrangement and mixer commands
+
+```text
+bus "Room"
+let plate = bus("Plate")
+ch2 send "Room"
+channel2.send(plate, -6db, preFader)
+send("<send UUID>").sendSet(-12db, postFader)
+send("<send UUID>").sendRemove()
+sample("kick.raw").place(channel2, 0samples, 0samples, 240samples)
+clip("<clip UUID>").trim(10samples, 200samples)
+clip("<clip UUID>").fade(30samples, 10samples, equalPower)
+clip("<clip UUID>").split(80samples)
+channel2.automate(step, [[0, -12db], [960, 1]])
+channel2.fx[1].automate(threshold, linear, [[0, -24db], [960, 0.75]])
+channel2.fx[1].clearAutomation(threshold)
+channel2.clearAutomation()
+```
+
+`sample` resolves an already registered path or SHA-256 from the snapshot. The planner
+performs no filesystem access. Clip and send selectors use IDs from the snapshot.
+A zero fade length clears that edge. Quick sends are post-fader at 0 dB. An alias
+cannot shadow `master`, `mixer`, or a numbered `channel` selector. Scripts emit one
+revision-checked transaction. The REPL's `:latency` query displays track path and
+delay values and route/send compensation in samples. Tab offers bus targets in
+send calls and plugin parameter IDs from the configured manifests.

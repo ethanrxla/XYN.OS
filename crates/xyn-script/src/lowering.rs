@@ -1,3 +1,5 @@
+mod arrangement;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -150,6 +152,13 @@ pub fn lower(
 struct Snapshot {
     tracks: BTreeMap<String, Track>,
     routes: BTreeMap<String, RouteConnect>,
+    #[serde(default)]
+    assets: BTreeMap<String, AssetPath>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AssetPath {
+    path: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -212,6 +221,13 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
     fn statement(&mut self, statement: &'a Statement<'a>) -> Result<(), LowerError> {
         match &statement.kind {
             StatementKind::Let { name, value } => {
+                if *name == "master" || *name == "mixer" || channel_slot(name, "channel").is_some()
+                {
+                    return Err(at(
+                        statement.span,
+                        "alias shadows a built-in track selector",
+                    ));
+                }
                 let track = self.track(value)?;
                 if self.aliases.insert(name, track).is_some() {
                     return Err(at(statement.span, "track alias is already bound"));
@@ -247,6 +263,7 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
                             "trackId": track, "gainDb": number(argument, Some(Unit::Decibels))?
                         }),
                     ),
+                    "send" => self.send_to(&track, argument, 0.0, "postFader", statement.span),
                     "add" => self.add(&track, argument, None).map(|_| ()),
                     "rm" => {
                         let instance = self.effect(&track, argument)?;
@@ -255,6 +272,11 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
                     _ => Err(at(statement.span, "unsupported quick command")),
                 }
             }
+            StatementKind::Quick {
+                command: "bus",
+                receiver: None,
+                argument,
+            } => self.create_bus(argument, statement.span).map(|_| ()),
             _ => Err(at(statement.span, "unsupported script statement")),
         }
     }
@@ -307,7 +329,10 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
             }
             ExprKind::Group(inner) => self.track(inner),
             ExprKind::Call { callee, .. }
-                if matches!(callee.kind, ExprKind::Member { name: "insert", .. }) =>
+                if matches!(
+                    callee.kind,
+                    ExprKind::Member { name: "insert", .. } | ExprKind::Identifier("bus")
+                ) =>
             {
                 self.call(expr)
             }
@@ -319,10 +344,17 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
         let ExprKind::Call { callee, args } = &expr.kind else {
             return Err(at(expr.span, "expected a supported Control API call"));
         };
+        if matches!(callee.kind, ExprKind::Identifier("bus")) {
+            return self.create_bus(one_arg(args, expr.span)?, expr.span);
+        }
         let ExprKind::Member { object, name } = &callee.kind else {
             return Err(at(callee.span, "unsupported function"));
         };
         match *name {
+            "send" | "sendSet" | "sendRemove" | "place" | "trim" | "split" | "fade"
+            | "automate" | "clearAutomation" => {
+                self.arrangement_call(object, name, args, expr.span)
+            }
             "insert" | "add" => {
                 let receiver = if *name == "insert" {
                     object
