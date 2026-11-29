@@ -308,3 +308,71 @@ fn rejected_report_destination_cannot_overwrite_plan() {
     fails(fixture.command(&[]), "collides");
     assert_eq!(fs::read(&fixture.plan).unwrap(), bytes);
 }
+
+#[test]
+fn rejection_preserves_unrelated_file_at_rejected_report_path() {
+    let fixture = Fixture::new(480, 1.5);
+    let rejected = fixture.output.with_extension("wav.rejected.json");
+    let unrelated = br#"{"schemaVersion":1,"lengthFrames":3000}"#;
+    fs::write(&rejected, unrelated).unwrap();
+
+    let output = fixture.command(&[]);
+    assert_eq!(fs::read(&rejected).unwrap(), unrelated);
+    fails(output, "path conflict");
+    assert!(!fixture.output.exists());
+    assert!(!fixture.report_path().exists());
+}
+
+#[test]
+fn clean_render_preserves_unrelated_large_file_at_rejected_report_path() {
+    let fixture = Fixture::new(480, 0.125);
+    let rejected = fixture.output.with_extension("wav.rejected.json");
+    let mut unrelated =
+        br#"{"kind":"xyn-render.rejected","schemaVersion":1,"clipped":true}"#.to_vec();
+    // The prefix parses as a report. Ownership requires the whole file to
+    // fit the read limit rather than a successful parse of a prefix.
+    unrelated.resize(8192, b' ');
+    fs::write(&rejected, &unrelated).unwrap();
+
+    ok(fixture.command(&[]));
+    assert!(fixture.output.is_file());
+    assert_eq!(fs::read(&rejected).unwrap(), unrelated);
+}
+
+#[test]
+fn an_owned_rejected_report_is_replaced_then_removed() {
+    let fixture = Fixture::new(480, 1.5);
+    let rejected = fixture.output.with_extension("wav.rejected.json");
+    fails(fixture.command(&[]), "out.wav.rejected.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&rejected).unwrap()).unwrap();
+    let first = read();
+    assert_eq!(first["kind"], "xyn-render.rejected");
+    assert_eq!(first["schemaVersion"], 1);
+
+    let mut doc = fixture.document();
+    doc["tracks"][0]["gain"] = json!(2.0);
+    fixture.set_document(doc.clone());
+    fails(fixture.command(&[]), "out.wav.rejected.json");
+    let second = read();
+    assert_eq!(second["kind"], "xyn-render.rejected");
+    assert!(second["samplePeak"].as_f64().unwrap() > first["samplePeak"].as_f64().unwrap());
+
+    doc["tracks"][0]["gain"] = json!(0.1);
+    fixture.set_document(doc);
+    ok(fixture.command(&[]));
+    assert!(!rejected.exists());
+    assert!(fixture.report().get("kind").is_none());
+}
+
+#[test]
+fn a_symlink_to_an_owned_rejection_is_preserved() {
+    let fixture = Fixture::new(480, 0.125);
+    let target = fixture.temp.path().join("other.json");
+    let bytes = br#"{"kind":"xyn-render.rejected","schemaVersion":1,"clipped":true}"#;
+    fs::write(&target, bytes).unwrap();
+    let rejected = fixture.output.with_extension("wav.rejected.json");
+    symlink(&target, &rejected).unwrap();
+    ok(fixture.command(&[]));
+    assert_eq!(fs::read_link(rejected).unwrap(), target);
+    assert_eq!(fs::read(target).unwrap(), bytes);
+}
