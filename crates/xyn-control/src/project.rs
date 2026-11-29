@@ -89,6 +89,11 @@ fn require_space(count: usize, limit: usize) -> Result<(), Error> {
 }
 
 impl Project {
+    /// O(tracks) in the worst case, on the control thread.
+    pub(crate) fn has_armed_track(&self) -> bool {
+        self.tracks.values().any(|track| track.armed)
+    }
+
     /// Stage a validated mutation on the control thread. Effect chain edits take
     /// O(effects) time, plus O(routes) to check removal or O(tracks log effects)
     /// to check instance uniqueness on insertion. Route cycle detection takes
@@ -101,7 +106,12 @@ impl Project {
             | Command::ProjectUndo(_)
             | Command::ProjectRedo(_)
             | Command::ProjectTransaction(_)
-            | Command::FxParameters(_) => {}
+            | Command::FxParameters(_)
+            | Command::TransportPlay(_)
+            | Command::TransportStop(_)
+            | Command::TransportRecord(_)
+            | Command::TransportSeek(_)
+            | Command::TransportSetTempo(_) => {}
             Command::TrackCreate(args) => {
                 validate_id(&args.track_id)?;
                 validate_label(&args.name)?;

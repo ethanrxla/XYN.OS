@@ -1,0 +1,73 @@
+use serde::{Deserialize, Serialize};
+
+pub const MIN_TEMPO_BPM: f64 = 20.0;
+pub const MAX_TEMPO_BPM: f64 = 400.0;
+
+/// An engine or client tempo inside the supported range.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct Tempo(f64);
+
+impl Default for Tempo {
+    fn default() -> Self {
+        Self(120.0)
+    }
+}
+
+impl TryFrom<f64> for Tempo {
+    type Error = &'static str;
+
+    fn try_from(bpm: f64) -> Result<Self, Self::Error> {
+        if (MIN_TEMPO_BPM..=MAX_TEMPO_BPM).contains(&bpm) {
+            Ok(Self(bpm))
+        } else {
+            Err("expected a finite tempo from 20 to 400 BPM")
+        }
+    }
+}
+
+impl From<Tempo> for f64 {
+    fn from(tempo: Tempo) -> Self {
+        tempo.0
+    }
+}
+
+/// An acknowledged transport action. Position is in project ticks at the fixed PPQ.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TransportCommand {
+    Play,
+    Stop,
+    Record,
+    Seek(u32),
+    SetTempo(Tempo),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransportMode {
+    #[default]
+    Stopped,
+    Playing,
+    Recording,
+}
+
+/// State at the engine's most recent successful transport acknowledgment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TransportState {
+    pub mode: TransportMode,
+    pub position_ticks: u32,
+    pub bpm: Tempo,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransportSeek {
+    pub tick: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransportSetTempo {
+    pub bpm: Tempo,
+}
