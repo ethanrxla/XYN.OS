@@ -51,7 +51,8 @@ macro_rules! routes {
 }
 
 routes! {
-    ProjectGet(Empty) => "project.get",
+    ProjectGet(ProjectGet) => "project.get",
+    MixerLatency(Empty) => "mixer.latency",
     ProjectSave(ProjectFile) => "project.save",
     ProjectOpen(ProjectOpen) => "project.open",
     ProjectUndo(Empty) => "project.undo",
@@ -366,6 +367,12 @@ pub struct TrackClone {
     pub route_ids: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub except_instance_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectGet {
+    pub cursor: Option<usize>,
 }
 
 /// A file path relative to the project root selected by the server host.
