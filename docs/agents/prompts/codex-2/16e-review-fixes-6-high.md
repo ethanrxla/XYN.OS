@@ -28,4 +28,4 @@ Fix: after migration and validation, check the model with `check_history_size` i
 
 Test: a schema 2 checkpoint that fits the read limit but migrates past it fails to open with `RESOURCE_LIMIT`, leaves the file and journal bytes unchanged, and leaves the session's current project as it was. A just-under case opens, a track removal undoes, and reopening restores the undo.
 
-Done when: each new test fails without its fix and passes with it, and fmt, clippy with `-D warnings`, and `cargo test --workspace --locked` pass on every branch in the stack. Update `contracts/control-api.md`. Log as chain 16e in `docs/agents/codex-2.md`, with `scripts/check` marked "pending: Claude runs scripts/check". Then stop for Ethan before block C.
+Done when: each new test fails without its fix and passes with it, and fmt, clippy with `-D warnings`, and `cargo test --workspace --locked` pass on every branch in the stack. Update `contracts/control-api.md`. Log as chain 16e in `docs/agents/codex-2.md`, with `scripts/check` marked "pending: Claude runs scripts/check". Then go straight on to 16f, the last prompt in block B3.
