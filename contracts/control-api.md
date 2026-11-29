@@ -344,4 +344,6 @@ A zero fade length clears that edge. Quick sends are post-fader at 0 dB. An alia
 cannot shadow `master`, `mixer`, or a numbered `channel` selector. Scripts emit one
 revision-checked transaction. The REPL's `:latency` query displays track path and
 delay values and route/send compensation in samples. Tab offers bus targets in
-send calls and plugin parameter IDs from the configured manifests.
+send calls and plugin parameter IDs from the configured manifests. Send names
+resolve among buses, while explicit IDs and aliases must identify a bus.
+`mixer[n]` selects a track gain lane for automation.

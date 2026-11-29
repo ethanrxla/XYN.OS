@@ -293,9 +293,16 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
     }
 
     /// Resolve a snapshot label in O(number of tracks).
-    fn named_track(&self, name: &str, span: Span, exact: bool) -> Result<String, LowerError> {
+    fn named_track(
+        &self,
+        name: &str,
+        span: Span,
+        exact: bool,
+        bus_only: bool,
+    ) -> Result<String, LowerError> {
         let mut matches = self.model.tracks.iter().filter(|(_, track)| {
-            if track.kind.as_deref() == Some("master") {
+            let kind = track.kind.as_deref();
+            if kind == Some("master") || (bus_only && kind != Some("bus")) {
                 false
             } else if exact {
                 track.name == name
@@ -315,6 +322,10 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
     /// Normalize identifier aliases in O(identifier bytes), then look them up in
     /// O(log aliases) comparisons before scanning track labels.
     fn track(&mut self, expr: &Expr<'_>) -> Result<String, LowerError> {
+        self.track_matching(expr, false)
+    }
+
+    fn track_matching(&mut self, expr: &Expr<'_>, bus_only: bool) -> Result<String, LowerError> {
         match &expr.kind {
             ExprKind::Identifier("master") => self
                 .model
@@ -330,20 +341,20 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
                 if let Some(track) = self.aliases.get(&name.to_ascii_lowercase()) {
                     return Ok(track.clone());
                 }
-                self.named_track(name, expr.span, false)
+                self.named_track(name, expr.span, false, bus_only)
             }
             ExprKind::Literal(Literal::String(name)) => {
                 if let Some((id, _)) = self.model.tracks.get_key_value(name) {
                     return Ok(id.clone());
                 }
-                self.named_track(name, expr.span, true)
+                self.named_track(name, expr.span, true, bus_only)
             }
             ExprKind::Index { object, index }
                 if matches!(object.kind, ExprKind::Identifier("mixer")) =>
             {
                 self.slot(slot_number(index)?, expr.span)
             }
-            ExprKind::Group(inner) => self.track(inner),
+            ExprKind::Group(inner) => self.track_matching(inner, bus_only),
             ExprKind::Call { callee, .. }
                 if matches!(
                     callee.kind,
