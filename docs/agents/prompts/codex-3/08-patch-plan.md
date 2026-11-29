@@ -4,6 +4,12 @@ Effort: xhigh (block C, prompt 08)
 
 Branch: `codex/c3-patch-plan`, from 04's branch (`codex/c3-plugin-scan`). First merge `origin/main` into each of `c3-recall-export`, `c3-trace-graph` and `c3-plugin-scan` in that order, and push. `main` now holds `codex/c3-recall-ring` (PR #9, merged 2026-11-29) with the Recall drop-order fix (1ee13aa) and these prompts, plus Codex 1 and 2's merged work. PR #31 now targets `main`. In `Cargo.lock` take `main`'s file and rebuild; keep both sides of `docs/agents/codex-3.md` in date order. Code goes in `crates/xyn-trace`.
 
+## Review fix first (Devin on #31, branch `codex/c3-recall-export`)
+
+Do this on `codex/c3-recall-export` after the merge above, push, then merge it forward into `c3-trace-graph` and `c3-plugin-scan` along with the #32 fixes below.
+
+Export preparation stalls capture drains (yellow; `export.rs` `ExportAccess::begin`). `begin` holds `&CaptureWorker` while it reserves and zeroes the whole snapshot (115.2 MB for five minutes of 48 kHz stereo), so the worker can't `drain` and `push` drops audio once the queue fills. Split it in two. A cheap planning step borrows the worker only to read the range, geometry, channels, rate and generation, and returns a plan that holds no borrow. A second step turns the plan into an `Export` with no worker at all: budget reservation, `try_reserve_exact` and zeroing. Keep the source and generation checks in `copy_next` so a ring cleared during preparation still fails with `Cleared`. Test: plan, then drain and push between planning and allocation (this must compile, which proves the borrow ended), then copy; and plan, clear, allocate, copy returns `Cleared`. Update contracts/recall.md.
+
 ## Review fixes first (Devin on #32, branch `codex/c3-trace-graph`)
 
 Do these on `codex/c3-trace-graph` after the merge above, push, then merge `c3-trace-graph` forward into `c3-plugin-scan` before starting the planner. The planner keys everything on stable node identity, so it must be right first.
