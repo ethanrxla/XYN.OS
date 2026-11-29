@@ -260,7 +260,7 @@ impl<E: EngineControl> Session<E> {
                 .read(&file.path)
                 .map_err(|err| file_error(err, ErrorCode::LoadFailed))?;
             let staged = checkpoint::decode(&bytes)?;
-            check_mixer_snapshot(&staged, SNAPSHOT_ENVELOPE_RESERVE)?;
+            check_snapshot(&staged)?;
             self.engine.restore_project(&project_payload(&staged)?)?;
             self.project = staged;
             self.history = History::default();
@@ -432,11 +432,8 @@ fn indexed_error(index: usize, err: Error) -> Error {
     }
 }
 
+/// Bounds the native snapshot for open and edits in O(model bytes + mixer latency costs).
 fn check_snapshot(staged: &Project) -> Result<(), Error> {
-    check_mixer_snapshot(staged, 4096)
-}
-
-fn check_mixer_snapshot(staged: &Project, envelope_reserve: usize) -> Result<(), Error> {
     // Reserve the metadata and mixer latency space before committing the model.
     let mut payload = project_payload(staged)?;
     // Reserve the worst wire width for every derived sample count. The engine can
@@ -445,7 +442,7 @@ fn check_mixer_snapshot(staged: &Project, envelope_reserve: usize) -> Result<(),
     reserve_latency_width(&mut latency);
     payload["mixerLatency"] = latency;
     if serde_json::to_vec(&payload).map_or(true, |bytes| {
-        bytes.len() > MAX_MESSAGE_BYTES - envelope_reserve
+        bytes.len() > MAX_MESSAGE_BYTES - SNAPSHOT_ENVELOPE_RESERVE
     }) {
         return Err(error(
             ErrorCode::ResourceLimit,
@@ -603,12 +600,20 @@ mod tests {
         ));
         assert_eq!(open.status, Status::Applied, "{open:?}");
 
+        let arm = session.dispatch(request(
+            "arm",
+            "track.set",
+            json!({"trackId":TRACK,"arm":true}),
+        ));
+        assert_eq!(arm.status, Status::Applied, "{arm:?}");
+
         project["patterns"] = json!({});
         project["clips"] = json!({});
         let (snapshot, _) = native_snapshot(&mut session);
-        assert_eq!(snapshot.revision, 1);
+        assert_eq!(snapshot.revision, 2);
         let migrated = snapshot.result.unwrap();
         project["tracks"][TRACK]["kind"] = "audio".into();
+        project["tracks"][TRACK]["armed"] = true.into();
         assert_eq!(migrated["tracks"][TRACK], project["tracks"][TRACK]);
         assert_eq!(migrated["tracks"].as_object().unwrap().len(), 2);
         let save = session.dispatch(request(
