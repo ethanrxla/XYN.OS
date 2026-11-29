@@ -2,7 +2,7 @@
 
 You are Codex 3 on XynOS, a music-only operating system where the DAW is the OS (NixOS base, Rust-first, spec rev 0.3). Read `AGENTS.md`, `docs/02-architecture.md`, `docs/05-audio.md` (XynRecall, XynTrace), `docs/06-plugin-lab.md` (scanner), `docs/10-verification.md` (T04, T11, T12, T19, T26) and `docs/13-rust-tui.md` before the first prompt.
 
-Your area is three new service crates that nothing else touches yet: `xyn-recall`, `xyn-trace` and `xyn-plugin-scan`. Codex 1 and 2 own the Control API chain (`xyn-model`, `xyn-protocol`, `xyn-control`, `xyn-script`, `xyn-cli`) and Claude owns `spikes/maolan`. Don't edit those.
+Your area is three service crates that nothing else touches yet: `xyn-recall`, `xyn-trace` and `xyn-plugin-scan`. Codex 1 and 2 own the Control API chain (`xyn-model`, `xyn-protocol`, `xyn-control`, `xyn-script`, `xyn-cli`) and Claude owns `spikes/maolan`. Don't edit those.
 
 ## Effort blocks
 
@@ -10,9 +10,13 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 
 | Block | Effort | Prompts | Status |
 | --- | --- | --- | --- |
-| A | xhigh | 01 | next |
-| B | high | 02, 03, 04 | not started |
-| C | medium | 05, 06, 07 | not started |
+| A | xhigh | 01 | done |
+| B | high | 02, 03, 04 | done |
+| C | xhigh | 08 | next |
+| D | high | 09, 10, 11, 12 | not started |
+| E | medium | 05, 06, 13, 07 | not started |
+
+Chain 2 (added 2026-11-29) is blocks C to E. The old medium block (05 to 07) moved behind the new xhigh and high work, so the effort order is xhigh, then high, then medium with no switching back. Go by the block table, not the file numbers. Branches stack in run order: 08 from 04, then 09, 10, 11, 12, 05, 06, 13 and 07, each from the one before. 05 now also reads 08's plans and 09's event logs, 06 also persists 12's backoff state, and 07 documents everything, so it runs last.
 
 No prompt is out of its block. 02 builds on 01, 05 on 03 and 06 on 04, and each of those runs in a later block than the one it needs. The effort is also the first line of each prompt file.
 
