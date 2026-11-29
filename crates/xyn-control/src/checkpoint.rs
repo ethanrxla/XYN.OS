@@ -10,7 +10,7 @@ use crate::{
     storage::{MAX_CHECKPOINT_BYTES, MAX_CHECKPOINT_FILE_BYTES},
 };
 
-pub(crate) const SCHEMA_VERSION: u32 = 5;
+pub(crate) const SCHEMA_VERSION: u32 = 6;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -114,6 +114,20 @@ pub(crate) fn decode_project(mut value: Value, version: u32) -> Result<Project, 
                     "legacy project contains arrangement extensions",
                 ));
             }
+        }
+    }
+    if version < 6 {
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| error(ErrorCode::LoadFailed, "project must be a JSON object"))?;
+        if fields
+            .insert("automationLanes".into(), serde_json::json!({}))
+            .is_some()
+        {
+            return Err(error(
+                ErrorCode::LoadFailed,
+                "legacy project contains automation",
+            ));
         }
     }
     let project: Project = serde_json::from_value(value).map_err(load_error)?;

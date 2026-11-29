@@ -5,6 +5,8 @@
 
 mod arrangement;
 pub use arrangement::*;
+mod automation;
+pub use automation::*;
 mod manifest;
 pub use manifest::*;
 mod routes;

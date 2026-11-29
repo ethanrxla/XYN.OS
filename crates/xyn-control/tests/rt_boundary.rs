@@ -117,3 +117,30 @@ fn allocation_counter_detects_an_allocating_audio_callback() {
     assert!(info.bytes_total > 0);
     assert_eq!(control.acknowledgments.pop(), Ok(7));
 }
+
+#[test]
+fn automation_block_values_hold_endpoints_and_allocate_nothing() {
+    use xyn_protocol::{AutomationCurve, NormalizedPoint};
+    let points = [
+        NormalizedPoint {
+            tick: 100,
+            value: 0.25,
+        },
+        NormalizedPoint {
+            tick: 200,
+            value: 0.75,
+        },
+    ];
+    let ticks = [0, 100, 150, 200, 300];
+    let mut output = [0.0; 5];
+    let measured = measure(|| {
+        assert!(AutomationCurve::Linear.render(&points, &ticks, &mut output));
+    });
+    assert_eq!(measured, AllocationInfo::default());
+    assert_eq!(output, [0.25, 0.25, 0.5, 0.75, 0.75]);
+    assert!(AutomationCurve::Step.render(&points, &ticks, &mut output));
+    assert_eq!(output, [0.25, 0.25, 0.25, 0.75, 0.75]);
+    assert_eq!(AutomationCurve::Linear.evaluate(&points, 150), Some(0.5));
+    assert_eq!(AutomationCurve::Linear.evaluate(&[], 150), None);
+    assert!(!AutomationCurve::Step.render(&points, &ticks, &mut output[..4]));
+}

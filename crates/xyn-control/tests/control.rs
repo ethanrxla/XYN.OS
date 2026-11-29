@@ -1083,7 +1083,7 @@ fn project_checkpoint_roundtrips_model_and_clears_history_after_restore() {
         0o600
     );
     let document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(document["schemaVersion"], 5);
+    assert_eq!(document["schemaVersion"], 6);
     assert!(document["project"].get("undoDepth").is_none());
 
     applied(invoke(&mut session, "undo", "project.undo", json!({})), 8);
@@ -1160,7 +1160,7 @@ fn invalid_project_files_and_path_escapes_leave_the_session_untouched() {
     let bad_file = directory.0.join("invalid.json");
     for (case, bytes, code) in [
         ("malformed", b"{".as_slice(), ErrorCode::LoadFailed),
-        ("future", br#"{"schemaVersion":6,"project":{}}"#.as_slice(), ErrorCode::Unsupported),
+        ("future", br#"{"schemaVersion":7,"project":{}}"#.as_slice(), ErrorCode::Unsupported),
         ("invalid-id", br#"{"schemaVersion":2,"project":{"tracks":{"invalid":{"name":"Track","gainDb":0,"armed":false,"effects":{},"effectChain":[]}},"routes":{},"patterns":{},"clips":{}}}"#.as_slice(), ErrorCode::LoadFailed),
     ] {
         fs::write(&bad_file, bytes).unwrap();
@@ -1305,7 +1305,7 @@ fn kick_pattern_and_clips_survive_undo_and_project_roundtrip() {
 }
 
 #[test]
-fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v5() {
+fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v6() {
     use xyn_control::storage::RootedProjectStore;
 
     let root = TestDirectory::new();
@@ -1346,7 +1346,7 @@ fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v5() {
         1,
     );
     let migrated: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(migrated["schemaVersion"], 5);
+    assert_eq!(migrated["schemaVersion"], 6);
     assert_eq!(migrated["project"]["clips"], json!({}));
     fs::remove_file(file).unwrap();
 }
@@ -2048,7 +2048,7 @@ fn mixer_schema_two_migration_preserves_ids_and_roundtrips_sends() {
     );
     let document: Value =
         serde_json::from_slice(&fs::read(directory.0.join("v3.json")).unwrap()).unwrap();
-    assert_eq!(document["schemaVersion"], 5);
+    assert_eq!(document["schemaVersion"], 6);
     applied(
         invoke(
             &mut session,
@@ -2219,7 +2219,7 @@ fn schema_four_migrates_to_an_empty_audio_arrangement_and_default_tempo() {
     );
     let mut document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     document["schemaVersion"] = 4.into();
-    for field in ["tempoMap", "assets", "audioClips"] {
+    for field in ["tempoMap", "assets", "audioClips", "automationLanes"] {
         document["project"].as_object_mut().unwrap().remove(field);
     }
     fs::write(&file, serde_json::to_vec(&document).unwrap()).unwrap();
@@ -2255,6 +2255,119 @@ fn schema_four_migrates_to_an_empty_audio_arrangement_and_default_tempo() {
             .result
             .unwrap()["tempoMap"],
         migrated["tempoMap"]
+    );
+}
+
+#[test]
+fn automation_normalizes_manifest_values_and_tracks_removal_through_undo_and_reopen() {
+    use xyn_control::storage::RootedProjectStore;
+    let directory = TestDirectory::new();
+    fs::create_dir(&directory.0).unwrap();
+    let mut session = Session::new(MockEngine::default())
+        .with_project_store(RootedProjectStore::new(&directory.0).unwrap());
+    session
+        .register_plugin_manifest(plugin_manifest(COMPRESSOR_MANIFEST), "1.0.0")
+        .unwrap();
+    let plugin = json!({"kind":"pluginParameter","trackId":DRUMS,"instanceId":SNARE,"parameterId":"threshold"});
+    let gain = json!({"kind":"trackGain","trackId":DRUMS});
+    let changes = vec![
+        json!({"command":"track.create","args":{"trackId":DRUMS,"name":"Drums"}}),
+        json!({"command":"fx.add","args":{"trackId":DRUMS,"instanceId":SNARE,"pluginId":"fixture:orbit-compressor"}}),
+        json!({"command":"automation.setPoints","args":{"target":plugin,"curve":"linear",
+            "points":[{"tick":0,"value":"-24dB"},{"tick":960,"value":1}]}}),
+        json!({"command":"automation.setPoints","args":{"target":gain,"curve":"step",
+            "points":[{"tick":10,"value":"-144dB"},{"tick":100,"value":"24dB"}]}}),
+    ];
+    applied(session.dispatch(transaction("add-lanes", changes)), 1);
+    let lanes = |session: &mut Session<MockEngine>| {
+        invoke(session, "get", "project.get", json!({}))
+            .result
+            .unwrap()["automationLanes"]
+            .clone()
+    };
+    let before = lanes(&mut session);
+    let key = format!("fx:{SNARE}:threshold");
+    assert_eq!(before[&key]["points"][0]["value"], 0.5);
+    assert_eq!(before[format!("gain:{DRUMS}")]["points"][1]["value"], 1.0);
+    failed(
+        invoke(
+            &mut session,
+            "bad-unit",
+            "automation.setPoints",
+            json!({
+                "target":plugin,"curve":"linear","points":[{"tick":0,"value":"1kHz"}]
+            }),
+        ),
+        ErrorCode::InvalidArgument,
+        1,
+    );
+    applied(
+        invoke(
+            &mut session,
+            "remove-effect",
+            "fx.remove",
+            json!({"trackId":DRUMS,"instanceId":SNARE}),
+        ),
+        2,
+    );
+    assert!(lanes(&mut session).get(&key).is_none());
+    applied(
+        invoke(&mut session, "restore-effect", "project.undo", json!({})),
+        3,
+    );
+    assert_eq!(lanes(&mut session), before);
+    applied(
+        invoke(
+            &mut session,
+            "clear",
+            "automation.clear",
+            json!({"target":gain}),
+        ),
+        4,
+    );
+    assert_eq!(lanes(&mut session).as_object().unwrap().len(), 1);
+    applied(
+        invoke(&mut session, "restore-gain", "project.undo", json!({})),
+        5,
+    );
+    let file = json!({"path":"automation.json"});
+    applied(
+        invoke(&mut session, "save", "project.save", file.clone()),
+        5,
+    );
+    drop(session);
+    let mut reopened = Session::new(MockEngine::default())
+        .with_project_store(RootedProjectStore::new(&directory.0).unwrap());
+    applied(invoke(&mut reopened, "reopen", "project.open", file), 5);
+    assert_eq!(lanes(&mut reopened), before);
+}
+
+#[test]
+fn schema_five_checkpoint_migrates_with_no_automation_lanes() {
+    use xyn_control::storage::RootedProjectStore;
+    let directory = TestDirectory::new();
+    fs::create_dir(&directory.0).unwrap();
+    let mut session = Session::new(MockEngine::default())
+        .with_project_store(RootedProjectStore::new(&directory.0).unwrap());
+    let file = json!({"path":"legacy.json"});
+    applied(
+        invoke(&mut session, "save", "project.save", file.clone()),
+        0,
+    );
+    let on_disk = directory.0.join("legacy.json");
+    let mut doc: Value = serde_json::from_slice(&fs::read(&on_disk).unwrap()).unwrap();
+    doc["schemaVersion"] = 5.into();
+    doc["project"]
+        .as_object_mut()
+        .unwrap()
+        .remove("automationLanes");
+    fs::write(&on_disk, serde_json::to_vec(&doc).unwrap()).unwrap();
+    applied(invoke(&mut session, "open", "project.open", file), 1);
+    assert_eq!(
+        invoke(&mut session, "get", "project.get", json!({}))
+            .result
+            .unwrap()["automationLanes"],
+        json!({})
     );
 }
 
@@ -2952,6 +3065,83 @@ fn replay_near_old_snapshot_limit(schema: u64, gains: &[i32]) {
 #[test]
 fn schema_four_gain_edit_survives_schema_five_growth() {
     replay_near_old_snapshot_limit(4, &[-9]);
+}
+
+#[test]
+fn schema_five_acknowledged_edits_survive_schema_six_growth() {
+    replay_near_old_snapshot_limit(5, &[-9, -12]);
+}
+
+#[test]
+fn cloning_copies_lanes_with_independent_targets_and_skips_exclusions() {
+    let mut session = Session::new(MockEngine::default());
+    let gain = |track| json!({"kind":"trackGain","trackId":track});
+    let param = |track, instance| json!({"kind":"pluginParameter","trackId":track,"instanceId":instance,"parameterId":"threshold"});
+    let points = |target, value| json!({"target":target,"curve":"linear","points":[{"tick":0,"value":0.0},{"tick":960,"value":value}]});
+    let edits = [
+        ("track.create", json!({"trackId":DRUMS,"name":"Drums"})),
+        (
+            "fx.add",
+            json!({"trackId":DRUMS,"instanceId":SNARE,"pluginId":"fixture"}),
+        ),
+        (
+            "fx.add",
+            json!({"trackId":DRUMS,"instanceId":ROUTE_C,"pluginId":"excluded"}),
+        ),
+        ("automation.setPoints", points(gain(DRUMS), 0.75)),
+        ("automation.setPoints", points(param(DRUMS, SNARE), 0.5)),
+        ("automation.setPoints", points(param(DRUMS, ROUTE_C), 1.0)),
+    ];
+    for (i, (route, args)) in edits.into_iter().enumerate() {
+        applied(
+            invoke(&mut session, &format!("setup-{i}"), route, args),
+            i as u64 + 1,
+        );
+    }
+    let before = paged_model(&mut session)["automationLanes"].clone();
+    applied(
+        invoke(
+            &mut session,
+            "clone",
+            "track.clone",
+            json!({
+                "sourceTrackId":DRUMS,"newTrackId":BASS,"instanceIds":{(SNARE):BASS_FX},"exceptInstanceIds":[ROUTE_C]
+            }),
+        ),
+        7,
+    );
+    let cloned = paged_model(&mut session)["automationLanes"].clone();
+    let clone_gain = format!("gain:{BASS}");
+    let clone_param = format!("fx:{BASS_FX}:threshold");
+    assert_eq!(cloned.as_object().unwrap().len(), 5);
+    assert_eq!(cloned[&clone_gain]["target"], gain(BASS));
+    assert_eq!(cloned[&clone_param]["target"], param(BASS, BASS_FX));
+    assert_eq!(
+        cloned[&clone_param]["points"],
+        before[format!("fx:{SNARE}:threshold")]["points"]
+    );
+    applied(
+        invoke(
+            &mut session,
+            "independent",
+            "automation.setPoints",
+            points(gain(BASS), 0.2),
+        ),
+        8,
+    );
+    assert_eq!(
+        paged_model(&mut session)["automationLanes"][format!("gain:{DRUMS}")],
+        before[format!("gain:{DRUMS}")]
+    );
+    applied(
+        invoke(&mut session, "undo-edit", "project.undo", json!({})),
+        9,
+    );
+    applied(
+        invoke(&mut session, "undo-clone", "project.undo", json!({})),
+        10,
+    );
+    assert_eq!(paged_model(&mut session)["automationLanes"], before);
 }
 
 #[test]

@@ -1,4 +1,5 @@
 mod audio;
+mod automation;
 mod mixer;
 mod timeline;
 
@@ -29,6 +30,7 @@ pub(crate) struct Project {
     assets: BTreeMap<String, audio::Asset>,
     audio_clips: BTreeMap<String, audio::AudioClip>,
     tempo_map: xyn_protocol::TempoMap,
+    automation_lanes: BTreeMap<String, automation::Lane>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +67,7 @@ impl Default for Project {
             assets: BTreeMap::new(),
             audio_clips: BTreeMap::new(),
             tempo_map: xyn_protocol::TempoMap::default(),
+            automation_lanes: BTreeMap::new(),
         }
     }
 }
@@ -197,6 +200,7 @@ impl Project {
                     return Err(invalid("disconnect incoming and outgoing routes before removing the track"));
                 }
                 self.tracks.remove(&args.track_id);
+                self.remove_track_lanes(&args.track_id);
                 self.clips.retain(|_, clip| clip.track_id != args.track_id);
                 self.audio_clips
                     .retain(|_, clip| clip.track_id != args.track_id);
@@ -284,6 +288,7 @@ impl Project {
                 let track = self.track_mut(&args.track_id)?;
                 track.effects.remove(&args.instance_id);
                 track.effect_chain.retain(|id| id != &args.instance_id);
+                self.remove_instance_lanes(&args.instance_id);
             }
             Command::FxSetParamValue(_) => {
                 return Err(error(
@@ -322,6 +327,8 @@ impl Project {
             Command::AudioClipTrim(args) => self.trim_audio(args)?,
             Command::AudioClipSplit(args) => self.split_audio(args)?,
             Command::AudioClipFade(args) => self.fade_audio(args)?,
+            Command::AutomationSetPoints(args) => self.set_automation(args)?,
+            Command::AutomationClear(args) => self.clear_automation(&args.target)?,
             Command::TempoMapSet(args) => {
                 self.tempo_map.clone_from(&args.points);
                 self.validate_clip_ranges(None)?;
@@ -419,6 +426,11 @@ impl Project {
             *self.track_mut(&args.new_track_id)?.effect_mut(&id)? = effect;
         }
         self.track_mut(&args.new_track_id)?.gain_db = gain;
+        self.copy_automation(
+            &args.source_track_id,
+            &args.new_track_id,
+            &args.instance_ids,
+        )?;
         for route in outgoing {
             self.apply(&Command::RouteConnect(route))?;
         }
@@ -491,6 +503,7 @@ impl Project {
         checked.tempo_map = self.tempo_map;
         checked.restore_timeline(self.patterns, self.clips)?;
         checked.restore_audio(self.assets, self.audio_clips)?;
+        checked.restore_automation(self.automation_lanes)?;
         Ok(checked)
     }
 

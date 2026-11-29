@@ -1,6 +1,7 @@
 use crate::{
-    AssetRegister, AudioClipFade, AudioClipPlace, AudioClipSplit, AudioClipTrim, Error, ErrorCode,
-    Request, TempoMapSet, TransportCommand, TransportSeek, TransportSetTempo,
+    AssetRegister, AudioClipFade, AudioClipPlace, AudioClipSplit, AudioClipTrim, AutomationClear,
+    AutomationSetPoints, Error, ErrorCode, Request, TempoMapSet, TransportCommand, TransportSeek,
+    TransportSetTempo,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -85,6 +86,8 @@ routes! {
     AudioClipSplit(AudioClipSplit) => "audioClip.split",
     AudioClipFade(AudioClipFade) => "audioClip.fade",
     TempoMapSet(TempoMapSet) => "tempoMap.set",
+    AutomationSetPoints(AutomationSetPoints) => "automation.setPoints",
+    AutomationClear(AutomationClear) => "automation.clear",
     TransportPlay(Empty) => "transport.play",
     TransportStop(Empty) => "transport.stop",
     TransportRecord(Empty) => "transport.record",
@@ -122,6 +125,8 @@ impl Command {
                 | Self::AudioClipSplit(_)
                 | Self::AudioClipFade(_)
                 | Self::TempoMapSet(_)
+                | Self::AutomationSetPoints(_)
+                | Self::AutomationClear(_)
         )
     }
 
