@@ -2,7 +2,7 @@ Effort: high (block G3, prompt 20b)
 
 # 20b: Devin review fixes for #59 and #61 to #63
 
-Branches: put each fix on the branch its PR lives on, one commit per item with its test, then merge forward to the stack tip in order: `codex/c3-lab-builds` (#59), `codex/c3-lab-ab`, `codex/c3-scan-sandbox` (#61), `codex/c3-review-fixes` (#62), `codex/c3-lab-measure` (#63), `codex/c3-validator`, `codex/c3-trace-stats`, `codex/c3-recall-consent` (20a), then every block H branch already pushed (`codex/c3-recall-timeline` from 21 is; 22 and 23 if they exist). Push each. Never rebase or force-push. Run the suite under `umask 022`. Each test must fail before its fix and pass after. 21 already ran before this prompt, so merge forward into it instead of re-cutting it. If 22 and 23 haven't run yet, run them after this, cut from the tip as usual.
+Branches: put each fix on the branch its PR lives on, one commit per item with its test, then merge forward to the stack tip in order: `codex/c3-lab-builds` (#59), `codex/c3-lab-ab`, `codex/c3-scan-sandbox` (#61), `codex/c3-review-fixes` (#62), `codex/c3-lab-measure` (#63), `codex/c3-validator` (#64), `codex/c3-trace-stats` (#65), `codex/c3-recall-consent` (20a), `codex/c3-recall-timeline` (21), `codex/c3-patch-destinations` (22), `codex/c3-lab-contracts` (23). Push each. Never rebase or force-push. Run the suite under `umask 022`. Each test must fail before its fix and pass after. Block H (21 to 23) already ran before this prompt, so merge forward into its branches instead of re-cutting them.
 
 Items marked (verified) Claude traced in the code. The rest are Devin's claims: confirm each first, and if one is wrong, skip it and say why in the notes file. Do the red items first.
 
@@ -36,6 +36,18 @@ Items marked (verified) Claude traced in the code. The rest are Devin's claims: 
 
 11. (red) Correlation uses one comparison length taken from the shortest overlap. When `max_lag` reaches the end of the capture, every lag compares only the first frame, so a silent first frame yields no latency at all. Use the overlap at each lag with a minimum frame count, and keep the work cap as the sum over lags. Regression: a silent first frame with a lag range spanning the capture.
 12. When every score is 0, correlation still reports the first lag with energy, giving a false mismatch. Leave the lag unset unless a score is above 0, and test with signal on disjoint channels.
+
+## #64 `codex/c3-validator`
+
+14. (red) When the relative path is empty, `discovery::stage` does `staged.join(relative)`, which leaves a trailing slash on a bundle root (`Compressor.vst3/`). pluginval then misses the `.vst3` suffix, and the Steinberg Linux loader derives an empty module name. Return `staged` itself for an empty relative path, keep joining non-empty ones, and assert the exact argument suffix in the fixture.
+15. (red) `Validator::run` probes `--help` and treats any failure as `ProbeFailed`, but the Steinberg SDK 3.8.0 validator prints its usage and exits 1. Only for `Kind::Vst3`, accept exit 1 when the output matches the SDK usage format, and keep rejecting every other probe failure. Make the fake validator emit SDK usage and exit 1, and check that the run goes ahead.
+
+## #65 `codex/c3-trace-stats` (`stats.rs`)
+
+16. `parse_profiler` rejects the whole capture if a node name contains a `"`, because pw-profiler 1.6.11 doesn't escape names. Fix it at the producer XynOS uses, or document the limit and return an actionable error. Don't repair malformed JSON. Add a fixture with quotes and backslashes in names.
+17. `profiler_row` reports the previous cycle's busy time for a follower that was signalled but hasn't woken yet (stale awake and finish timestamps before the signal). Validate wait and busy as one activation sequence, and withhold durations when that phase didn't happen. Add a fixture with a triggered follower whose awake and finish come before its signal.
+18. `time_ns` drops pw-top times recorded in decimal-comma locales (`1,5us`). Accept a comma decimal separator.
+19. When the clock geometry is missing, `profiler_row` reports driver node latency as the quantum. Keep latency separate from processing geometry, and set the driver quantum only from a valid clock duration and rate. Add a partial-clock fixture.
 
 ## For Ethan: two sandbox security findings (#61), confirm and propose only
 
