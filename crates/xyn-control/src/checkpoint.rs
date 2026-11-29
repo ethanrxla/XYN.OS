@@ -4,7 +4,7 @@ use xyn_protocol::{Error, ErrorCode, MAX_MESSAGE_BYTES};
 
 use crate::project::{Project, error};
 
-const SCHEMA_VERSION: u32 = 4;
+pub(crate) const SCHEMA_VERSION: u32 = 5;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,7 +37,7 @@ pub(crate) fn encode(project: &Project, revision: u64) -> Result<Vec<u8>, Error>
 /// O(file size) decoding plus model validation before an engine restore is attempted.
 pub(crate) fn decode(bytes: &[u8]) -> Result<(Project, u64), Error> {
     check_size(bytes)?;
-    let mut checkpoint: Checkpoint = serde_json::from_slice(bytes).map_err(load_error)?;
+    let checkpoint: Checkpoint = serde_json::from_slice(bytes).map_err(load_error)?;
     if !matches!(checkpoint.schema_version, 1..=SCHEMA_VERSION) {
         return Err(error(
             ErrorCode::Unsupported,
@@ -47,11 +47,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(Project, u64), Error> {
             ),
         ));
     }
-    if checkpoint.schema_version < 3 {
-        migrate_mixer(&mut checkpoint.project, checkpoint.schema_version)?;
-    }
     let revision = match (checkpoint.schema_version, checkpoint.revision) {
-        (SCHEMA_VERSION, Some(revision)) => revision,
+        (4..=SCHEMA_VERSION, Some(revision)) => revision,
         (1..=3, None) => 0,
         _ => {
             return Err(error(
@@ -60,10 +57,42 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(Project, u64), Error> {
             ));
         }
     };
-    let project: Project = serde_json::from_value(checkpoint.project).map_err(load_error)?;
+    decode_project(checkpoint.project, checkpoint.schema_version).map(|project| (project, revision))
+}
+
+pub(crate) fn decode_project(mut value: Value, version: u32) -> Result<Project, Error> {
+    if !matches!(version, 1..=SCHEMA_VERSION) {
+        return Err(error(
+            ErrorCode::Unsupported,
+            format!("unsupported project schema version {}", version),
+        ));
+    }
+    if version < 3 {
+        migrate_mixer(&mut value, version)?;
+    }
+    if version < 5 {
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| error(ErrorCode::LoadFailed, "project must be a JSON object"))?;
+        for (name, value) in [
+            ("assets", serde_json::json!({})),
+            ("audioClips", serde_json::json!({})),
+            (
+                "tempoMap",
+                serde_json::json!(xyn_protocol::TempoMap::default()),
+            ),
+        ] {
+            if fields.insert(name.into(), value).is_some() {
+                return Err(error(
+                    ErrorCode::LoadFailed,
+                    "legacy project contains arrangement extensions",
+                ));
+            }
+        }
+    }
+    let project: Project = serde_json::from_value(value).map_err(load_error)?;
     project
         .validate_checkpoint()
-        .map(|project| (project, revision))
         .map_err(|err| error(ErrorCode::LoadFailed, err.message))
 }
 

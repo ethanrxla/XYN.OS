@@ -226,6 +226,58 @@ fn tool(route: &str) -> Value {
             }}}),
             json!(["patternId", "notes"]),
         ),
+        "asset.register" => (
+            "Verify and register a project-relative audio asset",
+            json!({"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}, "path":{"type":"string"},
+                "sampleRate":{"type":"integer","minimum":8000,"maximum":384000},"frames":{"type":"integer","minimum":1}}),
+            json!(["sha256", "path", "sampleRate", "frames"]),
+        ),
+        "audioClip.place" => (
+            "Place an audio asset slice on a track",
+            json!({"clipId":id,"trackId":id,"assetSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "startSample":{"type":"integer","minimum":0},"offsetSamples":{"type":"integer","minimum":0},
+                "lengthSamples":{"type":"integer","minimum":1}}),
+            json!([
+                "clipId",
+                "trackId",
+                "assetSha256",
+                "startSample",
+                "offsetSamples",
+                "lengthSamples"
+            ]),
+        ),
+        "audioClip.trim" => (
+            "Set an audio clip's source bounds and optional new start",
+            json!({"clipId":id,"offsetSamples":{"type":"integer","minimum":0},
+                "lengthSamples":{"type":"integer","minimum":1},"startSample":{"type":"integer","minimum":0}}),
+            json!(["clipId", "offsetSamples", "lengthSamples"]),
+        ),
+        "audioClip.split" => (
+            "Split a clip at an interior source-frame offset",
+            json!({"clipId":id,"leftClipId":id,"rightClipId":id,"atSample":{"type":"integer","minimum":1}}),
+            json!(["clipId", "leftClipId", "rightClipId", "atSample"]),
+        ),
+        "audioClip.fade" => {
+            let fade = json!({"type":"object","additionalProperties":false,
+            "required":["lengthSamples","curve"],"properties":{
+                "lengthSamples":{"type":"integer","minimum":1},"curve":{"enum":["linear","equalPower"]}
+            }});
+            (
+                "Replace the audio clip's edge fades",
+                json!({"clipId":id,"fadeIn":fade,"fadeOut":fade}),
+                json!(["clipId"]),
+            )
+        }
+        "tempoMap.set" => (
+            "Replace the project tempo and meter map",
+            json!({"points":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object",
+                "additionalProperties":false,"required":["tick","microsPerQuarter","numerator","denominator"],
+                "properties":{"tick":{"type":"integer","minimum":0,"maximum":u32::MAX},
+                    "microsPerQuarter":{"type":"integer","minimum":150000,"maximum":3000000},
+                    "numerator":{"type":"integer","minimum":1,"maximum":32},
+                    "denominator":{"enum":[1,2,4,8,16,32]}}}}}),
+            json!(["points"]),
+        ),
         "clip.place" => (
             "Place a pattern clip at a tick or zero-based 4/4 bar",
             json!({"clipId": id, "patternId": id, "trackId": id,

@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use xyn_protocol::{
     ClipPlace, DEFAULT_PATTERN_STEPS, Error, ErrorCode, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS,
-    PatternCreate, PatternNote, PatternSetNotes, PatternSetSteps, TICKS_PER_BEAT,
+    PatternCreate, PatternNote, PatternSetNotes, PatternSetSteps, TICK_TIME_DENOMINATOR,
+    TICKS_PER_BEAT,
 };
 
 const TICKS_PER_STEP: u32 = TICKS_PER_BEAT / 4;
@@ -88,7 +89,7 @@ impl Project {
     /// O(clips log patterns) validation, followed by insertion in O(log clips).
     pub(super) fn place_clip(&mut self, args: &ClipPlace) -> Result<(), Error> {
         validate_id(&args.clip_id)?;
-        if self.clips.contains_key(&args.clip_id) {
+        if self.clips.contains_key(&args.clip_id) || self.audio_clips.contains_key(&args.clip_id) {
             return Err(invalid("clip ID already exists"));
         }
         require_space(self.clips.len(), MAX_CLIPS)?;
@@ -102,20 +103,7 @@ impl Project {
                 .ok_or_else(|| invalid("bar exceeds the timeline"))?,
             _ => return Err(invalid("supply exactly one of startTick or bar")),
         };
-        let end = clip_end(start, ticks(self.pattern(&args.pattern_id)?.steps.len()))?;
-        for other in self
-            .clips
-            .values()
-            .filter(|clip| clip.track_id == args.track_id)
-        {
-            let other_end = clip_end(
-                other.start_tick,
-                ticks(self.pattern(&other.pattern_id)?.steps.len()),
-            )?;
-            if start < other_end && other.start_tick < end {
-                return Err(invalid("clips overlap on the same track"));
-            }
-        }
+        self.pattern(&args.pattern_id)?;
         self.clips.insert(
             args.clip_id.clone(),
             Clip {
@@ -124,7 +112,7 @@ impl Project {
                 start_tick: start,
             },
         );
-        Ok(())
+        self.validate_clip_ranges(None)
     }
 
     fn pattern(&self, id: &str) -> Result<&Pattern, Error> {
@@ -133,8 +121,8 @@ impl Project {
             .ok_or_else(|| error(ErrorCode::NotFound, "pattern not found"))
     }
 
-    fn validate_clip_ranges(&self, resized: Option<(&str, u32)>) -> Result<(), Error> {
-        let mut ranges = Vec::with_capacity(self.clips.len());
+    pub(super) fn validate_clip_ranges(&self, resized: Option<(&str, u32)>) -> Result<(), Error> {
+        let mut ranges = Vec::with_capacity(self.clips.len() + self.audio_clips.len());
         for clip in self.clips.values() {
             let length = match resized {
                 Some((id, length)) if id == clip.pattern_id => length,
@@ -142,8 +130,23 @@ impl Project {
             };
             ranges.push((
                 &clip.track_id,
-                clip.start_tick,
-                clip_end(clip.start_tick, length)?,
+                TimelineTime(
+                    self.tempo_map.time_numerator(clip.start_tick),
+                    TICK_TIME_DENOMINATOR,
+                ),
+                TimelineTime(
+                    self.tempo_map
+                        .time_numerator(clip_end(clip.start_tick, length)?),
+                    TICK_TIME_DENOMINATOR,
+                ),
+            ));
+        }
+        for clip in self.audio_clips.values() {
+            let rate = u64::from(self.assets[&clip.asset_sha256].sample_rate);
+            ranges.push((
+                &clip.track_id,
+                TimelineTime(clip.start_sample, rate),
+                TimelineTime(clip.start_sample + clip.length_samples, rate),
             ));
         }
         ranges.sort_unstable();
@@ -187,6 +190,28 @@ impl Project {
             })?;
         }
         Ok(())
+    }
+}
+
+/// Exact time as a fraction of a second. Products fit in u128.
+#[derive(Clone, Copy, Eq)]
+struct TimelineTime(u64, u64);
+
+impl PartialEq for TimelineTime {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl PartialOrd for TimelineTime {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TimelineTime {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (u128::from(self.0) * u128::from(other.1)).cmp(&(u128::from(other.0) * u128::from(self.1)))
     }
 }
 

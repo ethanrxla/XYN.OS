@@ -1,3 +1,4 @@
+mod audio;
 mod mixer;
 mod timeline;
 
@@ -25,6 +26,9 @@ pub(crate) struct Project {
     clips: BTreeMap<String, timeline::Clip>,
     routes: BTreeMap<String, RouteConnect>,
     sends: BTreeMap<String, SendAdd>,
+    assets: BTreeMap<String, audio::Asset>,
+    audio_clips: BTreeMap<String, audio::AudioClip>,
+    tempo_map: xyn_protocol::TempoMap,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,6 +62,9 @@ impl Default for Project {
             clips: BTreeMap::new(),
             routes: BTreeMap::new(),
             sends: BTreeMap::new(),
+            assets: BTreeMap::new(),
+            audio_clips: BTreeMap::new(),
+            tempo_map: xyn_protocol::TempoMap::default(),
         }
     }
 }
@@ -181,6 +188,8 @@ impl Project {
                 }
                 self.tracks.remove(&args.track_id);
                 self.clips.retain(|_, clip| clip.track_id != args.track_id);
+                self.audio_clips
+                    .retain(|_, clip| clip.track_id != args.track_id);
             }
             Command::TrackSet(args) => {
                 if let Some(gesture) = &args.gesture_id {
@@ -298,6 +307,15 @@ impl Project {
             Command::PatternSetSteps(args) => self.set_pattern_steps(args)?,
             Command::PatternSetNotes(args) => self.set_pattern_notes(args)?,
             Command::ClipPlace(args) => self.place_clip(args)?,
+            Command::AssetRegister(args) => self.register_asset(args)?,
+            Command::AudioClipPlace(args) => self.place_audio(args)?,
+            Command::AudioClipTrim(args) => self.trim_audio(args)?,
+            Command::AudioClipSplit(args) => self.split_audio(args)?,
+            Command::AudioClipFade(args) => self.fade_audio(args)?,
+            Command::TempoMapSet(args) => {
+                self.tempo_map.clone_from(&args.points);
+                self.validate_clip_ranges(None)?;
+            }
             Command::RouteDisconnect(args) => {
                 if self.routes.remove(&args.route_id).is_none() {
                     return Err(error(ErrorCode::NotFound, "route not found"));
@@ -460,7 +478,9 @@ impl Project {
             }
             checked.add_send(&send)?;
         }
+        checked.tempo_map = self.tempo_map;
         checked.restore_timeline(self.patterns, self.clips)?;
+        checked.restore_audio(self.assets, self.audio_clips)?;
         Ok(checked)
     }
 

@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 rtrb = "0.3"
+sha2 = "0.10"
 rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true

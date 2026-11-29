@@ -278,9 +278,15 @@ impl<E: EngineControl> Session<E> {
                 .ok_or_else(|| error(ErrorCode::NotFound, "history is empty"))?;
             let payload = project_payload(target)?;
             let edit = if undo {
-                Edit::Undo { project: &payload }
+                Edit::Undo {
+                    project: &payload,
+                    schema_version: checkpoint::SCHEMA_VERSION,
+                }
             } else {
-                Edit::Redo { project: &payload }
+                Edit::Redo {
+                    project: &payload,
+                    schema_version: checkpoint::SCHEMA_VERSION,
+                }
             };
             let record = self.prepare_journal(next, edit)?;
             self.engine.restore_project(&payload)?;
@@ -307,6 +313,7 @@ impl<E: EngineControl> Session<E> {
         let command = normalized.as_ref().unwrap_or(command);
         let mut staged = self.project.clone();
         staged.apply(command)?;
+        self.check_asset(command)?;
         check_snapshot(&staged)?;
         let record = self.prepare_commands(next, std::slice::from_ref(command))?;
         self.engine.apply(command)?;
@@ -399,6 +406,18 @@ impl<E: EngineControl> Session<E> {
         };
         active.journal = Some(journal);
         Ok(result)
+    }
+
+    /// Verify newly supplied assets on the control thread, before engine application.
+    fn check_asset(&self, command: &Command) -> Result<(), Error> {
+        if let Command::AssetRegister(asset) = command {
+            self.store
+                .as_deref()
+                .ok_or_else(|| error(ErrorCode::Unsupported, "project storage is not configured"))?
+                .verify_asset(&asset.path, &asset.sha256)
+                .map_err(|err| file_error(err, ErrorCode::InvalidArgument))?;
+        }
+        Ok(())
     }
 
     /// O(path length) to acquire a new handle. Keep the old handle until success.
@@ -555,6 +574,8 @@ impl<E: EngineControl> Session<E> {
             }
             staged
                 .apply(&command)
+                .map_err(|err| indexed_error(index, err))?;
+            self.check_asset(&command)
                 .map_err(|err| indexed_error(index, err))?;
             commands.push(command);
         }

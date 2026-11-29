@@ -11,6 +11,7 @@ use rustix::fs::{
     statat, unlinkat,
 };
 use rustix::io::Errno;
+use sha2::{Digest, Sha256};
 use xyn_protocol::MAX_MESSAGE_BYTES;
 
 const DIRECTORY: OFlags = OFlags::RDONLY
@@ -20,6 +21,7 @@ const DIRECTORY: OFlags = OFlags::RDONLY
 const TEMP_PREFIX: &str = ".xyn-save-";
 const LOCK_DIRECTORY: &str = ".xyn-locks";
 const JOURNAL_DIRECTORY: &str = ".xyn-journals";
+const MAX_ASSET_BYTES: u64 = 1 << 30;
 pub(crate) const MAX_JOURNAL_BYTES: usize = 32 * MAX_MESSAGE_BYTES;
 
 /// Host-supplied storage accessed only by the control thread. Implementations
@@ -27,6 +29,14 @@ pub(crate) const MAX_JOURNAL_BYTES: usize = 32 * MAX_MESSAGE_BYTES;
 pub trait ProjectStore: std::fmt::Debug + Send {
     fn read(&mut self, path: &str) -> io::Result<Vec<u8>>;
     fn write_atomic(&mut self, path: &str, bytes: &[u8]) -> io::Result<()>;
+
+    /// Check a registered asset from the configured root.
+    fn verify_asset(&self, _path: &str, _sha256: &str) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "project storage does not support asset verification",
+        ))
+    }
 
     /// Attach one project. For write access, hold exclusive ownership until the returned
     /// handle is dropped. WouldBlock denotes a live writer and AlreadyExists a stale marker
@@ -107,6 +117,28 @@ impl ProjectStore for RootedProjectStore {
 
     fn write_atomic(&mut self, path: &str, bytes: &[u8]) -> io::Result<()> {
         self.publish(path, bytes, || Ok(()))
+    }
+
+    /// O(path length + file bytes) with bounded memory and no symlink traversal.
+    fn verify_asset(&self, path: &str, sha256: &str) -> io::Result<()> {
+        let (parent, name) = self.parent(path)?;
+        let file = open_regular(&parent, name, OFlags::RDONLY)?;
+        if file.metadata()?.len() > MAX_ASSET_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "asset exceeds 1 GiB",
+            ));
+        }
+        let mut input = file.take(MAX_ASSET_BYTES + 1);
+        let mut digest = Sha256::new();
+        let count = io::copy(&mut input, &mut digest)?;
+        if count > MAX_ASSET_BYTES || format!("{:x}", digest.finalize()) != sha256 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "asset size or SHA-256 does not match",
+            ));
+        }
+        Ok(())
     }
 
     /// O(path length), using a nonblocking lock in a sibling directory.
