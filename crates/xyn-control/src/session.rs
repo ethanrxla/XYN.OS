@@ -300,11 +300,12 @@ impl<E: EngineControl> Session<E> {
                 .history
                 .target(undo)
                 .ok_or_else(|| error(ErrorCode::NotFound, "history is empty"))?;
+            checkpoint::check_history_size(target)?;
             let payload = project_payload(target)?;
             let edit = if undo {
-                Edit::Undo { project: &payload }
+                Edit::Undo { project: target }
             } else {
-                Edit::Redo { project: &payload }
+                Edit::Redo { project: target }
             };
             let record = self.prepare_journal(next, edit)?;
             self.engine.restore_project(&payload)?;
@@ -496,7 +497,7 @@ impl<E: EngineControl> Session<E> {
         self.prepare_journal(next, Edit::Commands { commands })
     }
 
-    fn prepare_journal(&self, next: u64, edit: Edit<&Value>) -> Result<Option<Vec<u8>>, Error> {
+    fn prepare_journal(&self, next: u64, edit: Edit<&Project>) -> Result<Option<Vec<u8>>, Error> {
         self.active_file
             .as_ref()
             .and_then(|active| active.journal.as_ref())

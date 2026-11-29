@@ -212,6 +212,12 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
     fn statement(&mut self, statement: &'a Statement<'a>) -> Result<(), LowerError> {
         match &statement.kind {
             StatementKind::Let { name, value } => {
+                if matches!(*name, "master" | "mixer") || channel_slot(name, "channel").is_some() {
+                    return Err(at(
+                        statement.span,
+                        "alias shadows a built-in track selector",
+                    ));
+                }
                 let track = self.track(value)?;
                 if self.aliases.insert(name, track).is_some() {
                     return Err(at(statement.span, "track alias is already bound"));

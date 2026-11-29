@@ -20,6 +20,8 @@ const DIRECTORY: OFlags = OFlags::RDONLY
 const TEMP_PREFIX: &str = ".xyn-save-";
 const LOCK_DIRECTORY: &str = ".xyn-locks";
 const JOURNAL_DIRECTORY: &str = ".xyn-journals";
+/// Checkpoint storage budget, independent of the 1 MiB native frame.
+pub const MAX_CHECKPOINT_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_JOURNAL_BYTES: usize = 32 * MAX_MESSAGE_BYTES;
 
 /// Host-supplied storage accessed only by the control thread. Implementations
@@ -99,7 +101,7 @@ impl RootedProjectStore {
 }
 
 impl ProjectStore for RootedProjectStore {
-    /// O(path length + file size) with a one MiB read limit.
+    /// O(path length + file size) with a two MiB read limit.
     fn read(&mut self, path: &str) -> io::Result<Vec<u8>> {
         let (dir, name) = self.parent(path)?;
         read_checkpoint(&dir, name)
@@ -138,7 +140,7 @@ fn publish_to(
     bytes: &[u8],
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    if bytes.len() > MAX_MESSAGE_BYTES {
+    if bytes.len() > MAX_CHECKPOINT_BYTES {
         return Err(oversized());
     }
     check_destination(dir, name)?;
@@ -164,9 +166,9 @@ fn check_destination(dir: &File, name: &str) -> io::Result<()> {
 fn read_checkpoint(dir: &File, name: &str) -> io::Result<Vec<u8>> {
     let file = open_regular(dir, name, OFlags::RDONLY)?;
     let mut bytes = Vec::new();
-    file.take(MAX_MESSAGE_BYTES as u64 + 1)
+    file.take(MAX_CHECKPOINT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_MESSAGE_BYTES {
+    if bytes.len() > MAX_CHECKPOINT_BYTES {
         return Err(oversized());
     }
     Ok(bytes)
