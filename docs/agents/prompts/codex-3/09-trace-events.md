@@ -4,6 +4,13 @@ Effort: high (block D, prompts 09 to 12)
 
 Branch: `codex/c3-trace-events`, from 08's branch. Code in `crates/xyn-trace`.
 
+## Review fixes first (Devin's second pass on #32, branch `codex/c3-trace-graph`)
+
+Do these before 09's own work, right after the #31 fix below, on `codex/c3-trace-graph`, then merge forward into `c3-plugin-scan`, `c3-patch-plan` and 09's branch. Both come from the node-key change in aba02e4.
+
+1. Lost endpoints on ambiguous links (red). When two nodes share a key, each link is stored by port key only, so which member it touches is lost. A rewire from member X1 to X2 diffs as no change, and the cycle search treats the members as one vertex and can splice two disconnected routes into a false feedback loop. Keep each link's endpoint member when resolving link IDs. Inside one snapshot, give every ambiguous member its own vertex (dump-local ID is fine there, never across snapshots) and run feedback checks over those vertices, including 08's planner. For the diff, compare each ambiguous group by a canonical form that ignores dump-local IDs: sort members by their sorted list of (own port, peer port key, link state), and compare the sorted lists. Tests: A → X1 and X2 → B, then B → A is accepted as no cycle; moving A's link from X1 to X2 shows as a change; renumbering either dump still gives an equal snapshot.
+2. False route changes on media rename (yellow). `media.name` changes while a stream plays (a new track title), and it is in `NodeKey`, so the node, its ports and its links all diff as removed and added. Take `media.name` out of the key and keep it as a node observation that diffs as a change. Only properties that can't change while the node exists belong in the key (`node.name`, `object.path`, `application.name`); when those don't tell nodes apart, the ambiguity from item 1 applies. Test: two snapshots differing only in `media.name` show one node change and no port or link added or removed. Update contracts/trace.md.
+
 ## Review fix first (Devin on #31, branch `codex/c3-recall-export`)
 
 Do this before 09's own work, unless `docs/agents/codex-3.md` already logs it. Fix it on `codex/c3-recall-export`, push, then merge it forward into `c3-trace-graph`, `c3-plugin-scan` and `c3-patch-plan`, and cut 09's branch after that. (It arrived after block C had started, so it lives here.)
