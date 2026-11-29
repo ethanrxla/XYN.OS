@@ -447,3 +447,69 @@ fn deleting_a_track_discards_its_launches_through_undo_and_redo() {
     assert_eq!(model["clips"][CAPTURE]["trackId"], SIDE);
     assert!(restored["tracks"].get(TRACK).is_none());
 }
+
+fn audio_fixture(test: &str, rate: u32) -> (std::path::PathBuf, Session<Engine>) {
+    use sha2::{Digest, Sha256};
+    const SOURCE: &str = "00000000-0000-4000-8000-000000000007";
+    let dir = std::env::temp_dir().join(format!("xyn-scene-audio-{test}-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let sample = b"mock-audio-fixture";
+    std::fs::write(dir.join("source.wav"), sample).unwrap();
+    let hash = format!("{:x}", Sha256::digest(sample));
+    let mut session =
+        setup(Engine::default()).with_project_store(RootedProjectStore::new(&dir).unwrap());
+    apply(
+        &mut session,
+        "asset",
+        "asset.register",
+        json!({"sha256":hash,"path":"source.wav","sampleRate":rate,"frames":100_000}),
+    );
+    apply(
+        &mut session,
+        "source",
+        "audioClip.place",
+        json!({
+            "clipId":SOURCE,"trackId":TRACK,"assetSha256":hash,"startSample":60_000,
+            "offsetSamples":150,"lengthSamples":2000
+        }),
+    );
+    apply(
+        &mut session,
+        "audio-slot",
+        "slot.set",
+        json!({
+            "sceneId":SECOND,"trackId":TRACK,"content":{"kind":"audioClip","clipId":SOURCE}
+        }),
+    );
+    (dir, session)
+}
+
+#[test]
+fn capture_uses_bounds_acknowledged_at_launch_before_source_trim() {
+    const SOURCE: &str = "00000000-0000-4000-8000-000000000007";
+    let (dir, mut session) = audio_fixture("trim", 48_000);
+    apply(
+        &mut session,
+        "launch",
+        "session.launchScene",
+        json!({"sceneId":SECOND,"quantum":"none"}),
+    );
+    apply(
+        &mut session,
+        "trim",
+        "audioClip.trim",
+        json!({"clipId":SOURCE,"offsetSamples":400,"lengthSamples":900}),
+    );
+    apply(&mut session, "seek", "transport.seek", json!({"tick":100}));
+    apply(
+        &mut session,
+        "capture",
+        "session.capture",
+        json!({"sinceTick":0,"clipIds":[CAPTURE]}),
+    );
+    let model = apply(&mut session, "project", "project.get", json!({}));
+    assert_eq!(model["audioClips"][CAPTURE]["offsetSamples"], 150);
+    assert_eq!(model["audioClips"][CAPTURE]["lengthSamples"], 2000);
+    drop(session);
+    std::fs::remove_dir_all(dir).unwrap();
+}

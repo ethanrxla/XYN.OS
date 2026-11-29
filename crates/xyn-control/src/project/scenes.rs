@@ -1,3 +1,4 @@
+use super::audio::AudioClip;
 use super::{Project, TrackKind, error, invalid, require_space, validate_id, validate_label};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +12,12 @@ use xyn_protocol::{
 pub(super) struct Scene {
     pub(super) name: String,
     pub(super) slots: BTreeMap<String, SlotContent>,
+}
+
+#[derive(Debug)]
+pub(crate) struct LaunchedSource {
+    pub target: SessionTarget,
+    audio: Option<(AudioClip, u32)>,
 }
 
 impl Project {
@@ -257,18 +264,33 @@ impl Project {
             .collect()
     }
 
-    /// O(log source registry + tempo points). Capture the one-shot portion
+    /// O(log clips + log assets). Capture the audio source exactly as acknowledged.
+    pub(crate) fn launched_source(&self, target: &SessionTarget) -> LaunchedSource {
+        let audio = match target {
+            SessionTarget::AudioClip { clip_id } => {
+                let clip = &self.audio_clips[clip_id];
+                Some((clip.clone(), self.assets[&clip.asset_sha256].sample_rate))
+            }
+            _ => None,
+        };
+        LaunchedSource {
+            target: target.clone(),
+            audio,
+        }
+    }
+
+    /// O(log patterns + tempo points). Capture the one-shot portion
     /// actually inside the requested interval using original source offsets.
     pub(crate) fn capture_source(
         &self,
         track: &str,
         id: &str,
-        target: &SessionTarget,
+        source: &LaunchedSource,
         launch: u32,
         start: u32,
         end: u32,
     ) -> Result<Option<Command>, Error> {
-        match target {
+        match &source.target {
             SessionTarget::Pattern { pattern_id } => {
                 let duration = self.pattern_ticks(pattern_id)?;
                 let offset = start - launch;
@@ -285,17 +307,11 @@ impl Project {
                     })
                 }))
             }
-            SessionTarget::AudioClip { clip_id } => {
-                let clip = self.audio_clips.get(clip_id).ok_or_else(|| {
-                    error(
-                        ErrorCode::NotFound,
-                        "captured audio source no longer exists",
-                    )
-                })?;
-                let rate = self.assets[&clip.asset_sha256].sample_rate;
+            SessionTarget::AudioClip { .. } => {
+                let (clip, rate) = source.audio.as_ref().expect("acknowledged audio source");
                 let samples = |tick| {
                     self.tempo_map
-                        .tick_to_sample(tick, rate)
+                        .tick_to_sample(tick, *rate)
                         .expect("validated asset rate")
                 };
                 let start_sample = samples(start);

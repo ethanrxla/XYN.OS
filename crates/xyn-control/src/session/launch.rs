@@ -6,7 +6,7 @@ use xyn_protocol::{
 };
 
 use super::{EngineControl, EventKind, Session, checkpoint, error};
-use crate::project::Project;
+use crate::project::{LaunchedSource, Project};
 
 const MAX_TRANSITIONS: usize = 4096;
 
@@ -19,7 +19,7 @@ fn is_playing(target: &SessionTarget) -> bool {
 
 #[derive(Debug, Default)]
 pub(super) struct LaunchSchedule {
-    tracks: BTreeMap<String, BTreeMap<u32, SessionTarget>>,
+    tracks: BTreeMap<String, BTreeMap<u32, LaunchedSource>>,
 }
 
 impl LaunchSchedule {
@@ -56,8 +56,8 @@ impl LaunchSchedule {
         Ok(())
     }
 
-    /// O(changes × log transitions + cancelled future entries).
-    fn record(&mut self, plan: &LaunchPlan, now: u32) {
+    /// O(changes × (log transitions + log clips + log assets) + cancelled future entries).
+    fn record(&mut self, project: &Project, plan: &LaunchPlan, now: u32) {
         for change in &plan.changes {
             let track = self.tracks.entry(change.track_id.clone()).or_default();
             if matches!(
@@ -68,15 +68,15 @@ impl LaunchSchedule {
                 let mut tail = track.iter().rev();
                 if let (Some((&last, latest)), Some((_, earlier))) = (tail.next(), tail.next())
                     && last < now
-                    && !is_playing(latest)
-                    && !is_playing(earlier)
+                    && !is_playing(&latest.target)
+                    && !is_playing(&earlier.target)
                 {
                     // Keep the boundary where playback stopped and the newest
                     // override. Intermediate inactive markers contain no audio.
                     track.remove(&last);
                 }
             }
-            track.insert(plan.tick, change.target.clone());
+            track.insert(plan.tick, project.launched_source(&change.target));
         }
     }
 
@@ -86,7 +86,8 @@ impl LaunchSchedule {
             .tracks
             .iter()
             .filter_map(|(id, track)| {
-                let (tick, target) = track.range(..=tick).next_back()?;
+                let (tick, source) = track.range(..=tick).next_back()?;
+                let target = &source.target;
                 (!matches!(target, SessionTarget::Arrangement))
                     .then(|| (id, json!({"launchTick":tick,"target":target})))
             })
@@ -119,7 +120,7 @@ impl<E: EngineControl> Session<E> {
             let now = self.session_tick();
             self.launches.check(&plan, now)?;
             self.engine.launch_session(&plan)?;
-            self.launches.record(&plan, now);
+            self.launches.record(&self.project, &plan, now);
             self.revision = next;
             self.events
                 .publish(next, EventKind::Transport, json!({"session":value}), None);
