@@ -58,6 +58,7 @@ pub struct ScanQueue {
     waiting: VecDeque<PathBuf>,
     running: Option<PathBuf>,
     starts: u32,
+    charge_running: bool,
     now: u64,
 }
 
@@ -70,6 +71,7 @@ impl ScanQueue {
             waiting: VecDeque::new(),
             running: None,
             starts: 0,
+            charge_running: false,
             now: 0,
         }
     }
@@ -129,11 +131,22 @@ impl ScanQueue {
     }
 
     pub fn budget_exhausted(&self) -> bool {
-        self.starts >= self.limits.batch_attempt_budget
+        self.starts
+            .saturating_add(u32::from(self.running_launched()))
+            >= self.limits.batch_attempt_budget
+    }
+
+    fn running_launched(&self) -> bool {
+        self.charge_running
+            && self
+                .running
+                .as_ref()
+                .is_some_and(|path| self.supervisor.launched(path))
     }
 
     /// Reset only the batch budget. Quarantine and ready times are retained.
     pub fn begin_batch(&mut self) {
+        self.charge_running &= !self.running_launched();
         self.starts = 0;
     }
 
@@ -145,6 +158,7 @@ impl ScanQueue {
                 self.supervisor.status(path),
                 Some(Status::Running | Status::Cancelling) | None
             ) {
+                self.starts += u32::from(self.running_launched());
                 let path = self.running.take().unwrap();
                 self.complete(path);
             } else {
@@ -164,13 +178,13 @@ impl ScanQueue {
                 self.waiting.push_back(path);
                 continue;
             }
-            self.starts += 1;
             match self.supervisor.retry_verified(&path, job.hash) {
                 Ok(()) => {
                     job.status = QueueStatus::Running {
                         attempts: attempts + 1,
                     };
                     self.running = Some(path);
+                    self.charge_running = true;
                 }
                 Err(error) => job.status = QueueStatus::StartFailed(error),
             }

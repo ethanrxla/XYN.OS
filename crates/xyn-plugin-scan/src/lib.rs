@@ -141,6 +141,8 @@ pub enum StartError {
 pub struct Completion {
     pub status: Status,
     pub sandbox: sandbox::Report,
+    /// Whether the supervisor created a launcher child.
+    pub launched: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -272,6 +274,7 @@ impl Supervisor {
                     outcome,
                     attempt.cancelled.load(Ordering::Acquire),
                     report,
+                    attempt.pid.load(Ordering::Acquire) != 0,
                 );
             })
             .map_err(|error| StartError::WorkerStart(error.kind()))?;
@@ -311,6 +314,18 @@ impl Supervisor {
         {
             state.outcomes.remove(plugin);
             state.quarantine.remove(plugin);
+        }
+    }
+
+    pub(crate) fn launched(&self, plugin: &Path) -> bool {
+        let state = self.state.lock().unwrap();
+        if let Some(active) = state.active.as_ref().filter(|active| active.path == plugin) {
+            active.pid.load(Ordering::Acquire) != 0
+        } else {
+            state
+                .outcomes
+                .get(plugin)
+                .is_some_and(|completion| completion.launched)
         }
     }
 
@@ -356,6 +371,7 @@ fn publish(
     outcome: Result<Option<Manifest>, Failure>,
     cancelled: bool,
     sandbox: sandbox::Report,
+    launched: bool,
 ) {
     let status = if cancelled {
         Status::Cancelled
@@ -374,7 +390,14 @@ fn publish(
             }
         }
     };
-    state.outcomes.insert(path, Completion { status, sandbox });
+    state.outcomes.insert(
+        path,
+        Completion {
+            status,
+            sandbox,
+            launched,
+        },
+    );
     state.active = None;
 }
 

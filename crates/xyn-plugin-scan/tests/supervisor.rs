@@ -945,3 +945,24 @@ fn reconcile_evicts_supervisor_results_for_removed_paths() {
     assert!(queue.status(&path).is_none());
     assert!(queue.scan_result(&path).is_none());
 }
+
+#[test]
+fn a_changed_input_does_not_use_the_only_child_launch_slot() {
+    use xyn_plugin_scan::queue::QueueStatus;
+    let dir = Directory::new();
+    let changed = dir.fixture("success");
+    let good = dir.0.join("next.clap");
+    fs::write(&good, b"success").unwrap();
+    let mut queue = review_queue();
+    queue.submit(changed.clone(), hash(&changed));
+    queue.submit(good.clone(), hash(&good));
+    fs::write(&changed, b"now different").unwrap();
+    eventually(|| {
+        queue.poll(0);
+        matches!(queue.status(&changed), Some(QueueStatus::Changed)).then_some(())
+    });
+    eventually(|| {
+        queue.poll(0);
+        matches!(queue.status(&good), Some(QueueStatus::Succeeded(_))).then_some(())
+    });
+}
