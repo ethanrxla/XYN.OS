@@ -10,7 +10,7 @@ use crate::{
     storage::{MAX_CHECKPOINT_BYTES, MAX_CHECKPOINT_FILE_BYTES},
 };
 
-pub(crate) const SCHEMA_VERSION: u32 = 9;
+pub(crate) const SCHEMA_VERSION: u32 = 10;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

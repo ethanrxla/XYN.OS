@@ -1,3 +1,4 @@
+mod bundle;
 mod launch;
 
 use std::collections::VecDeque;
@@ -87,6 +88,11 @@ pub trait EngineControl {
         self.restore_project(snapshot)
     }
 
+    /// Whether the host registry can instantiate this descriptor at restore.
+    fn has_plugin_descriptor(&self, _plugin_id: &str) -> bool {
+        false
+    }
+
     /// Return the currently applied instance latency in samples, off the audio thread.
     /// Adapters with latency-producing plugins must report updated values after application.
     fn plugin_latency_samples(&mut self, _instance: &PluginInstance) -> u32 {
@@ -127,6 +133,7 @@ pub struct Session<E> {
     receipts: VecDeque<(Request, Response)>,
     events: Events,
     launches: launch::LaunchSchedule,
+    bundle_origin: Option<String>,
 }
 
 impl<E: EngineControl> Session<E> {
@@ -143,6 +150,7 @@ impl<E: EngineControl> Session<E> {
             receipts: VecDeque::new(),
             events: Events::default(),
             launches: launch::LaunchSchedule::default(),
+            bundle_origin: None,
         }
     }
 
@@ -159,6 +167,17 @@ impl<E: EngineControl> Session<E> {
         installed_version: &str,
     ) -> Result<(), Error> {
         self.manifests.register(manifest, installed_version)
+    }
+
+    /// Register a manifest with the installed binary's build digest.
+    pub fn register_plugin_build(
+        &mut self,
+        manifest: PluginManifest,
+        installed_version: &str,
+        sha256: &str,
+    ) -> Result<(), Error> {
+        self.manifests
+            .register_build(manifest, installed_version, sha256)
     }
 
     pub fn dispatch(&mut self, request: Request) -> Response {
@@ -203,6 +222,8 @@ impl<E: EngineControl> Session<E> {
             Command::ProjectGet(_)
                 | Command::MixerLatency(_)
                 | Command::FxParameters(_)
+                | Command::ProjectSnapshotList(_)
+                | Command::ProjectAudit(_)
                 | Command::SessionGet(_)
                 | Command::NotesInRange(_)
                 | Command::EventsSubscribe(_)
@@ -353,6 +374,21 @@ impl<E: EngineControl> Session<E> {
                 "restrict through the native socket",
             ));
         }
+        match command {
+            Command::ProjectAudit(args) => {
+                if args.cursor.is_some() && request.expected_revision.is_none() {
+                    return Err(error(
+                        ErrorCode::InvalidArgument,
+                        "expectedRevision is required when fetching a page",
+                    ));
+                }
+                return self.audit_project(args.cursor.unwrap_or(0));
+            }
+            Command::ProjectSnapshotList(_) => return self.snapshot_list(),
+            Command::ProjectSaveAs(args) => return self.save_as_bundle(&args.path),
+            Command::ProjectSnapshotCreate(args) => return self.snapshot_create(&args.name),
+            _ => {}
+        }
         if let Command::SessionGet(args) = command {
             return Ok(Some(self.session_snapshot(args.at_tick)));
         }
@@ -373,6 +409,7 @@ impl<E: EngineControl> Session<E> {
                 ));
             }
             let mut snapshot = project_payload(&self.project)?;
+            self.project.decorate_missing_plugins(&mut snapshot, false);
             let (undo, redo) = self.history.depth();
             snapshot["undoDepth"] = undo.into();
             snapshot["redoDepth"] = redo.into();
@@ -397,6 +434,8 @@ impl<E: EngineControl> Session<E> {
 
         if let Command::FxParameters(instance) = command {
             self.project.require_instance(instance)?;
+            self.project
+                .require_available_plugin(&instance.track_id, &instance.instance_id)?;
             let parameters = self.engine.plugin_parameters(instance)?;
             let payload = serde_json::to_value(parameters)
                 .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
@@ -413,6 +452,18 @@ impl<E: EngineControl> Session<E> {
 
         if let Command::ProjectSave(file) = command {
             self.require_writer()?;
+            if self.bundle_origin.as_ref().is_some_and(|origin| {
+                origin != &file.path
+                    || self
+                        .active_file
+                        .as_ref()
+                        .is_none_or(|active| active.path != file.path)
+            }) {
+                return Err(error(
+                    ErrorCode::InvalidArgument,
+                    "use project.saveAs to save a portable copy",
+                ));
+            }
             if self.project.has_asset_path(&file.path) {
                 return Err(error(
                     ErrorCode::PermissionDenied,
@@ -436,6 +487,9 @@ impl<E: EngineControl> Session<E> {
         }
 
         let next = self.next_revision()?;
+        if let Command::ProjectSnapshotRestore(args) = command {
+            return self.snapshot_restore(&args.name, next);
+        }
         if let Command::ProjectOpen(file) = command {
             return self.open_project(file, next);
         }
@@ -446,6 +500,7 @@ impl<E: EngineControl> Session<E> {
             self.launches = launch::LaunchSchedule::default();
             self.project = project;
             self.active_file = None;
+            self.bundle_origin = None;
             self.history = History::default();
             self.revision = next;
             self.events
@@ -484,7 +539,7 @@ impl<E: EngineControl> Session<E> {
                 .target(undo)
                 .ok_or_else(|| error(ErrorCode::NotFound, "history is empty"))?;
             checkpoint::check_history_size(target)?;
-            let payload = project_payload(target)?;
+            let payload = bundle::engine_payload(target)?;
             let edit = if undo {
                 Edit::Undo {
                     project: target,
@@ -559,14 +614,16 @@ impl<E: EngineControl> Session<E> {
                 let (checkpoint, bytes) = active.read_recovery_input()?;
                 let saved = checkpoint::decode(&checkpoint)?;
                 checkpoint::check_open_model_size(&saved.project)?;
-                let recovered = Journal::for_checkpoint(&checkpoint, saved.revision).recover(
+                let mut recovered = Journal::for_checkpoint(&checkpoint, saved.revision).recover(
                     saved.project,
                     &bytes,
                     saved.journal_coverage,
                 );
+                session.mark_missing(&mut recovered.project);
                 session
                     .engine
-                    .restore_open_project(&project_payload(&recovered.project)?)?;
+                    .restore_open_project(&bundle::engine_payload(&recovered.project)?)?;
+                session.bundle_origin = active.path.ends_with(".xyn").then(|| active.path.clone());
                 session.launches = launch::LaunchSchedule::default();
                 let mut journal = recovered.journal;
                 let mut warning = recovered.warning;
@@ -633,6 +690,13 @@ impl<E: EngineControl> Session<E> {
         }
         let coverage = active.journal.as_ref().and_then(Journal::coverage);
         let bytes = checkpoint::encode(&self.project, self.revision, coverage)?;
+        if active.path.ends_with(".xyn") {
+            let environment = self.environment(&self.project)?;
+            active
+                .files
+                .replace_environment(&environment)
+                .map_err(|err| file_error(err, ErrorCode::IoError))?;
+        }
         if let Err(err) = active.files.replace_checkpoint(&bytes) {
             // A directory sync failure may follow a successful rename. Do not
             // append against a checkpoint whose committed identity is uncertain.
@@ -661,7 +725,10 @@ impl<E: EngineControl> Session<E> {
             self.store
                 .as_deref()
                 .ok_or_else(|| error(ErrorCode::Unsupported, "project storage is not configured"))?
-                .verify_asset(&asset.path, &asset.sha256)
+                .verify_asset(
+                    &crate::project::rooted_asset_path(self.bundle_origin.as_deref(), &asset.path),
+                    &asset.sha256,
+                )
                 .map_err(|err| file_error(err, ErrorCode::InvalidArgument))?;
         }
         Ok(())
@@ -963,6 +1030,10 @@ mod tests {
     struct MockEngine;
 
     impl EngineControl for MockEngine {
+        fn has_plugin_descriptor(&self, _: &str) -> bool {
+            true
+        }
+
         fn apply(&mut self, _: &Command) -> Result<(), Error> {
             Ok(())
         }

@@ -1,5 +1,9 @@
 //! Control-thread project storage with descriptor-relative, symlink-free lookup.
 
+mod bundle;
+pub(crate) use bundle::valid_hash;
+pub use bundle::{AssetStatus, BundleAsset, SnapshotInfo};
+
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -42,6 +46,21 @@ pub trait ProjectStore: std::fmt::Debug + Send {
         ))
     }
 
+    /// Atomically publish a new directory with an environment and verified sources.
+    fn create_bundle(
+        &self,
+        _path: &str,
+        _checkpoint: &[u8],
+        _environment: &[u8],
+        _assets: &[BundleAsset],
+    ) -> io::Result<()> {
+        Err(bundle_unsupported())
+    }
+
+    fn audit_asset(&self, _path: &str, _hash: &str) -> io::Result<AssetStatus> {
+        Err(bundle_unsupported())
+    }
+
     /// Attach one project. For write access, hold exclusive ownership until the returned
     /// handle is dropped. WouldBlock denotes a live writer and AlreadyExists a stale marker
     /// that requires explicit takeover. The handle must remain anchored to the selected path.
@@ -69,6 +88,18 @@ pub trait ProjectFileAccess: std::fmt::Debug + Send {
     /// Verify the expected length, append the record, and sync it before reporting success.
     fn append_journal(&self, expected_len: usize, bytes: &[u8]) -> io::Result<()>;
     fn truncate_journal(&self, len: usize) -> io::Result<()>;
+    fn snapshot_create(&self, _info: &SnapshotInfo, _checkpoint: &[u8]) -> io::Result<()> {
+        Err(bundle_unsupported())
+    }
+    fn snapshot_list(&self) -> io::Result<Vec<SnapshotInfo>> {
+        Err(bundle_unsupported())
+    }
+    fn snapshot_read(&self, _name: &str) -> io::Result<Vec<u8>> {
+        Err(bundle_unsupported())
+    }
+    fn replace_environment(&self, _bytes: &[u8]) -> io::Result<()> {
+        Err(bundle_unsupported())
+    }
 }
 
 /// The allowed project root is held open for the lifetime of the store.
@@ -116,11 +147,13 @@ impl RootedProjectStore {
 impl ProjectStore for RootedProjectStore {
     /// O(path length + file size) with the checkpoint file limit.
     fn read(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        bundle::checkpoint_path(path)?;
         let (dir, name) = self.parent(path)?;
         read_checkpoint(&dir, name)
     }
 
     fn write_atomic(&mut self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        bundle::checkpoint_path(path)?;
         self.publish(path, bytes, || Ok(()))
     }
 
@@ -146,6 +179,20 @@ impl ProjectStore for RootedProjectStore {
         Ok(())
     }
 
+    fn create_bundle(
+        &self,
+        path: &str,
+        checkpoint: &[u8],
+        environment: &[u8],
+        assets: &[BundleAsset],
+    ) -> io::Result<()> {
+        self.publish_bundle(path, checkpoint, environment, assets)
+    }
+
+    fn audit_asset(&self, path: &str, hash: &str) -> io::Result<AssetStatus> {
+        self.inspect_asset(path, hash)
+    }
+
     /// O(path length), using a nonblocking lock in a sibling directory.
     fn attach(
         &mut self,
@@ -153,7 +200,18 @@ impl ProjectStore for RootedProjectStore {
         read_only: bool,
         take_over_stale_lock: bool,
     ) -> io::Result<Box<dyn ProjectFileAccess>> {
+        bundle::checkpoint_path(path)?;
         let (dir, name) = self.parent(path)?;
+        let is_bundle = name.ends_with(".xyn");
+        let (dir, name) = if is_bundle {
+            let bundle_dir = bundle::bundle_directory(&dir, name)?;
+            let _ = bundle::history_directory(&bundle_dir)?;
+            let _ = bundle::bundle_directory(&bundle_dir, "assets")?;
+            let _ = open_regular(&bundle_dir, "environment.lock.json", OFlags::RDONLY)?;
+            (bundle_dir, "project.json")
+        } else {
+            (dir, name)
+        };
         check_destination(&dir, name)?;
         let lock = if read_only {
             None
@@ -164,6 +222,7 @@ impl ProjectStore for RootedProjectStore {
             dir,
             name: name.into(),
             lock,
+            is_bundle,
         }))
     }
 }
@@ -215,6 +274,7 @@ struct RootedProject {
     dir: File,
     name: String,
     lock: Option<WriterLock>,
+    is_bundle: bool,
 }
 
 impl RootedProject {
@@ -229,7 +289,26 @@ impl RootedProject {
     }
 
     fn journal_folder(&self, create: bool) -> io::Result<File> {
-        sidecar_directory(&self.dir, JOURNAL_DIRECTORY, create)
+        if self.is_bundle {
+            bundle::history_directory(&self.dir)
+        } else {
+            sidecar_directory(&self.dir, JOURNAL_DIRECTORY, create)
+        }
+    }
+
+    fn journal_name(&self) -> &str {
+        if self.is_bundle {
+            "journal"
+        } else {
+            &self.name
+        }
+    }
+
+    fn require_bundle(&self) -> io::Result<()> {
+        if !self.is_bundle {
+            return Err(bundle_unsupported());
+        }
+        Ok(())
     }
 }
 
@@ -242,7 +321,7 @@ impl ProjectFileAccess for RootedProject {
         let mut bytes = Vec::new();
         let opened = self
             .journal_folder(false)
-            .and_then(|dir| open_sidecar(&dir, &self.name, OFlags::RDONLY));
+            .and_then(|dir| open_sidecar(&dir, self.journal_name(), OFlags::RDONLY));
         match opened {
             Ok(file) => {
                 file.take(MAX_JOURNAL_BYTES as u64 + 1)
@@ -264,7 +343,7 @@ impl ProjectFileAccess for RootedProject {
         let folder = self.journal_folder(true)?;
         let mut file = open_sidecar(
             &folder,
-            &self.name,
+            self.journal_name(),
             OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE,
         )?;
         if file.metadata()?.len() != expected_len as u64 {
@@ -282,7 +361,7 @@ impl ProjectFileAccess for RootedProject {
         self.require_writer()?;
         let opened = self
             .journal_folder(false)
-            .and_then(|dir| open_sidecar(&dir, &self.name, OFlags::WRONLY));
+            .and_then(|dir| open_sidecar(&dir, self.journal_name(), OFlags::WRONLY));
         match opened {
             Ok(file) => {
                 if file.metadata()?.len() < len as u64 {
@@ -294,6 +373,27 @@ impl ProjectFileAccess for RootedProject {
             Err(error) if len == 0 && error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
         }
+    }
+    fn snapshot_create(&self, info: &SnapshotInfo, checkpoint: &[u8]) -> io::Result<()> {
+        self.require_writer()?;
+        self.require_bundle()?;
+        bundle::create_snapshot(&self.dir, info, checkpoint)
+    }
+
+    fn snapshot_list(&self) -> io::Result<Vec<SnapshotInfo>> {
+        self.require_bundle()?;
+        bundle::list_snapshots(&self.dir)
+    }
+
+    fn snapshot_read(&self, name: &str) -> io::Result<Vec<u8>> {
+        self.require_bundle()?;
+        bundle::read_snapshot(&self.dir, name)
+    }
+
+    fn replace_environment(&self, bytes: &[u8]) -> io::Result<()> {
+        self.require_bundle()?;
+        self.require_writer()?;
+        publish_to(&self.dir, "environment.lock.json", bytes, || Ok(()))
     }
 }
 
@@ -394,6 +494,7 @@ pub(crate) fn validate_path(path: &str) -> io::Result<()> {
         || path.split('/').any(|part| {
             matches!(part, "" | "." | ".." | LOCK_DIRECTORY | JOURNAL_DIRECTORY)
                 || part.starts_with(TEMP_PREFIX)
+                || bundle::reserved_path(part)
         })
     {
         return Err(untrusted_path());
@@ -413,6 +514,13 @@ fn untrusted_path() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
         "expected a relative project path with no symlinks or traversal",
+    )
+}
+
+fn bundle_unsupported() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "operation requires a project bundle",
     )
 }
 

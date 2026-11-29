@@ -319,7 +319,7 @@ fn tool(route: &str) -> Value {
                           "required": ["command"], "additionalProperties": false}}}),
             json!(["transactionId", "commands"]),
         ),
-        "project.save" => (
+        "project.save" | "project.saveAs" => (
             "Save to a relative path inside the configured project root",
             json!({"path": {"type": "string", "minLength": 1}}),
             json!(["path"]),
@@ -585,6 +585,17 @@ fn tool(route: &str) -> Value {
             json!(["path"]),
         ),
         "project.new" => ("Start an empty unsaved project", json!({}), json!([])),
+        "project.snapshot.create" | "project.snapshot.restore" => (
+            "Create a named bundle snapshot or restore it as an unsaved copy",
+            json!({"name":label}),
+            json!(["name"]),
+        ),
+        "project.snapshot.list" => ("List named bundle snapshots", json!({}), json!([])),
+        "project.audit" => (
+            "Audit registered sources without modifying the project",
+            json!({"cursor":{"type":"integer","minimum":0}}),
+            json!([]),
+        ),
         "project.undo" => ("Undo the last reversible edit", json!({}), json!([])),
         "project.redo" => ("Redo the last undone edit", json!({}), json!([])),
         "track.remove" => (

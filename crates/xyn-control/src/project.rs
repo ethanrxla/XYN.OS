@@ -1,4 +1,6 @@
 mod audio;
+mod bundle;
+pub(crate) use bundle::rooted_asset_path;
 mod automation;
 mod mixer;
 mod scenes;
@@ -94,6 +96,10 @@ impl From<SourceTrackKind> for TrackKind {
 struct Effect {
     plugin_id: String,
     bypass: bool,
+    #[serde(skip)]
+    missing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    state_ref: Option<serde_json::Value>,
     parameters: BTreeMap<String, f32>,
 }
 
@@ -175,6 +181,11 @@ impl Project {
             | Command::SessionGet(_)
             | Command::SessionCapture(_)
             | Command::NotesInRange(_)
+            | Command::ProjectSaveAs(_)
+            | Command::ProjectSnapshotCreate(_)
+            | Command::ProjectSnapshotList(_)
+            | Command::ProjectSnapshotRestore(_)
+            | Command::ProjectAudit(_)
             | Command::ProjectPreview(_)
             | Command::ProjectNew(_)
             | Command::MixerLatency(_)
@@ -273,6 +284,8 @@ impl Project {
                     args.instance_id.clone(),
                     Effect {
                         plugin_id: args.plugin_id.clone(),
+                        missing: false,
+                        state_ref: None,
                         bypass: false,
                         parameters: BTreeMap::new(),
                     },
@@ -294,6 +307,9 @@ impl Project {
                 chain.insert(slot, instance);
             }
             Command::FxBypass(args) => {
+                if !args.bypass {
+                    self.require_available_plugin(&args.track_id, &args.instance_id)?;
+                }
                 self.track_mut(&args.track_id)?
                     .effect_mut(&args.instance_id)?
                     .bypass = args.bypass;
@@ -321,6 +337,7 @@ impl Project {
                 ));
             }
             Command::FxSetParam(args) => {
+                self.require_available_plugin(&args.track_id, &args.instance_id)?;
                 validate_label(&args.parameter_id)?;
                 if let Some(gesture) = &args.gesture_id {
                     validate_label(gesture)?;
@@ -366,7 +383,17 @@ impl Project {
             Command::AudioClipTrim(args) => self.trim_audio(args)?,
             Command::AudioClipSplit(args) => self.split_audio(args)?,
             Command::AudioClipFade(args) => self.fade_audio(args)?,
-            Command::AutomationSetPoints(args) => self.set_automation(args)?,
+            Command::AutomationSetPoints(args) => {
+                if let xyn_protocol::AutomationTarget::PluginParameter {
+                    track_id,
+                    instance_id,
+                    ..
+                } = &args.target
+                {
+                    self.require_available_plugin(track_id, instance_id)?;
+                }
+                self.set_automation(args)?;
+            }
             Command::AutomationClear(args) => self.clear_automation(&args.target)?,
             Command::TempoMapSet(args) => {
                 self.tempo_map.clone_from(&args.points);
@@ -522,10 +549,9 @@ impl Project {
                         gesture_id: None,
                     }))?;
                 }
-                checked
-                    .track_mut(&track_id)?
-                    .effect_mut(&instance_id)?
-                    .bypass = effect.bypass;
+                let restored = checked.track_mut(&track_id)?.effect_mut(&instance_id)?;
+                restored.bypass = effect.bypass;
+                restored.state_ref = effect.state_ref;
             }
             if !effects.is_empty() {
                 return Err(invalid("effect is missing from the checkpoint chain"));

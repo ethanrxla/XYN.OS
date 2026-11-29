@@ -21,6 +21,10 @@ struct MockEngine {
 }
 
 impl EngineControl for MockEngine {
+    fn has_plugin_descriptor(&self, _: &str) -> bool {
+        true
+    }
+
     fn apply(&mut self, _: &Command) -> Result<(), Error> {
         self.edits.set(self.edits.get() + 1);
         Ok(())

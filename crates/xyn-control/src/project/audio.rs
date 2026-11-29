@@ -15,7 +15,7 @@ const MAX_AUDIO_CLIPS: usize = 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Asset {
-    path: String,
+    pub(super) path: String,
     pub(super) sample_rate: u32,
     frames: u64,
 }

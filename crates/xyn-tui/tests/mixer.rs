@@ -22,6 +22,10 @@ const TRACK: &str = "00000000-0000-4000-8000-000000000001";
 
 struct Mock;
 impl EngineControl for Mock {
+    fn has_plugin_descriptor(&self, _: &str) -> bool {
+        true
+    }
+
     fn apply(&mut self, _: &Command) -> Result<(), Error> {
         Ok(())
     }
@@ -133,7 +137,7 @@ fn mixer_socket_actions_match_the_same_native_edits() {
         .command("project.save", json!({"path":"new.json"}), None)
         .unwrap();
     let saved: Value = serde_json::from_slice(&fs::read(root.join("new.json")).unwrap()).unwrap();
-    assert_eq!(saved["schemaVersion"], 9);
+    assert_eq!(saved["schemaVersion"], 10);
     assert_eq!(saved["project"]["tracks"][TRACK]["muted"], true);
     remote
         .command("project.open", json!({"path":"new.json"}), None)

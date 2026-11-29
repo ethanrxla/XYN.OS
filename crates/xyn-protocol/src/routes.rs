@@ -74,6 +74,11 @@ routes! {
     ProjectNew(Empty) => "project.new": Project,
     EventsSubscribe(Subscribe) => "events.subscribe": Read,
     MixerLatency(Empty) => "mixer.latency": Read,
+    ProjectSaveAs(ProjectFile) => "project.saveAs": Project,
+    ProjectSnapshotCreate(SnapshotName) => "project.snapshot.create": Project,
+    ProjectSnapshotList(Empty) => "project.snapshot.list": Read,
+    ProjectSnapshotRestore(SnapshotName) => "project.snapshot.restore": Project,
+    ProjectAudit(AuditQuery) => "project.audit": Read,
     ProjectSave(ProjectFile) => "project.save": Project,
     ProjectOpen(ProjectOpen) => "project.open": Project,
     ProjectUndo(Empty) => "project.undo": Edit,
@@ -456,6 +461,18 @@ pub struct ProjectGet {
 #[serde(deny_unknown_fields)]
 pub struct ProjectFile {
     pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotName {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditQuery {
+    pub cursor: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

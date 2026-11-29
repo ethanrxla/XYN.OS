@@ -62,9 +62,9 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. Checkpoint reads and writes allow 2 MiB plus 256 bytes.
 
-Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 9` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
+Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 10` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
-Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 9. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
+Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 10. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
 
 ### Snapshot and delta events
 
@@ -117,10 +117,10 @@ only on the connection and are available with read-only projects.
 
 | Capability | Routes |
 |---|---|
-| `read` | Project snapshot and preview, mixer latency, effect parameter discovery, event subscriptions |
+| `read` | Project snapshot, preview, bundle audit and snapshot listing, mixer latency, effect parameter discovery, event subscriptions |
 | `edit` | Reversible edits, transactions, undo and redo |
 | `transport` | Play, stop, record, seek and transport tempo |
-| `project` | Open, save and start an empty unsaved project |
+| `project` | Open, save, save-as, named snapshot creation and restoration, and start an empty unsaved project |
 
 The server checks permission before dispatch or receipt lookup. Denials return
 `PERMISSION_DENIED` with the missing capability and current revision. Recording
@@ -535,3 +535,49 @@ without copying plugins. Pattern clips accept optional `offsetTicks` and
 `lengthTicks` within the pattern. Capture is one reversible edit, subject
 to normal arrangement overlap rules, and journal replay stores its resolved
 placement commands. Work is O(transitions + captured clips × model validation).
+
+### Project bundles and named snapshots
+
+`project.saveAs` takes a new root-relative directory ending in `.xyn`.
+It creates a portable copy while leaving the current working project open.
+The bundle contains `project.json`, `environment.lock.json`, content-addressed
+`assets/<sha256>`, and `history/`. Save-as verifies asset bytes as it copies
+them and atomically publishes the completed directory. Existing destinations
+are refused. `project.open` accepts a bundle path or a bare checkpoint,
+including schema 7. The bundle writer lock is inside the bundle, and its
+journal is `history/journal`. Bare checkpoints retain their original sidecars.
+Use the bundle path to open or save; its checkpoint and snapshot internals
+have no direct project route.
+
+The environment lock records the checkpoint revision, schema version,
+adapter sample rate, asset hashes, and every referenced plugin descriptor.
+Build hashes and manifest versions come from the host registry. Unknown
+metadata is written as null. The host can register a manifest with its
+installed SHA-256 build digest. Ordinary bundle saves refresh this metadata
+and atomically replace the checkpoint using the journal protocol.
+
+`project.snapshot.create` takes a plain `name` and stores the checkpoint,
+revision and Unix timestamp in an immutable named copy. `project.snapshot.list`
+returns up to 256 snapshots ordered by name. `project.snapshot.restore`
+opens the selected snapshot as an unsaved project with fresh history and
+retains its asset source. Use `project.saveAs` to publish it elsewhere. The
+original checkpoint, journal and snapshot stay intact. Snapshot publication
+is atomic and takes O(checkpoint bytes + snapshot count).
+
+On open, unregistered plugin descriptors become placeholders. Snapshots
+include `missing: true` on those instances and the mock restore receives
+them bypassed. Parameter changes and enabling the unavailable instance are
+refused. Removing or replacing a placeholder uses the normal FX routes.
+Schema 10 can store an opaque `stateRef`. Checkpoint serialization retains
+the descriptor, parameters, bypass setting and state reference. The missing
+marker belongs to the current host and does not enter the checkpoint.
+
+`project.audit` reports missing, changed or moved registered assets and
+missing plugin instances. Moved files are located by SHA-256 among regular
+siblings, inspecting at most 4,096 directory entries. Audit returns up to
+16 inspected entries per page. Continue with `nextCursor` and the same
+revision. Healthy inspected assets are omitted, so a page may be empty.
+Audit takes O(bytes hashed + entries scanned) and leaves project state
+untouched. Bundle and snapshot paths stay descriptor-relative with no
+symlink traversal. File replacements and directory publications use
+atomic rename and directory sync.
