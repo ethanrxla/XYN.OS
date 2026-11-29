@@ -465,3 +465,44 @@ fn media_title_changes_only_the_node_observation_in_dumps_and_events() {
     assert_eq!(event_diff, diff);
     assert_eq!(registry.snapshot().unwrap(), after);
 }
+
+#[test]
+fn equal_member_observations_cannot_apply_an_unsafe_plan() {
+    use serde_json::json;
+    use xyn_trace::patch::{Edit, LinkOptions, StaleSnapshot};
+
+    let snapshot = |rewired: bool| {
+        let mut rows = Vec::new();
+        for (id, name) in ["a", "x", "x", "middle", "middle", "y", "y", "b"]
+            .into_iter()
+            .enumerate()
+        {
+            rows.push(json!({"id":id,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":name}}}));
+            for (offset, direction) in [(10, "input"), (20, "output")] {
+                rows.push(json!({"id":id+offset,"type":"PipeWire:Interface:Port","info":{
+                    "direction":direction,"props":{"node.id":id,"port.name":direction,"media.type":"Audio","audio.channel":"MONO"}
+                }}));
+            }
+        }
+        let (left, right) = if rewired { (6, 5) } else { (5, 6) };
+        for (i, (out, input)) in [(0, 1), (1, 3), (2, 4), (3, left), (4, right), (6, 7)]
+            .into_iter()
+            .enumerate()
+        {
+            rows.push(json!({"id":i+30,"type":"PipeWire:Interface:Link","info":{"output-port-id":out+20,"input-port-id":input+10}}));
+        }
+        parse(&rows)
+    };
+    let original = snapshot(false);
+    let mut rewired = snapshot(true);
+    assert_eq!(original, rewired);
+    let route = proposal(output("b", "output"), input("a", "input"));
+    let edits = [Edit::Add {
+        link: route.clone(),
+        options: LinkOptions::default(),
+    }];
+    let plan = original.plan_patch(&edits).unwrap();
+    assert!(rewired.plan_patch(&edits).is_err());
+    assert_eq!(plan.apply_to(&mut rewired), Err(StaleSnapshot));
+    assert!(!rewired.links().contains_key(&route));
+}
