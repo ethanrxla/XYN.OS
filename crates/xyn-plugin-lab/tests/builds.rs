@@ -527,3 +527,126 @@ mod comparisons {
         );
     }
 }
+
+#[test]
+fn standard_moduleinfo_takes_precedence_and_both_paths_are_hashed() {
+    let dir = Dir::new();
+    let bundle = dir.bundle("Standard.vst3");
+    let legacy = bundle.join("Contents/moduleinfo.json");
+    let resources = bundle.join("Contents/Resources");
+    fs::create_dir(&resources).unwrap();
+    fs::rename(&legacy, resources.join("moduleinfo.json")).unwrap();
+    let mut registry = new_registry();
+    let standard = register(&mut registry, &bundle, 0);
+    fs::write(&legacy, b"ignored invalid fallback").unwrap();
+    let both = register(&mut registry, &bundle, 20);
+    assert_eq!(both.vendor_version, standard.vendor_version);
+    assert_ne!(both.hash, standard.hash);
+}
+
+#[test]
+fn discovery_skips_bundle_symlinks_but_lab_inspection_rejects_them() {
+    use xyn_plugin_scan::discovery;
+    let dir = Dir::new();
+    let bundle = dir.bundle("Symlink.vst3");
+    let other = dir.0.join("Other.clap");
+    fs::write(&other, b"independent plugin").unwrap();
+    symlink(&other, bundle.join("Contents/alias")).unwrap();
+    let limits = Limits::default().inspection;
+    let candidates = discovery::discover(std::slice::from_ref(&dir.0), limits).unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.iter().any(|candidate| candidate.path == other));
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.bundle.as_ref() == Some(&bundle))
+    );
+    assert!(matches!(
+        discovery::inspect_vst3(&bundle, limits),
+        Err(discovery::Error::UnsafeEntry(_))
+    ));
+}
+
+#[test]
+fn registry_rejects_records_that_would_exceed_the_store_budget() {
+    let dir = Dir::new();
+    let mut registry = new_registry();
+    let mut rejected = false;
+    let metadata = Metadata {
+        dependencies: (0..500)
+            .map(|i| format!("{i:03}-{}", "\\\"".repeat(253)))
+            .collect(),
+        ..Metadata::default()
+    };
+    for index in 0..6 {
+        let path = dir.bundle(&format!("Build{index}.vst3"));
+        fs::write(path.join("Contents/x86_64-linux/module.so"), [index]).unwrap();
+        let tick = u64::from(index) * 20;
+        assert!(matches!(
+            registry.register(&path, Format::Vst3, &metadata, tick),
+            Ok(Registration::Pending)
+        ));
+        match registry.register(&path, Format::Vst3, &metadata, tick + 10) {
+            Ok(Registration::Registered(_)) => {}
+            Err(Error::StorageCapacity) => {
+                rejected = true;
+                break;
+            }
+            other => panic!("unexpected registration: {other:?}"),
+        }
+    }
+    assert!(
+        rejected,
+        "expected encoded JSON bytes to consume the store budget"
+    );
+    registry.save(&dir.0).unwrap();
+}
+
+#[test]
+fn loading_at_lower_record_capacity_preserves_the_active_file() {
+    let dir = Dir::new();
+    let bundle = dir.bundle("Saved.vst3");
+    let mut registry = new_registry();
+    register(&mut registry, &bundle, 0);
+    registry.save(&dir.0).unwrap();
+    let store = dir.0.join("lab-builds.json");
+    let before = fs::read(&store).unwrap();
+    let result = Registry::load(
+        &dir.0,
+        Limits {
+            max_records: 0,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(fs::read(&store).unwrap(), before);
+    assert!(matches!(
+        result,
+        Err(xyn_plugin_lab::StoreError::RecordCapacity {
+            records: 1,
+            limit: 0
+        })
+    ));
+}
+
+#[test]
+fn schema_rejection_releases_the_pending_slot() {
+    let dir = Dir::new();
+    let bad = dir.bundle("WrongSchema.vst3");
+    let good = dir.bundle("Good.vst3");
+    fs::write(bad.join("Contents/moduleinfo.json"), b"{}").unwrap();
+    let mut registry = Registry::new(Limits {
+        settle_ticks: 10,
+        max_pending: 1,
+        ..Limits::default()
+    });
+    let metadata = Metadata::default();
+    assert!(matches!(
+        registry.register(&bad, Format::Vst3, &metadata, 0),
+        Ok(Registration::Pending)
+    ));
+    assert!(matches!(
+        registry.register(&bad, Format::Vst3, &metadata, 10),
+        Err(Error::Metadata(_))
+    ));
+    register(&mut registry, &good, 20);
+}
