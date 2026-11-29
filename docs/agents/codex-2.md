@@ -55,3 +55,10 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 
 - Branch `codex/c2-cli-parity`, implementation `9636143`. Added bus and send forms, registered sample placement and clip edits, automation statements, targeted REPL completion and `:latency`. The reserved master alias now returns a positioned error. The separate block B2 checkpoint changes are still pending.
 - Rust 1.99.1 fmt, Clippy with warnings denied, locked build and all 85 locked tests passed. Mock service tests cover the new transaction, undo, completion and the latency report. No dependencies or licence changes. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Revert the implementation to roll back.
+
+### Chain 21 done
+
+- Branch `codex/c2-tui`, implementation `6141a39`. The keyboard mixer uses the same socket client as `xyn` for track selection, gain, mute, arm, insert and remove, undo and redo. Schema 7 persists mute state and opens schema 6 with tracks unmuted.
+- Rust 1.99.1 fmt, Clippy with warnings denied, locked build and 86 locked tests passed. The socket integration test matched direct API state and exercised stale-revision recovery and schema migration. The Linux pseudo-terminal smoke test verified terminal restoration after quit, Ctrl-C, resize followed by exit and connection failure.
+- Added Crossterm 0.29.0 (MIT). Checked the 14 newly locked package manifests, including Crossterm. Each has an MIT option. Reused the existing Unicode Width package. No Xyn-owned licence changes.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PRs. Native audio was unverified. Roll back by reverting the implementation and retaining a schema 6 checkpoint backup and its sidecars. Block C complete. The separate block B2 checkpoint review remains pending.
