@@ -107,3 +107,9 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 
 - Merged the verified CLI stack into the existing TUI branch at `7de6f02`. The shared socket client keeps the larger paged snapshot budget, and track cloning copies both mute and automation state.
 - Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 116 locked workspace tests passed on the integrated branch. The socket test matched TUI edits with direct API state. The Linux pseudo-terminal test restored the terminal after quit, Ctrl-C, a resize followed by quit, and connection failure. Rechecked the locked Crossterm dependencies. Block C complete.
+
+### Chain 22 done
+
+- Branch `codex/c2-events`, implementation `5888e88`. Added the native event stream, retained replay, bounded per-subscriber delivery and MCP notifications. Project open ends existing streams with the project boundary and a resync marker.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 153 locked workspace tests passed. One existing ffmpeg fixture test was ignored by the default suite. Native and MCP tests cover ordering, replay, limits, coalescing, stalled-reader isolation and terminal stream boundaries.
+- Reused rtrb and enabled the existing rustix event feature. No new dependency or licence changes from the prompt. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Revert the implementation to roll back.
