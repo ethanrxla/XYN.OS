@@ -213,3 +213,9 @@ snapshots continue to use revision-checked `project.get` pages.
 XynScript reserves `master`, `mixer` and numbered `channel` selectors in
 alias declarations. A conflicting declaration fails at its source span before
 the request is sent.
+
+Journal replay uses the canonical checkpoint model budget for command records
+as well as history replacements. New edits still use the live snapshot
+budget. A checksummed record that exceeds the replay budget or uses an
+unsupported format leaves the journal tail intact and blocks subsequent
+appends. Recovery reports the reason and restores the valid prefix.
