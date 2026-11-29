@@ -411,3 +411,39 @@ fn schema_eight_at_the_legacy_limit_accepts_empty_scene_metadata() {
     drop(session);
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn deleting_a_track_discards_its_launches_through_undo_and_redo() {
+    let mut session = setup(Engine::default());
+    apply(
+        &mut session,
+        "side-slot",
+        "slot.set",
+        json!({"sceneId":SCENE,"trackId":SIDE,"content":{"kind":"pattern","patternId":PATTERN}}),
+    );
+    apply(
+        &mut session,
+        "play",
+        "session.launchScene",
+        json!({"sceneId":SCENE,"quantum":"none"}),
+    );
+    apply(
+        &mut session,
+        "remove",
+        "track.remove",
+        json!({"trackId":TRACK}),
+    );
+    apply(&mut session, "undo-remove", "project.undo", json!({}));
+    let restored = apply(&mut session, "restored", "session.get", json!({}));
+    apply(&mut session, "redo-remove", "project.redo", json!({}));
+    apply(&mut session, "seek", "transport.seek", json!({"tick":240}));
+    apply(
+        &mut session,
+        "capture",
+        "session.capture",
+        json!({"sinceTick":0,"clipIds":[CAPTURE]}),
+    );
+    let model = apply(&mut session, "project", "project.get", json!({}));
+    assert_eq!(model["clips"][CAPTURE]["trackId"], SIDE);
+    assert!(restored["tracks"].get(TRACK).is_none());
+}

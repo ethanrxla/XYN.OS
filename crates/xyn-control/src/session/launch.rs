@@ -6,6 +6,7 @@ use xyn_protocol::{
 };
 
 use super::{EngineControl, EventKind, Session, checkpoint, error};
+use crate::project::Project;
 
 const MAX_TRANSITIONS: usize = 4096;
 
@@ -22,6 +23,15 @@ pub(super) struct LaunchSchedule {
 }
 
 impl LaunchSchedule {
+    pub(super) fn remove_track(&mut self, track: &str) {
+        self.tracks.remove(track);
+    }
+
+    /// O(active tracks × log project tracks) after an acknowledged history restore.
+    pub(super) fn retain_tracks(&mut self, project: &Project) {
+        self.tracks.retain(|id, _| project.has_track(id));
+    }
+
     /// O(tracks + changed transitions). Old entries stay available for capture.
     fn check(&self, plan: &LaunchPlan, now: u32) -> Result<(), Error> {
         let previous = self.tracks.values().map(BTreeMap::len).sum::<usize>();
@@ -181,7 +191,7 @@ impl<E: EngineControl> Session<E> {
                 Some(index) => super::indexed_error(index, err),
                 None => err,
             })?;
-        self.commit_edit(staged, None);
+        self.commit_edit(staged, None, &commands);
         let outcome = self.finish_journal(next, record);
         self.events.publish(next, EventKind::Model, delta, None);
         Ok(outcome)

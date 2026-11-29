@@ -539,7 +539,8 @@ boundary and does not select a production playback engine.
 `session.get` returns acknowledged overrides effective at `atTick` or the
 last acknowledged transport tick. Launches, stops and return to arrangement
 use the transport capability and writable sessions. They remain outside
-undo and checkpoints. A project switch clears them. The transport event
+undo and checkpoints. A project switch clears them. Track removal discards
+its launches, including removal through undo or redo. The transport event
 payload for an acknowledged launch includes its plan in `session`.
 Planning takes O(tracks + tempo points) plus scheduling, and looking up
 the overrides takes O(tracks × log transitions).

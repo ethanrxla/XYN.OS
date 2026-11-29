@@ -502,6 +502,7 @@ impl<E: EngineControl> Session<E> {
             let record = self.prepare_journal(next, edit)?;
             self.engine.restore_project(&payload)?;
             self.history.apply(undo, &mut self.project);
+            self.launches.retain_tracks(&self.project);
             let outcome = self.finish_journal(next, record);
             let (undo_depth, redo_depth) = self.history.depth();
             self.events.publish(
@@ -523,7 +524,7 @@ impl<E: EngineControl> Session<E> {
                     Some(index) => indexed_error(index, err),
                     None => err,
                 })?;
-            self.commit_edit(staged, None);
+            self.commit_edit(staged, None, &commands);
             let outcome = self.finish_journal(next, record);
             self.events.publish(next, EventKind::Model, delta, None);
             return Ok(outcome);
@@ -537,7 +538,11 @@ impl<E: EngineControl> Session<E> {
         checkpoint::check_history_size(&staged)?;
         let (record, delta) = self.prepare_commands(next, std::slice::from_ref(command))?;
         self.engine.apply(command)?;
-        self.commit_edit(staged, Gesture::from_command(command));
+        self.commit_edit(
+            staged,
+            Gesture::from_command(command),
+            std::slice::from_ref(command),
+        );
         let outcome = self.finish_journal(next, record);
         self.events
             .publish(next, EventKind::Model, delta, gain_gesture(command));
@@ -776,8 +781,13 @@ impl<E: EngineControl> Session<E> {
         None
     }
 
-    /// O(1) project ownership transfer once validation and engine application finish.
-    fn commit_edit(&mut self, staged: Project, gesture: Option<Gesture>) {
+    /// O(commands + removed tracks × log active tracks) after engine application.
+    fn commit_edit(&mut self, staged: Project, gesture: Option<Gesture>, commands: &[Command]) {
+        for command in commands {
+            if let Command::TrackRemove(args) = command {
+                self.launches.remove_track(&args.track_id);
+            }
+        }
         self.history
             .record(std::mem::replace(&mut self.project, staged), gesture);
     }

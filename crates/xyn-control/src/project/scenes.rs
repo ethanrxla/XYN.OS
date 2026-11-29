@@ -96,6 +96,10 @@ impl Project {
         Ok(())
     }
 
+    pub(crate) fn has_track(&self, id: &str) -> bool {
+        self.tracks.contains_key(id)
+    }
+
     fn require_session_track(&self, id: &str) -> Result<(), Error> {
         match self.tracks.get(id).map(|track| track.kind) {
             Some(TrackKind::Audio | TrackKind::Instrument) => Ok(()),
