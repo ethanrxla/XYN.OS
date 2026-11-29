@@ -4,7 +4,7 @@ use xyn_protocol::{Error, ErrorCode, MAX_MESSAGE_BYTES};
 
 use crate::project::{Project, error};
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,8 +34,21 @@ pub(crate) fn encode(project: &Project) -> Result<Vec<u8>, Error> {
 /// O(file size) decoding plus model validation before an engine restore is attempted.
 pub(crate) fn decode(bytes: &[u8]) -> Result<Project, Error> {
     check_size(bytes)?;
-    let checkpoint: Checkpoint = serde_json::from_slice(bytes).map_err(load_error)?;
-    if checkpoint.schema_version != SCHEMA_VERSION {
+    let mut checkpoint: Checkpoint = serde_json::from_slice(bytes).map_err(load_error)?;
+    if checkpoint.schema_version == 1 {
+        let old_project = checkpoint
+            .project
+            .as_object_mut()
+            .ok_or_else(|| error(ErrorCode::LoadFailed, "project must be a JSON object"))?;
+        if old_project.contains_key("patterns") || old_project.contains_key("clips") {
+            return Err(error(
+                ErrorCode::LoadFailed,
+                "version 1 projects cannot contain timeline fields",
+            ));
+        }
+        old_project.insert("patterns".into(), serde_json::json!({}));
+        old_project.insert("clips".into(), serde_json::json!({}));
+    } else if checkpoint.schema_version != SCHEMA_VERSION {
         return Err(error(
             ErrorCode::Unsupported,
             format!(

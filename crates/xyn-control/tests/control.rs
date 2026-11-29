@@ -1009,7 +1009,7 @@ fn project_checkpoint_roundtrips_model_and_clears_history_after_restore() {
         0o600
     );
     let document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(document["schemaVersion"], 1);
+    assert_eq!(document["schemaVersion"], 2);
     assert!(document["project"].get("undoDepth").is_none());
 
     applied(invoke(&mut session, "undo", "project.undo", json!({})), 8);
@@ -1087,8 +1087,8 @@ fn invalid_project_files_and_path_escapes_leave_the_session_untouched() {
     let bad_file = directory.0.join("invalid.json");
     for (case, bytes, code) in [
         ("malformed", b"{".as_slice(), ErrorCode::LoadFailed),
-        ("future", br#"{"schemaVersion":2,"project":{}}"#.as_slice(), ErrorCode::Unsupported),
-        ("invalid-id", br#"{"schemaVersion":1,"project":{"tracks":{"invalid":{"name":"Track","gainDb":0,"armed":false,"effects":{},"effectChain":[]}},"routes":{}}}"#.as_slice(), ErrorCode::LoadFailed),
+        ("future", br#"{"schemaVersion":3,"project":{}}"#.as_slice(), ErrorCode::Unsupported),
+        ("invalid-id", br#"{"schemaVersion":2,"project":{"tracks":{"invalid":{"name":"Track","gainDb":0,"armed":false,"effects":{},"effectChain":[]}},"routes":{},"patterns":{},"clips":{}}}"#.as_slice(), ErrorCode::LoadFailed),
     ] {
         fs::write(&bad_file, bytes).unwrap();
         failed(invoke(&mut session, case, "project.open", json!({"path":"invalid.json"})), code, 1);
@@ -1133,4 +1133,143 @@ fn invalid_project_files_and_path_escapes_leave_the_session_untouched() {
     ] {
         fs::remove_file(file).unwrap();
     }
+}
+
+#[test]
+fn kick_pattern_and_clips_survive_undo_and_project_roundtrip() {
+    use xyn_control::storage::RootedProjectStore;
+
+    let root = TestDirectory::new();
+    fs::create_dir(&root.0).unwrap();
+    let mut session = Session::new(MockEngine::default())
+        .with_project_store(RootedProjectStore::new(&root.0).unwrap());
+    let mut serial = 0;
+    let mut call = |route, args| {
+        serial += 1;
+        invoke(&mut session, &serial.to_string(), route, args)
+    };
+    applied(
+        call("track.create", json!({"trackId":DRUMS,"name":"Kick"})),
+        1,
+    );
+    let steps = [110, 0, 0, 0, 100, 0, 0, 0, 110, 0, 0, 0, 100, 0, 0, 0];
+    let kick_note = json!({"startTick":0,"lengthTicks":240,"pitch":36,"velocity":100});
+    let edits = [
+        ("pattern.create", json!({"patternId":SNARE,"name":"Kick"})),
+        ("pattern.setSteps", json!({"patternId":SNARE,"steps":steps})),
+        (
+            "pattern.setNotes",
+            json!({"patternId":SNARE,"notes":[kick_note]}),
+        ),
+        (
+            "clip.place",
+            json!({"clipId":ROUTE_A,"patternId":SNARE,"trackId":DRUMS,"bar":0}),
+        ),
+        (
+            "clip.place",
+            json!({"clipId":ROUTE_B,"patternId":SNARE,"trackId":DRUMS,"startTick":3840}),
+        ),
+    ];
+    let timeline = |response: Response| {
+        let snapshot = response.result.unwrap();
+        json!({"tracks": snapshot["tracks"], "routes": snapshot["routes"], "patterns": snapshot["patterns"], "clips": snapshot["clips"]})
+    };
+    let mut revision = 1;
+    for (route, args) in edits {
+        let before = timeline(call("project.get", json!({})));
+        applied(call(route, args), revision + 1);
+        let after = timeline(call("project.get", json!({})));
+        applied(call("project.undo", json!({})), revision + 2);
+        assert_eq!(timeline(call("project.get", json!({}))), before);
+        applied(call("project.redo", json!({})), revision + 3);
+        assert_eq!(timeline(call("project.get", json!({}))), after);
+        revision += 3;
+    }
+
+    let expected = timeline(call("project.get", json!({})));
+    assert_eq!(expected["patterns"][SNARE]["steps"], json!(steps));
+    assert_eq!(expected["clips"][ROUTE_B]["startTick"], 3840);
+    for (route, args) in [
+        (
+            "clip.place",
+            json!({"clipId":ROUTE_C,"patternId":SNARE,"trackId":DRUMS,"startTick":3839}),
+        ),
+        (
+            "clip.place",
+            json!({"clipId":ROUTE_C,"patternId":SNARE,"trackId":DRUMS,"bar":u32::MAX}),
+        ),
+        (
+            "pattern.setSteps",
+            json!({"patternId":SNARE,"steps":vec![0; 17]}),
+        ),
+        ("pattern.setSteps", json!({"patternId":SNARE,"steps":[128]})),
+        (
+            "pattern.setNotes",
+            json!({"patternId":SNARE,"notes":[kick_note, kick_note]}),
+        ),
+        (
+            "pattern.setNotes",
+            json!({"patternId":SNARE,"notes":[{"startTick":3839,"lengthTicks":2,"pitch":36,"velocity":127}]}),
+        ),
+    ] {
+        failed(call(route, args), ErrorCode::InvalidArgument, revision);
+    }
+    assert_eq!(timeline(call("project.get", json!({}))), expected);
+
+    applied(call("project.save", json!({"path":"kick.json"})), revision);
+    applied(call("track.remove", json!({"trackId":DRUMS})), revision + 1);
+    assert_eq!(timeline(call("project.get", json!({})))["clips"], json!({}));
+    applied(
+        call("project.open", json!({"path":"kick.json"})),
+        revision + 2,
+    );
+    assert_eq!(timeline(call("project.get", json!({}))), expected);
+    fs::remove_file(root.0.join("kick.json")).unwrap();
+}
+
+#[test]
+fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v2() {
+    use xyn_control::storage::RootedProjectStore;
+
+    let root = TestDirectory::new();
+    fs::create_dir(&root.0).unwrap();
+    let file = root.0.join("legacy.json");
+    fs::write(
+        &file,
+        json!({"schemaVersion":1,"project":{"tracks":{(DRUMS):{
+        "name":"Legacy Kick","armed":false,"gainDb":-6,"effects":{},"effectChain":[]
+    }},"routes":{}}})
+        .to_string(),
+    )
+    .unwrap();
+    let mut session = Session::new(MockEngine::default())
+        .with_project_store(RootedProjectStore::new(&root.0).unwrap());
+    applied(
+        invoke(
+            &mut session,
+            "load",
+            "project.open",
+            json!({"path":"legacy.json"}),
+        ),
+        1,
+    );
+    let snapshot = invoke(&mut session, "get", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(snapshot["tracks"][DRUMS]["name"], "Legacy Kick");
+    assert_eq!(snapshot["patterns"], json!({}));
+    assert_eq!(snapshot["clips"], json!({}));
+    applied(
+        invoke(
+            &mut session,
+            "save",
+            "project.save",
+            json!({"path":"legacy.json"}),
+        ),
+        1,
+    );
+    let migrated: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(migrated["schemaVersion"], 2);
+    assert_eq!(migrated["project"]["clips"], json!({}));
+    fs::remove_file(file).unwrap();
 }

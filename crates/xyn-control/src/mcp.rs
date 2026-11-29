@@ -5,7 +5,10 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use xyn_protocol::{MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS, ROUTES, tool_request};
+use xyn_protocol::{
+    MAX_MESSAGE_BYTES, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS, MAX_TRANSACTION_COMMANDS, ROUTES,
+    tool_request,
+};
 
 use crate::{project::MAX_LABEL_CHARS, unix};
 
@@ -186,6 +189,36 @@ fn tool(route: &str) -> Value {
             json!({"path": {"type": "string", "minLength": 1}}),
             json!(["path"]),
         ),
+        "pattern.create" => (
+            "Create an empty sixteenth-note pattern",
+            json!({"patternId": id, "name": label, "lengthSteps": {"type": "integer", "minimum": 1, "maximum": MAX_PATTERN_STEPS}}),
+            json!(["patternId", "name"]),
+        ),
+        "pattern.setSteps" => (
+            "Replace the pattern's step velocities",
+            json!({"patternId": id, "steps": {"type": "array", "minItems": 1, "maxItems": MAX_PATTERN_STEPS,
+                "items": {"type": "integer", "minimum": 0, "maximum": 127}}}),
+            json!(["patternId", "steps"]),
+        ),
+        "pattern.setNotes" => (
+            "Replace the pattern's notes in integer ticks",
+            json!({"patternId": id, "notes": {"type": "array", "maxItems": MAX_PATTERN_NOTES, "items": {
+                "type": "object", "additionalProperties": false,
+                "required": ["startTick", "lengthTicks", "pitch", "velocity"],
+                "properties": {"startTick": {"type": "integer", "minimum": 0, "maximum": u32::MAX},
+                    "lengthTicks": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                    "pitch": {"type": "integer", "minimum": 0, "maximum": 127},
+                    "velocity": {"type": "integer", "minimum": 1, "maximum": 127}}
+            }}}),
+            json!(["patternId", "notes"]),
+        ),
+        "clip.place" => (
+            "Place a pattern clip at a tick or zero-based 4/4 bar",
+            json!({"clipId": id, "patternId": id, "trackId": id,
+                "startTick": {"type": "integer", "minimum": 0, "maximum": u32::MAX},
+                "bar": {"type": "integer", "minimum": 0, "maximum": u32::MAX / (4 * xyn_protocol::TICKS_PER_BEAT)}}),
+            json!(["clipId", "patternId", "trackId"]),
+        ),
         "project.open" => (
             "Open a file from the configured project root",
             json!({"path": {"type": "string", "minLength": 1}}),
@@ -268,6 +301,9 @@ fn tool(route: &str) -> Value {
         json!({"type": "integer", "minimum": 0}),
     );
     let mut schema = json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false});
+    if route == "clip.place" {
+        schema["oneOf"] = json!([{"required": ["startTick"]}, {"required": ["bar"]}]);
+    }
     if route == "track.set" {
         schema["anyOf"] = json!([{"required": ["arm"]}, {"required": ["gainDb"]}]);
         schema["if"] = json!({"required": ["gestureId"]});
