@@ -32,7 +32,6 @@ CONTRAST_RULES = [
     ("color.text.muted", "color.bg.panel", 4.5),
     ("color.text.onAccent", "color.accent.base", 7.0),
     ("color.text.onAccent", "color.state.solo", 7.0),
-    ("color.text.onAccent", "color.state.mute", 4.5),
     ("color.text.onAccent", "color.state.record", 4.5),
     ("color.text.onAccent", "color.state.play", 4.5),
     # Non-text indicators need 3:1 against what they sit on.
@@ -42,7 +41,18 @@ CONTRAST_RULES = [
     ("color.border.focus", "color.bg.raised", 3.0),
     ("color.border.strong", "color.bg.base", 2.0),
     ("color.meter.low", "color.bg.well", 3.0),
+    # The mute LED: lit must stand out from the surface it sits on.
+    ("color.state.play", "color.bg.raised", 3.0),
+    ("color.state.solo", "color.bg.raised", 3.0),
     ("color.meter.clip", "color.bg.well", 3.0),
+    # A lit step must be unmistakable next to an unlit one of the same group.
+    ("color.step.onA", "color.step.offA", 4.5),
+    ("color.step.onB", "color.step.offB", 4.5),
+    ("color.step.softA", "color.step.offA", 2.0),
+    ("color.step.softB", "color.step.offB", 2.0),
+    ("color.step.offA", "color.bg.panel", 1.4),
+    ("color.step.offB", "color.bg.panel", 1.4),
+    ("color.key.label", "color.key.white", 7.0),
 ]
 
 

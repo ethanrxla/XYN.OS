@@ -1,14 +1,19 @@
-// Render the previews to PNG. Usage: node design/preview/shot.js
+// Render the previews to PNG. Usage: node design/preview/shot.js [name ...]
 const { chromium } = require("playwright");
 const path = require("path");
 const { pathToFileURL } = require("url");
+// [file, width, height, scale, fullPage]. layout is the 1080p reference frame, so it stays at 1x.
+const PAGES = [["layout", 1920, 1080, 1, false], ["pianoroll", 1440, 810, 1, false], ["components", 1280, 900, 1, true], ["rack_skin", 620, 300, 2, true]];
 (async () => {
+  const only = process.argv.slice(2);
   const browser = await chromium.launch();
-  for (const [file, width, height] of [["layout", 1920, 1080], ["components", 1280, 900]]) {
-    const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
+  for (const [file, width, height, scale, fullPage] of PAGES) {
+    if (only.length && !only.includes(file)) continue;
+    if (!require("fs").existsSync(path.join(__dirname, file + ".html"))) continue;
+    const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
     // pathToFileURL escapes characters such as "#" that would otherwise cut the path short.
     await page.goto(pathToFileURL(path.join(__dirname, file + ".html")).href);
-    await page.screenshot({ path: path.join(__dirname, file + ".png"), fullPage: file === "components" });
+    await page.screenshot({ path: path.join(__dirname, file + ".png"), fullPage });
     await page.close();
   }
   await browser.close();
