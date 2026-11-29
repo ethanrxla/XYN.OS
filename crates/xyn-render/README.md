@@ -91,7 +91,7 @@ Use `centrePanDb` to override the pan law.
 Output is stereo at 44.1, 48 or 96 kHz. `--format 16` and `--format 24`
 write dithered integers, and `--format 32` writes float. The default format
 is 24-bit and the default rate is the plan rate. Rate conversion stages
-the render as private float PCM before resampling.
+the output while streaming rendered float PCM through the resampler.
 
 The report is written to `out.wav.json`. It measures the output-rate
 signal before quantization. Silent or unavailable loudness is JSON

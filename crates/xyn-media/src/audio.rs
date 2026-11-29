@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use symphonia::core::{
@@ -13,7 +13,7 @@ use symphonia::core::{
     common::Limit,
     errors::Error as DecoderError,
     formats::{FormatOptions, TrackType, probe::Hint},
-    io::MediaSourceStream,
+    io::{MediaSource, MediaSourceStream},
     meta::MetadataOptions,
 };
 
@@ -103,13 +103,26 @@ pub(super) fn decode(
     mut on_block: impl FnMut(AudioSpec, &[f32]) -> io::Result<()>,
 ) -> Result<AudioInfo, Error> {
     check_container_extent(&mut file)?;
-    let input = MediaSourceStream::new(Box::new(file.try_clone()?), Default::default());
-    let metadata = MetadataOptions::default()
-        .limit_tag_bytes(Limit::Maximum(MAX_METADATA_BYTES))
-        .limit_visual_bytes(Limit::Maximum(MAX_METADATA_BYTES));
-    let mut reader = symphonia::default::get_probe()
-        .probe(&Hint::new(), input, FormatOptions::default(), metadata)
-        .map_err(decoder_error)?;
+    let probe = |source| {
+        let input = MediaSourceStream::new(source, Default::default());
+        let metadata = MetadataOptions::default()
+            .limit_tag_bytes(Limit::Maximum(MAX_METADATA_BYTES))
+            .limit_visual_bytes(Limit::Maximum(MAX_METADATA_BYTES));
+        symphonia::default::get_probe()
+            .probe(&Hint::new(), input, FormatOptions::default(), metadata)
+            .map_err(decoder_error)
+    };
+    let mut reader = probe(Box::new(file.try_clone()?))?;
+    let declared_mp3_count = if reader.format_info().short_name == "mp3" {
+        let (end, count) = crate::mp3::check_extent(&file)?;
+        if end < file.metadata()?.len() {
+            file.rewind()?;
+            reader = probe(Box::new(AudioExtent { file, end }))?;
+        }
+        count
+    } else {
+        None
+    };
     let track = reader
         .default_track(TrackType::Audio)
         .ok_or(Error::Unsupported("no supported audio track"))?;
@@ -125,11 +138,6 @@ pub(super) fn decode(
         "mp3" => AudioFormat::Mp3,
         "ogg" if params.codec == CODEC_ID_VORBIS => AudioFormat::OggVorbis,
         _ => return Err(Error::Unsupported("audio container or codec")),
-    };
-    let declared_mp3_count = if format == AudioFormat::Mp3 {
-        crate::mp3::check_extent(&file)?
-    } else {
-        None
     };
     let channels = params.channels.as_ref().map_or(0, |ch| ch.count());
     if !(1..=MAX_CHANNELS).contains(&channels) {
@@ -264,5 +272,44 @@ fn decoder_error(error: DecoderError) -> Error {
         DecoderError::DecodeError(reason) => Error::Corrupt(reason),
         DecoderError::ResetRequired => Error::Unsupported("stream changes audio tracks"),
         _ => Error::Corrupt("unreadable audio stream"),
+    }
+}
+
+// Seekable view over the validated MP3 audio extent. Tags remain part of
+// the source hash but cannot be mistaken for packets by the decoder.
+struct AudioExtent {
+    file: File,
+    end: u64,
+}
+
+impl Read for AudioExtent {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let left = self.end.saturating_sub(self.file.stream_position()?);
+        let count = left.min(out.len() as u64) as usize;
+        self.file.read(&mut out[..count])
+    }
+}
+
+impl Seek for AudioExtent {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let position = match from {
+            SeekFrom::Start(position) => i128::from(position),
+            SeekFrom::Current(offset) => {
+                i128::from(self.file.stream_position()?) + i128::from(offset)
+            }
+            SeekFrom::End(offset) => i128::from(self.end) + i128::from(offset),
+        };
+        self.file.seek(SeekFrom::Start(
+            position.clamp(0, i128::from(self.end)) as u64
+        ))
+    }
+}
+
+impl MediaSource for AudioExtent {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.end)
     }
 }
