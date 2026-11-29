@@ -132,3 +132,11 @@ Chain: `docs/agents/prompts/codex-3/` (start at `00-README.md`). Add a done entr
 - Added landlock 0.4.8, enumflags2 and enumflags2_derive 0.7.12, thiserror and thiserror-impl 2.0.21 (all MIT OR Apache-2.0), and seccompiler 0.5.0 (Apache-2.0 OR BSD-3-Clause). Reused libc 0.2.191 and tempfile 3.27.0 (MIT OR Apache-2.0), nix 0.30.1 (MIT), and rustix 1.1.6. Cloud fixtures verified descriptor and environment cleanup, no-new-privileges, core-dump restriction, UDP and Unix socket denial, memory limit and one bounded spawn refusal. Landlock reported unavailable; filesystem-denial assertions were skipped with a printed reason and the fallback report was verified. No real plugin was loaded.
 - Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
 - Roll back by reverting this notes commit and the implementation.
+
+## Prompt 17 — done
+
+- Branch codex/c3-review-fixes. Recall f9f73a8 covers #31 item 1 and #45 item 10. Trace ea2d35a covers #32 items 2–3, #42 item 4, #43/#47 item 5, #47 items 6–8 and #44 item 9. Scanner 53e52d1 covers #46 items 11–12 and #48 items 13–16.
+- Rust 1.99.1. cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings passed. cargo test --workspace --locked reports 224 passed, 0 failed, 1 ignored.
+- No dependency changes. The scanner hashes bytes read from the source descriptors while writing a private staging copy, then scans the staged module and bundle resources. Ethan retains the two open #45 consent-rule decisions.
+- Pending: Claude runs scripts/check, Nix lint and VM validation and opens the stacked draft PR for review.
+- Roll back by reverting this notes commit and the three implementation commits in reverse order.
