@@ -98,14 +98,20 @@ impl WavStream<'_> {
                 encoding => {
                     let bytes = encoding.bytes() as usize;
                     let scale = f64::from(1_u32 << (bytes * 8 - 1));
-                    let dither = if self.options.dither {
-                        uniform(&mut self.rng) - uniform(&mut self.rng)
+                    let pcm = if sample < -1.0 {
+                        -scale
+                    } else if sample > 1.0 {
+                        scale - 1.0
                     } else {
-                        0.0
-                    };
-                    let pcm = (f64::from(sample.clamp(-1.0, 1.0)) * scale + dither)
-                        .round()
-                        .clamp(-scale, scale - 1.0) as i32;
+                        let dither = if self.options.dither {
+                            uniform(&mut self.rng) - uniform(&mut self.rng)
+                        } else {
+                            0.0
+                        };
+                        (f64::from(sample) * scale + dither)
+                            .round()
+                            .clamp(-scale, scale - 1.0)
+                    } as i32;
                     self.writer.write_all(&pcm.to_le_bytes()[..bytes])?;
                 }
             }

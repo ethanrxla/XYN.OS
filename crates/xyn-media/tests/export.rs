@@ -142,3 +142,28 @@ fn float_header_contains_extension_and_total_frame_fact() {
     assert_eq!(&bytes[50..54], b"data");
     assert_eq!(u32_at(54), 64);
 }
+
+#[test]
+fn default_dither_preserves_saturation_for_both_signs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clips.wav");
+    for (encoding, step) in [
+        (WavEncoding::Int16, 1.0 / 32768.0),
+        (WavEncoding::Int24, 1.0 / 8388608.0),
+    ] {
+        let report = export_wav(&path, WavOptions::new(48_000, 2, encoding), |writer| {
+            writer.write(&[-1.5, 1.5].repeat(256))
+        })
+        .unwrap();
+        assert_eq!(report.clipped_samples, 512);
+        decode_file(&path, |_, samples| {
+            assert!(
+                samples
+                    .chunks_exact(2)
+                    .all(|pair| pair == [-1.0, 1.0 - step])
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+}
