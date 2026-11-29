@@ -42,3 +42,10 @@ Effect chain edits retain stable instance IDs and use zero-based processing slot
 
 - Branch `codex/c1-media-export`, stacked on 17. Implementation `492d40e` in xyn-media and Cargo.lock. Streaming Rubato conversion supplies project-rate samples. Atomic WAV export supports 16-bit, 24-bit and float32, with optional digital-silence tail, default TPDF for integer output and a full-scale overage report.
 - Rust 1.99.1 passed formatting, Clippy with warnings denied and 33 locked workspace tests. The separate compressed FFmpeg fixture passed. Rubato 0.16.2 and num-integer offer MIT-compatible terms. Pending: Claude runs scripts/check and opens the stacked draft PR.
+
+### Chain 19 done
+
+- Branch `codex/c1-midi-file`, stacked on 18 at `c03dea5`. Implementation `f3fce96` in the independent xyn-midi-file crate and Cargo.lock.
+- Imports SMF types 0 and 1 and exports type 1. Per-track notes, tempos and meters use 960 PPQ. Endpoint rounding is nearest with ties up. Overlaps pair FIFO per channel and pitch. Export rejects nested same-key intervals that cannot round-trip under FIFO. The strict Midly parser and file, track and event limits cover invalid and excessive running status.
+- Rust 1.99.1 passed formatting, Clippy with warnings denied, locked workspace build, and 37 locked workspace tests. The separate compressed FFmpeg fixture passed. Midly 0.5.3 carries the Unlicense.
+- Pending: Claude runs scripts/check and opens the stacked draft PR for architect review. Roll back by reverting the implementation commit. Chain 2 ends here.
