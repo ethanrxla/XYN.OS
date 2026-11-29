@@ -1,26 +1,42 @@
+mod audio;
+mod automation;
+mod mixer;
+mod timeline;
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use xyn_model::GainDb;
 use xyn_protocol::{
-    Command, Error, ErrorCode, InputPort, OutputPort, PluginInstance, RouteConnect,
+    Command, Error, ErrorCode, FxAdd, FxSetParam, InputPort, OutputPort, PluginInstance,
+    RouteConnect, SendAdd, SourceTrackKind, TrackClone, TrackSet,
 };
+
+pub(crate) const MAX_LABEL_CHARS: usize = 128;
 
 const MAX_TRACKS: usize = 128;
 const MAX_EFFECTS_PER_TRACK: usize = 32;
 const MAX_ROUTES: usize = 512;
-const MAX_PARAMETERS_PER_EFFECT: usize = 128;
+pub(crate) const MAX_PARAMETERS_PER_EFFECT: usize = 128;
 
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Project {
     tracks: BTreeMap<String, Track>,
+    patterns: BTreeMap<String, timeline::Pattern>,
+    clips: BTreeMap<String, timeline::Clip>,
     routes: BTreeMap<String, RouteConnect>,
+    sends: BTreeMap<String, SendAdd>,
+    assets: BTreeMap<String, audio::Asset>,
+    audio_clips: BTreeMap<String, audio::AudioClip>,
+    tempo_map: xyn_protocol::TempoMap,
+    automation_lanes: BTreeMap<String, automation::Lane>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Track {
+    kind: TrackKind,
     name: String,
     armed: bool,
     gain_db: f32,
@@ -28,8 +44,45 @@ struct Track {
     effect_chain: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+enum TrackKind {
+    Audio,
+    Instrument,
+    Bus,
+    Master,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self {
+            tracks: BTreeMap::from([(
+                mixer::DEFAULT_MASTER_ID.into(),
+                Track::new("Master", TrackKind::Master),
+            )]),
+            patterns: BTreeMap::new(),
+            clips: BTreeMap::new(),
+            routes: BTreeMap::new(),
+            sends: BTreeMap::new(),
+            assets: BTreeMap::new(),
+            audio_clips: BTreeMap::new(),
+            tempo_map: xyn_protocol::TempoMap::default(),
+            automation_lanes: BTreeMap::new(),
+        }
+    }
+}
+
+impl From<SourceTrackKind> for TrackKind {
+    fn from(kind: SourceTrackKind) -> Self {
+        match kind {
+            SourceTrackKind::Audio => Self::Audio,
+            SourceTrackKind::Instrument => Self::Instrument,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Effect {
     plugin_id: String,
     bypass: bool,
@@ -40,6 +93,7 @@ pub(crate) fn error(code: ErrorCode, message: impl Into<String>) -> Error {
     Error {
         code,
         message: message.into(),
+        cycle_path: Vec::new(),
     }
 }
 
@@ -47,10 +101,13 @@ fn invalid(message: &str) -> Error {
     error(ErrorCode::InvalidArgument, message)
 }
 
-fn validate_label(label: &str) -> Result<(), Error> {
-    if label.trim().is_empty() || label.len() > 128 || label.chars().any(char::is_control) {
+pub(crate) fn validate_label(label: &str) -> Result<(), Error> {
+    if label.trim().is_empty()
+        || label.chars().count() > MAX_LABEL_CHARS
+        || label.chars().any(char::is_control)
+    {
         return Err(invalid(
-            "expected a nonempty label of at most 128 bytes without control characters",
+            "expected a nonempty label of at most 128 characters without control characters",
         ));
     }
     Ok(())
@@ -79,32 +136,82 @@ fn require_space(count: usize, limit: usize) -> Result<(), Error> {
 }
 
 impl Project {
+    /// O(tracks) to find the validated project's single master.
+    pub(crate) fn master_track_id(&self) -> &str {
+        self.tracks
+            .iter()
+            .find(|(_, track)| track.kind == TrackKind::Master)
+            .expect("validated project has a master")
+            .0
+    }
+
+    /// O(tracks) in the worst case, on the control thread.
+    pub(crate) fn has_armed_track(&self) -> bool {
+        self.tracks.values().any(|track| track.armed)
+    }
+
     /// Stage a validated mutation on the control thread. Effect chain edits take
     /// O(effects) time, plus O(routes) to check removal or O(tracks log effects)
     /// to check instance uniqueness on insertion. Route cycle detection takes
     /// O((tracks + routes) log tracks) time and O(tracks + routes) temporary space.
     pub(crate) fn apply(&mut self, command: &Command) -> Result<(), Error> {
         match command {
-            Command::ProjectGet(_) | Command::FxParameters(_) => {}
+            Command::ProjectGet(_)
+            | Command::MixerLatency(_)
+            | Command::ProjectSave(_)
+            | Command::ProjectOpen(_)
+            | Command::ProjectUndo(_)
+            | Command::ProjectRedo(_)
+            | Command::ProjectTransaction(_)
+            | Command::FxParameters(_)
+            | Command::TransportPlay(_)
+            | Command::TransportStop(_)
+            | Command::TransportRecord(_)
+            | Command::TransportSeek(_)
+            | Command::TransportSetTempo(_) => {}
             Command::TrackCreate(args) => {
-                validate_id(&args.track_id)?;
-                validate_label(&args.name)?;
-                if self.tracks.contains_key(&args.track_id) {
-                    return Err(invalid("track ID already exists"));
+                self.add_track(&args.track_id, &args.name, args.kind.into())?;
+            }
+            Command::BusCreate(args) => {
+                self.add_track(&args.track_id, &args.name, TrackKind::Bus)?
+            }
+            Command::SendAdd(args) => self.add_send(args)?,
+            Command::SendSet(args) => self.set_send(args)?,
+            Command::SendRemove(args) => {
+                if self.sends.remove(&args.send_id).is_none() {
+                    return Err(error(ErrorCode::NotFound, "send not found"));
                 }
-                require_space(self.tracks.len(), MAX_TRACKS)?;
-                self.tracks.insert(
-                    args.track_id.clone(),
-                    Track {
-                        name: args.name.clone(),
-                        armed: false,
-                        gain_db: GainDb::UNITY.db(),
-                        effects: BTreeMap::new(),
-                        effect_chain: Vec::new(),
-                    },
-                );
+            }
+            Command::TrackClone(args) => self.clone_track(args)?,
+            Command::TrackRemove(args) => {
+                if self.track_mut(&args.track_id)?.kind == TrackKind::Master {
+                    return Err(invalid("the master track cannot be removed"));
+                }
+                if self.sends.values().any(|send| {
+                    send.source_track_id == args.track_id || send.target_bus_id == args.track_id
+                }) {
+                    return Err(invalid(
+                        "remove incoming and outgoing sends before removing the track",
+                    ));
+                }
+                if self.routes.values().any(|route| destination_track(&route.destination) == args.track_id
+                    || matches!(&route.source, OutputPort::Track { track_id, .. } if track_id == &args.track_id))
+                {
+                    return Err(invalid("disconnect incoming and outgoing routes before removing the track"));
+                }
+                self.tracks.remove(&args.track_id);
+                self.remove_track_lanes(&args.track_id);
+                self.clips.retain(|_, clip| clip.track_id != args.track_id);
+                self.audio_clips
+                    .retain(|_, clip| clip.track_id != args.track_id);
             }
             Command::TrackSet(args) => {
+                if let Some(gesture) = &args.gesture_id {
+                    validate_label(gesture)?;
+                    if args.arm.is_some() {
+                        return Err(invalid("gain gestures cannot change arm state"));
+                    }
+                }
                 let track = self.track_mut(&args.track_id)?;
                 if args.arm.is_none() && args.gain_db.is_none() {
                     return Err(invalid("supply arm or gainDb"));
@@ -115,6 +222,9 @@ impl Project {
                         .db();
                 }
                 if let Some(armed) = args.arm {
+                    if armed && matches!(track.kind, TrackKind::Bus | TrackKind::Master) {
+                        return Err(invalid("only audio and instrument tracks can be armed"));
+                    }
                     track.armed = armed;
                 }
             }
@@ -178,9 +288,19 @@ impl Project {
                 let track = self.track_mut(&args.track_id)?;
                 track.effects.remove(&args.instance_id);
                 track.effect_chain.retain(|id| id != &args.instance_id);
+                self.remove_instance_lanes(&args.instance_id);
+            }
+            Command::FxSetParamValue(_) => {
+                return Err(error(
+                    ErrorCode::Unsupported,
+                    "display parameter values must be normalized before applying",
+                ));
             }
             Command::FxSetParam(args) => {
                 validate_label(&args.parameter_id)?;
+                if let Some(gesture) = &args.gesture_id {
+                    validate_label(gesture)?;
+                }
                 if !(0.0..=1.0).contains(&args.value) {
                     return Err(invalid("parameter value must be in 0–1"));
                 }
@@ -198,6 +318,21 @@ impl Project {
                 self.validate_route(route)?;
                 self.routes.insert(route.route_id.clone(), route.clone());
             }
+            Command::PatternCreate(args) => self.create_pattern(args)?,
+            Command::PatternSetSteps(args) => self.set_pattern_steps(args)?,
+            Command::PatternSetNotes(args) => self.set_pattern_notes(args)?,
+            Command::ClipPlace(args) => self.place_clip(args)?,
+            Command::AssetRegister(args) => self.register_asset(args)?,
+            Command::AudioClipPlace(args) => self.place_audio(args)?,
+            Command::AudioClipTrim(args) => self.trim_audio(args)?,
+            Command::AudioClipSplit(args) => self.split_audio(args)?,
+            Command::AudioClipFade(args) => self.fade_audio(args)?,
+            Command::AutomationSetPoints(args) => self.set_automation(args)?,
+            Command::AutomationClear(args) => self.clear_automation(&args.target)?,
+            Command::TempoMapSet(args) => {
+                self.tempo_map.clone_from(&args.points);
+                self.validate_clip_ranges(None)?;
+            }
             Command::RouteDisconnect(args) => {
                 if self.routes.remove(&args.route_id).is_none() {
                     return Err(error(ErrorCode::NotFound, "route not found"));
@@ -207,19 +342,183 @@ impl Project {
         Ok(())
     }
 
-    pub(crate) fn require_instance(&self, instance: &PluginInstance) -> Result<(), Error> {
+    /// Register a validated track in O(log tracks).
+    fn add_track(&mut self, id: &str, name: &str, kind: TrackKind) -> Result<(), Error> {
+        validate_id(id)?;
+        validate_label(name)?;
+        if self.tracks.contains_key(id) {
+            return Err(invalid("track ID already exists"));
+        }
+        require_space(self.tracks.len(), MAX_TRACKS + 1)?;
+        self.tracks.insert(id.into(), Track::new(name, kind));
+        Ok(())
+    }
+
+    /// O(effects + routes) to select source data, plus the cost of adding each
+    /// copied effect and validating each outgoing route on the staged project.
+    fn clone_track(&mut self, args: &TrackClone) -> Result<(), Error> {
+        let source = self
+            .tracks
+            .get(&args.source_track_id)
+            .ok_or_else(|| error(ErrorCode::NotFound, "source track not found"))?;
+        if source.kind == TrackKind::Master {
+            return Err(invalid("the master track cannot be cloned"));
+        }
+        let kind = source.kind;
+        let exclusions: BTreeSet<_> = args.except_instance_ids.iter().collect();
+        if exclusions.len() != args.except_instance_ids.len()
+            || exclusions
+                .iter()
+                .any(|id| !source.effects.contains_key(*id))
+        {
+            return Err(invalid("exclusions must identify distinct source effects"));
+        }
+        let retained = source
+            .effect_chain
+            .iter()
+            .filter(|id| !exclusions.contains(id));
+        if args.instance_ids.len() != source.effects.len() - exclusions.len() {
+            return Err(invalid("supply one new instance ID per retained effect"));
+        }
+        let mut effects = Vec::new();
+        for id in retained {
+            let new_id = args
+                .instance_ids
+                .get(id)
+                .ok_or_else(|| invalid("retained effect has no new instance ID"))?;
+            validate_id(new_id)?;
+            effects.push((new_id.clone(), source.effects[id].clone()));
+        }
+
+        let mut outgoing = Vec::new();
+        for route in self.routes.values() {
+            if let OutputPort::Track { track_id, channel } = &route.source
+                && track_id == &args.source_track_id
+            {
+                let route_id = args
+                    .route_ids
+                    .get(&route.route_id)
+                    .ok_or_else(|| invalid("outgoing route has no new route ID"))?;
+                outgoing.push(RouteConnect {
+                    route_id: route_id.clone(),
+                    source: OutputPort::Track {
+                        track_id: args.new_track_id.clone(),
+                        channel: *channel,
+                    },
+                    destination: route.destination.clone(),
+                });
+            }
+        }
+        if outgoing.len() != args.route_ids.len() {
+            return Err(invalid("supply new route IDs only for outgoing routes"));
+        }
+
+        let gain = source.gain_db;
+        let name = args.name.as_ref().unwrap_or(&source.name).clone();
+        self.add_track(&args.new_track_id, &name, kind)?;
+        for (id, effect) in effects {
+            self.apply(&Command::FxAdd(xyn_protocol::FxAdd {
+                track_id: args.new_track_id.clone(),
+                instance_id: id.clone(),
+                plugin_id: effect.plugin_id.clone(),
+                slot: None,
+            }))?;
+            *self.track_mut(&args.new_track_id)?.effect_mut(&id)? = effect;
+        }
+        self.track_mut(&args.new_track_id)?.gain_db = gain;
+        self.copy_automation(
+            &args.source_track_id,
+            &args.new_track_id,
+            &args.instance_ids,
+        )?;
+        for route in outgoing {
+            self.apply(&Command::RouteConnect(route))?;
+        }
+        Ok(())
+    }
+
+    /// Validate a checkpoint through the live edit rules, in O(model size + the
+    /// sum of edit validation costs). Routes are checked after tracks and effects.
+    pub(crate) fn validate_checkpoint(self) -> Result<Self, Error> {
         if self
             .tracks
-            .get(&instance.track_id)
-            .is_some_and(|track| track.effects.contains_key(&instance.instance_id))
+            .values()
+            .filter(|track| track.kind == TrackKind::Master)
+            .count()
+            != 1
         {
-            Ok(())
-        } else {
-            Err(error(
-                ErrorCode::NotFound,
-                "plugin instance not found on track",
-            ))
+            return Err(invalid("project must contain exactly one master track"));
         }
+        let mut checked = Self::default();
+        checked.tracks.clear();
+        for (track_id, track) in self.tracks {
+            checked.add_track(&track_id, &track.name, track.kind)?;
+            checked.apply(&Command::TrackSet(TrackSet {
+                track_id: track_id.clone(),
+                arm: Some(track.armed),
+                gain_db: Some(track.gain_db),
+                gesture_id: None,
+            }))?;
+            let mut effects = track.effects;
+            for instance_id in track.effect_chain {
+                let effect = effects.remove(&instance_id).ok_or_else(|| {
+                    invalid("effect chain contains a duplicate or unknown instance")
+                })?;
+                checked.apply(&Command::FxAdd(FxAdd {
+                    track_id: track_id.clone(),
+                    instance_id: instance_id.clone(),
+                    plugin_id: effect.plugin_id,
+                    slot: None,
+                }))?;
+                for (parameter_id, value) in effect.parameters {
+                    checked.apply(&Command::FxSetParam(FxSetParam {
+                        track_id: track_id.clone(),
+                        instance_id: instance_id.clone(),
+                        parameter_id,
+                        value,
+                        gesture_id: None,
+                    }))?;
+                }
+                checked
+                    .track_mut(&track_id)?
+                    .effect_mut(&instance_id)?
+                    .bypass = effect.bypass;
+            }
+            if !effects.is_empty() {
+                return Err(invalid("effect is missing from the checkpoint chain"));
+            }
+        }
+        for (key, route) in self.routes {
+            if key != route.route_id {
+                return Err(invalid("route key does not match its ID"));
+            }
+            checked.apply(&Command::RouteConnect(route))?;
+        }
+        for (key, send) in self.sends {
+            if key != send.send_id {
+                return Err(invalid("send key does not match its ID"));
+            }
+            checked.add_send(&send)?;
+        }
+        checked.tempo_map = self.tempo_map;
+        checked.restore_timeline(self.patterns, self.clips)?;
+        checked.restore_audio(self.assets, self.audio_clips)?;
+        checked.restore_automation(self.automation_lanes)?;
+        Ok(checked)
+    }
+
+    pub(crate) fn require_instance(&self, instance: &PluginInstance) -> Result<(), Error> {
+        self.plugin_id(&instance.track_id, &instance.instance_id)
+            .map(|_| ())
+    }
+
+    /// Resolve the owning track and instance in O(log tracks + log effects).
+    pub(crate) fn plugin_id(&self, track_id: &str, instance_id: &str) -> Result<&str, Error> {
+        self.tracks
+            .get(track_id)
+            .and_then(|track| track.effects.get(instance_id))
+            .map(|effect| effect.plugin_id.as_str())
+            .ok_or_else(|| error(ErrorCode::NotFound, "plugin instance not found on track"))
     }
 
     fn track_mut(&mut self, id: &str) -> Result<&mut Track, Error> {
@@ -255,44 +554,25 @@ impl Project {
         match &route.source {
             OutputPort::Device { device_id, .. } => validate_label(device_id),
             OutputPort::Track { track_id, .. } => {
-                if !self.tracks.contains_key(track_id) {
-                    return Err(error(ErrorCode::NotFound, "source track not found"));
-                }
-                if self.reaches(destination, track_id) {
-                    return Err(invalid("route would introduce a track cycle"));
-                }
-                Ok(())
+                self.validate_source(track_id)?;
+                self.reject_cycle(track_id, destination, None)
             }
         }
-    }
-
-    fn reaches(&self, from: &str, target: &str) -> bool {
-        let mut edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for route in self.routes.values() {
-            if let OutputPort::Track { track_id, .. } = &route.source {
-                edges
-                    .entry(track_id)
-                    .or_default()
-                    .push(destination_track(&route.destination));
-            }
-        }
-        let mut pending = vec![from];
-        let mut visited = BTreeSet::new();
-        while let Some(track) = pending.pop() {
-            if track == target {
-                return true;
-            }
-            if visited.insert(track)
-                && let Some(next) = edges.get(track)
-            {
-                pending.extend(next);
-            }
-        }
-        false
     }
 }
 
 impl Track {
+    fn new(name: &str, kind: TrackKind) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+            armed: false,
+            gain_db: GainDb::UNITY.db(),
+            effects: BTreeMap::new(),
+            effect_chain: Vec::new(),
+        }
+    }
+
     fn effect_mut(&mut self, id: &str) -> Result<&mut Effect, Error> {
         self.effects
             .get_mut(id)

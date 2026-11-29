@@ -1,0 +1,190 @@
+use std::{
+    fs,
+    io::Write,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+};
+
+use serde_json::{Value, json};
+use xyn_control::{
+    EngineControl, Session,
+    storage::RootedProjectStore,
+    unix::{LocalListener, serve_client},
+};
+use xyn_protocol::{Command as Edit, Error, Response, Status, tool_request};
+
+const TRACK_ID: &str = "00000000-0000-4000-8000-000000000001";
+
+struct MockEngine;
+
+impl EngineControl for MockEngine {
+    fn apply(&mut self, _: &Edit) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn apply_transaction(&mut self, _: &[Edit]) -> Result<(), (Option<usize>, Error)> {
+        Ok(())
+    }
+
+    fn restore_project(&mut self, _: &Value) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn success(output: Output) -> Response {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn file_and_inline_scripts_share_live_state_and_repl_history_routes() {
+    let dir = Scratch(std::env::temp_dir().join(format!("xyn-cli-{}", std::process::id())));
+    let listener = LocalListener::bind(&dir.0).unwrap();
+    let socket = listener.path().to_owned();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let project = dir.0.join("legacy.json");
+    fs::write(&project, json!({"schemaVersion":1,"project":{
+        "tracks":{(TRACK_ID):{"name":"Master","armed":false,"gainDb":0,"effects":{},"effectChain":[]}},
+        "routes":{}
+    }}).to_string()).unwrap();
+    let store = RootedProjectStore::new(&dir.0).unwrap();
+    let server = thread::spawn(move || {
+        let mut session = Session::new(MockEngine).with_project_store(store);
+        let initial = session.dispatch(tool_request(
+            "seed".into(),
+            "project.open".into(),
+            json!({"path":"legacy.json","readOnly":false}),
+            None,
+        ));
+        assert_eq!(initial.status, Status::Applied);
+        loop {
+            let stream = listener.accept().unwrap();
+            if stopped.load(Ordering::Acquire) {
+                break;
+            }
+            serve_client(stream, &mut session).unwrap();
+        }
+    });
+
+    let bindings = dir.0.join("bindings.json");
+    fs::write(
+        &bindings,
+        json!({
+            "channels": {"2": TRACK_ID},
+            "plugins": {"egg": {"pluginId": "fixture:prism-eq"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let file = dir.0.join("edit.xyn");
+    fs::write(&file, "ch2 vol -6\nch2 add egg\n").unwrap();
+    let xyn = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xyn"));
+        command
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--bindings")
+            .arg(&bindings);
+        command
+    };
+
+    let applied = success(xyn().arg("run").arg(&file).output().unwrap());
+    assert_eq!(applied.revision, 2);
+    let snapshot = success(xyn().arg("get").output().unwrap());
+    let result = snapshot.result.unwrap();
+    assert_eq!(result["tracks"][TRACK_ID]["gainDb"], -6.0);
+    let instance = result["tracks"][TRACK_ID]["effectChain"][0]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        result["tracks"][TRACK_ID]["effects"][instance]["pluginId"],
+        "fixture:prism-eq"
+    );
+    assert_eq!(result["undoDepth"], 1);
+
+    let inline = success(
+        xyn()
+            .args(["-c", r#""Master".insert(egg)"#])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(inline.revision, 3);
+    let reserved = xyn()
+        .args(["-c", "let master = channel2\nmaster.insert(egg)"])
+        .output()
+        .unwrap();
+    assert!(!reserved.status.success());
+    assert!(String::from_utf8_lossy(&reserved.stderr).contains("-c:1:1: alias shadows"));
+    let unchanged = success(xyn().arg("get").output().unwrap());
+    assert_eq!(unchanged.revision, 3);
+
+    let master = success(xyn().args(["-c", "master.insert(egg)"]).output().unwrap());
+    assert_eq!(master.revision, 4);
+    let after = success(xyn().arg("get").output().unwrap()).result.unwrap();
+    let master_id = after["masterTrackId"].as_str().unwrap();
+    assert_ne!(master_id, TRACK_ID);
+    assert_eq!(
+        after["tracks"][TRACK_ID]["effectChain"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        after["tracks"][master_id]["effectChain"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let invalid = xyn()
+        .args(["-c", "# éclair\n  ch7 vol -6"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("-c:2:3:"));
+
+    let mut repl = xyn()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    repl.stdin
+        .take()
+        .unwrap()
+        .write_all(b":undo\n:redo\n:undo\n:undo\n:quit\n")
+        .unwrap();
+    let output = repl.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    let snapshot = success(xyn().arg("get").output().unwrap());
+    assert_eq!(snapshot.revision, 8);
+    let result = snapshot.result.unwrap();
+    assert_eq!(result["tracks"][TRACK_ID]["effectChain"], json!([instance]));
+    assert_eq!(result["redoDepth"], 2);
+    stop.store(true, Ordering::Release);
+    UnixStream::connect(&socket).unwrap();
+    server.join().unwrap();
+}
