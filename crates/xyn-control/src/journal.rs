@@ -1,0 +1,324 @@
+//! Data-only recovery records, written and replayed on the control thread.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use xyn_protocol::{
+    Command, Error, ErrorCode, MAX_TRANSACTION_COMMANDS, TransactionCommand, tool_request,
+};
+
+use crate::{
+    project::{Project, error},
+    session::check_snapshot,
+    storage::{MAX_JOURNAL_BYTES, ProjectFileAccess},
+};
+
+const MAX_RECORDS: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CheckpointId {
+    revision: u64,
+    checksum: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Record<P> {
+    checkpoint: CheckpointId,
+    previous_revision: u64,
+    revision: u64,
+    edit: Edit<P>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum Edit<P> {
+    Commands { commands: Vec<TransactionCommand> },
+    Undo { project: P },
+    Redo { project: P },
+}
+
+#[derive(Debug)]
+pub(crate) struct Journal {
+    checkpoint: CheckpointId,
+    revision: u64,
+    bytes: usize,
+    records: usize,
+    write_failed: bool,
+}
+
+pub(crate) struct Recovery {
+    pub project: Project,
+    pub journal: Journal,
+    pub warning: Option<String>,
+    pub trim_tail: bool,
+}
+
+impl Journal {
+    /// O(checkpoint bytes) to bind future records to the exact checkpoint.
+    pub fn for_checkpoint(bytes: &[u8], revision: u64) -> Self {
+        Self {
+            checkpoint: CheckpointId {
+                revision,
+                checksum: checksum(bytes),
+            },
+            revision,
+            bytes: 0,
+            records: 0,
+            write_failed: false,
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn record_count(&self) -> usize {
+        self.records
+    }
+
+    pub fn valid_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub fn mark_write_failed(&mut self) {
+        self.write_failed = true;
+    }
+
+    /// O(edit bytes) plus one bounded checksum and serialization. Run before engine apply.
+    pub fn prepare(&self, revision: u64, edit: Edit<&Value>) -> Result<Vec<u8>, Error> {
+        if self.write_failed {
+            return Err(error(
+                ErrorCode::IoError,
+                "journal unavailable; save the project before editing again",
+            ));
+        }
+        if self.records == MAX_RECORDS {
+            return Err(journal_full());
+        }
+        let json = serde_json::to_vec(&Record {
+            checkpoint: self.checkpoint,
+            previous_revision: self.revision,
+            revision,
+            edit,
+        })
+        .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
+        let mut bytes = format!("{:08x} ", checksum(&json)).into_bytes();
+        bytes.extend(json);
+        bytes.push(b'\n');
+        if self.bytes + bytes.len() > MAX_JOURNAL_BYTES {
+            return Err(journal_full());
+        }
+        Ok(bytes)
+    }
+
+    /// O(record bytes) plus a synchronous storage flush, after the engine applies the edit.
+    pub fn append(
+        &mut self,
+        files: &dyn ProjectFileAccess,
+        revision: u64,
+        bytes: &[u8],
+    ) -> Result<(), std::io::Error> {
+        if let Err(err) = files.append_journal(self.bytes, bytes) {
+            self.mark_write_failed();
+            return Err(err);
+        }
+        self.revision = revision;
+        self.bytes += bytes.len();
+        self.records += 1;
+        Ok(())
+    }
+
+    /// Replay a validated prefix in O(bytes + sum of model validation costs).
+    pub fn recover(mut self, mut project: Project, bytes: &[u8]) -> Recovery {
+        let mut warning = None;
+        let mut trim_tail = false;
+        for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+            let parsed = if self.bytes + line.len() > MAX_JOURNAL_BYTES
+                || self.records == MAX_RECORDS
+            {
+                Err("journal limit exceeded".to_owned())
+            } else {
+                decode_line(line).and_then(|record| {
+                    if self.bytes == 0
+                        && record.checkpoint != self.checkpoint
+                        && !covered_by_checkpoint(
+                            bytes,
+                            record.checkpoint,
+                            self.checkpoint.revision,
+                        )
+                    {
+                        self.mark_write_failed();
+                        return Err(
+                            "records belong to a different checkpoint; journal preserved".into(),
+                        );
+                    }
+                    self.replay_record(&project, record)
+                })
+            };
+            match parsed {
+                Ok((updated, revision)) => {
+                    project = updated;
+                    self.revision = revision;
+                    self.bytes += line.len();
+                    self.records += 1;
+                }
+                Err(reason) => {
+                    warning = Some(format!(
+                        "journal recovery stopped at byte {}: {reason}",
+                        self.bytes
+                    ));
+                    trim_tail = !self.write_failed;
+                    break;
+                }
+            }
+        }
+        Recovery {
+            project,
+            journal: self,
+            warning,
+            trim_tail,
+        }
+    }
+
+    fn replay_record(
+        &self,
+        project: &Project,
+        record: Record<Value>,
+    ) -> Result<(Project, u64), String> {
+        if record.checkpoint != self.checkpoint {
+            return Err("record belongs to a different checkpoint".into());
+        }
+        if record.previous_revision != self.revision || record.revision <= self.revision {
+            return Err("revision chain is broken".into());
+        }
+        let staged = match record.edit {
+            Edit::Commands { commands } => replay_edits(project, commands),
+            Edit::Undo { project } | Edit::Redo { project } => {
+                serde_json::from_value::<Project>(project)
+                    .map_err(|_| error(ErrorCode::LoadFailed, "invalid history snapshot"))
+                    .and_then(Project::validate_checkpoint)
+            }
+        }
+        .map_err(|err| format!("invalid model edit: {}", err.message))?;
+        check_snapshot(&staged).map_err(|err| err.message)?;
+        Ok((staged, record.revision))
+    }
+}
+
+/// O(journal bytes). A durable checkpoint may already cover the old journal
+/// after a crash between rename and clearing it.
+fn covered_by_checkpoint(bytes: &[u8], old: CheckpointId, saved_revision: u64) -> bool {
+    if bytes.len() > MAX_JOURNAL_BYTES || old.revision >= saved_revision {
+        return false;
+    }
+    let mut previous = old.revision;
+    for (index, line) in bytes.split_inclusive(|&byte| byte == b'\n').enumerate() {
+        let Ok(record) = decode_line(line) else {
+            return false;
+        };
+        if index >= MAX_RECORDS
+            || record.checkpoint != old
+            || record.previous_revision != previous
+            || record.revision <= previous
+            || record.revision > saved_revision
+        {
+            return false;
+        }
+        previous = record.revision;
+    }
+    true
+}
+
+/// O(record bytes). Verify raw bytes before deserializing.
+fn decode_line(line: &[u8]) -> Result<Record<Value>, String> {
+    let line = line.strip_suffix(b"\n").ok_or("incomplete record")?;
+    let (sum, body) = line.split_at_checked(9).ok_or("missing checksum")?;
+    let sum = sum.strip_suffix(b" ").ok_or("invalid checksum separator")?;
+    let sum = std::str::from_utf8(sum)
+        .ok()
+        .and_then(|sum| u32::from_str_radix(sum, 16).ok())
+        .ok_or("invalid checksum")?;
+    if checksum(body) != sum {
+        return Err("checksum mismatch".into());
+    }
+    serde_json::from_slice(body).map_err(|_| "invalid record structure".into())
+}
+
+fn replay_edits(project: &Project, commands: Vec<TransactionCommand>) -> Result<Project, Error> {
+    if commands.is_empty() || commands.len() > MAX_TRANSACTION_COMMANDS {
+        return Err(error(
+            ErrorCode::InvalidArgument,
+            "invalid journal edit count",
+        ));
+    }
+    let mut staged = project.clone();
+    for entry in commands {
+        let request = tool_request(String::new(), entry.command, entry.args, None);
+        let command = Command::decode(&request)?;
+        if !command.is_reversible() {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "journal contains a non-edit route",
+            ));
+        }
+        staged.apply(&command)?;
+    }
+    Ok(staged)
+}
+
+fn journal_full() -> Error {
+    error(
+        ErrorCode::ResourceLimit,
+        "journal is full; save the project before editing again",
+    )
+}
+
+/// CRC-32/ISO-HDLC over exact record bytes, for detection of accidental corruption.
+fn checksum(bytes: &[u8]) -> u32 {
+    let mut crc = !0_u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn checksummed_record_cannot_invoke_file_or_transport_routes() {
+        let initial = Journal::for_checkpoint(b"test checkpoint", 0);
+        for (command, args) in [
+            ("project.open", json!({"path":"never-read.json"})),
+            ("transport.record", json!({})),
+        ] {
+            let bytes = initial
+                .prepare(
+                    1,
+                    Edit::Commands {
+                        commands: vec![TransactionCommand {
+                            command: command.into(),
+                            args,
+                        }],
+                    },
+                )
+                .unwrap();
+            let recovered =
+                Journal::for_checkpoint(b"test checkpoint", 0).recover(Project::default(), &bytes);
+            assert!(recovered.warning.unwrap().contains("non-edit route"));
+            assert!(recovered.trim_tail);
+            assert_eq!(recovered.journal.revision(), 0);
+        }
+    }
+
+    #[test]
+    fn checksum_matches_crc32_check_vector() {
+        assert_eq!(checksum(b"123456789"), 0xcbf4_3926);
+    }
+}

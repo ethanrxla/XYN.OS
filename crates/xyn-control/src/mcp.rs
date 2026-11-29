@@ -247,8 +247,9 @@ fn tool(route: &str) -> Value {
             json!(["bpm"]),
         ),
         "project.open" => (
-            "Open a file from the configured project root",
-            json!({"path": {"type": "string", "minLength": 1}}),
+            "Open and recover a project from the configured root",
+            json!({"path": {"type": "string", "minLength": 1}, "readOnly":{"type":"boolean"},
+                "takeOverStaleLock":{"type":"boolean"}}),
             json!(["path"]),
         ),
         "project.undo" => ("Undo the last reversible edit", json!({}), json!([])),

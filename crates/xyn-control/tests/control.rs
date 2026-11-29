@@ -380,7 +380,7 @@ impl TestDirectory {
 
 impl Drop for TestDirectory {
     fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.0);
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -1077,7 +1077,7 @@ fn project_checkpoint_roundtrips_model_and_clears_history_after_restore() {
         0o600
     );
     let document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(document["schemaVersion"], 3);
+    assert_eq!(document["schemaVersion"], 4);
     assert!(document["project"].get("undoDepth").is_none());
 
     applied(invoke(&mut session, "undo", "project.undo", json!({})), 8);
@@ -1110,7 +1110,7 @@ fn project_checkpoint_roundtrips_model_and_clears_history_after_restore() {
         .result
         .unwrap();
     assert_eq!(reopened["tracks"], saved["tracks"]);
-    assert_eq!(reopened["routes"], saved["routes"]);
+    assert_eq!(reopened["routes"], edited["routes"]);
     assert_eq!(reopened["undoDepth"], 0);
     assert_eq!(reopened["redoDepth"], 0);
     assert_eq!(
@@ -1118,7 +1118,6 @@ fn project_checkpoint_roundtrips_model_and_clears_history_after_restore() {
         reopened["tracks"]
     );
     fs::remove_file(file).unwrap();
-    fs::remove_dir(projects).unwrap();
 }
 
 #[test]
@@ -1155,7 +1154,7 @@ fn invalid_project_files_and_path_escapes_leave_the_session_untouched() {
     let bad_file = directory.0.join("invalid.json");
     for (case, bytes, code) in [
         ("malformed", b"{".as_slice(), ErrorCode::LoadFailed),
-        ("future", br#"{"schemaVersion":4,"project":{}}"#.as_slice(), ErrorCode::Unsupported),
+        ("future", br#"{"schemaVersion":5,"project":{}}"#.as_slice(), ErrorCode::Unsupported),
         ("invalid-id", br#"{"schemaVersion":2,"project":{"tracks":{"invalid":{"name":"Track","gainDb":0,"armed":false,"effects":{},"effectChain":[]}},"routes":{},"patterns":{},"clips":{}}}"#.as_slice(), ErrorCode::LoadFailed),
     ] {
         fs::write(&bad_file, bytes).unwrap();
@@ -1291,12 +1290,16 @@ fn kick_pattern_and_clips_survive_undo_and_project_roundtrip() {
         call("project.open", json!({"path":"kick.json"})),
         revision + 2,
     );
-    assert_eq!(timeline(call("project.get", json!({}))), expected);
-    fs::remove_file(root.0.join("kick.json")).unwrap();
+    let reopened = timeline(call("project.get", json!({})));
+    assert_eq!(reopened["patterns"], expected["patterns"]);
+    assert_eq!(reopened["clips"], json!({}));
+    let saved: Value =
+        serde_json::from_slice(&fs::read(root.0.join("kick.json")).unwrap()).unwrap();
+    assert_eq!(saved["project"]["clips"], expected["clips"]);
 }
 
 #[test]
-fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v3() {
+fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v4() {
     use xyn_control::storage::RootedProjectStore;
 
     let root = TestDirectory::new();
@@ -1337,7 +1340,7 @@ fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v3() {
         1,
     );
     let migrated: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(migrated["schemaVersion"], 3);
+    assert_eq!(migrated["schemaVersion"], 4);
     assert_eq!(migrated["project"]["clips"], json!({}));
     fs::remove_file(file).unwrap();
 }
@@ -2041,7 +2044,7 @@ fn mixer_schema_two_migration_preserves_ids_and_roundtrips_sends() {
     );
     let document: Value =
         serde_json::from_slice(&fs::read(directory.0.join("v3.json")).unwrap()).unwrap();
-    assert_eq!(document["schemaVersion"], 3);
+    assert_eq!(document["schemaVersion"], 4);
     applied(
         invoke(
             &mut session,
@@ -2058,6 +2061,7 @@ fn mixer_schema_two_migration_preserves_ids_and_roundtrips_sends() {
     let reopened = invoke(&mut session, "opened-mixer", "project.get", json!({}))
         .result
         .unwrap();
-    assert_eq!(reopened["sends"], document["project"]["sends"]);
+    assert_eq!(document["project"]["sends"][ROUTE_A]["targetBusId"], BASS);
+    assert_eq!(reopened["sends"], json!({}));
     assert_eq!(reopened["tracks"], document["project"]["tracks"]);
 }

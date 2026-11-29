@@ -4,13 +4,14 @@ use xyn_protocol::{Error, ErrorCode, MAX_MESSAGE_BYTES};
 
 use crate::project::{Project, error};
 
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CheckpointRef<'a> {
     schema_version: u32,
     project: &'a Project,
+    revision: u64,
 }
 
 #[derive(Deserialize)]
@@ -18,13 +19,15 @@ struct CheckpointRef<'a> {
 struct Checkpoint {
     schema_version: u32,
     project: Value,
+    revision: Option<u64>,
 }
 
 /// O(model size) serialization. Store only project data, without session history.
-pub(crate) fn encode(project: &Project) -> Result<Vec<u8>, Error> {
+pub(crate) fn encode(project: &Project, revision: u64) -> Result<Vec<u8>, Error> {
     let bytes = serde_json::to_vec(&CheckpointRef {
         schema_version: SCHEMA_VERSION,
         project,
+        revision,
     })
     .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
     check_size(&bytes)?;
@@ -32,7 +35,7 @@ pub(crate) fn encode(project: &Project) -> Result<Vec<u8>, Error> {
 }
 
 /// O(file size) decoding plus model validation before an engine restore is attempted.
-pub(crate) fn decode(bytes: &[u8]) -> Result<Project, Error> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<(Project, u64), Error> {
     check_size(bytes)?;
     let mut checkpoint: Checkpoint = serde_json::from_slice(bytes).map_err(load_error)?;
     if !matches!(checkpoint.schema_version, 1..=SCHEMA_VERSION) {
@@ -44,12 +47,23 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Project, Error> {
             ),
         ));
     }
-    if checkpoint.schema_version < SCHEMA_VERSION {
+    if checkpoint.schema_version < 3 {
         migrate_mixer(&mut checkpoint.project, checkpoint.schema_version)?;
     }
+    let revision = match (checkpoint.schema_version, checkpoint.revision) {
+        (SCHEMA_VERSION, Some(revision)) => revision,
+        (1..=3, None) => 0,
+        _ => {
+            return Err(error(
+                ErrorCode::LoadFailed,
+                "invalid checkpoint revision for schema version",
+            ));
+        }
+    };
     let project: Project = serde_json::from_value(checkpoint.project).map_err(load_error)?;
     project
         .validate_checkpoint()
+        .map(|project| (project, revision))
         .map_err(|err| error(ErrorCode::LoadFailed, err.message))
 }
 

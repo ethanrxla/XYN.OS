@@ -4,15 +4,16 @@ use std::io;
 use serde_json::Value;
 use xyn_protocol::{
     API_VERSION, Command, Error, ErrorCode, MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS,
-    PluginInstance, PluginManifest, PluginParameter, Request, Response, Status, Transaction,
-    TransactionCommand, TransportCommand, TransportState, tool_request,
+    PluginInstance, PluginManifest, PluginParameter, ProjectOpen, Request, Response, Status,
+    Transaction, TransactionCommand, TransportCommand, TransportState, tool_request,
 };
 
 use crate::checkpoint;
 use crate::history::{Gesture, History};
+use crate::journal::{Edit, Journal};
 use crate::manifests::Manifests;
 use crate::project::{MAX_LABEL_CHARS, Project, error};
-use crate::storage::{ProjectStore, validate_path};
+use crate::storage::{ProjectFileAccess, ProjectStore, validate_path};
 
 const MAX_ERROR_MESSAGE_BYTES: usize = 512;
 const RECEIPTS: usize = 128;
@@ -75,12 +76,21 @@ pub trait EngineControl {
     }
 }
 
+#[derive(Debug)]
+struct ActiveFile {
+    path: String,
+    read_only: bool,
+    files: Box<dyn ProjectFileAccess>,
+    journal: Option<Journal>,
+}
+
 /// The single writer for one active project and its versioned Control API.
 #[derive(Debug)]
 pub struct Session<E> {
     engine: E,
     project: Project,
     store: Option<Box<dyn ProjectStore>>,
+    active_file: Option<ActiveFile>,
     manifests: Manifests,
     revision: u64,
     history: History,
@@ -94,6 +104,7 @@ impl<E: EngineControl> Session<E> {
             engine,
             project: Project::default(),
             store: None,
+            active_file: None,
             manifests: Manifests::default(),
             revision: 0,
             history: History::default(),
@@ -226,57 +237,59 @@ impl<E: EngineControl> Session<E> {
         }
 
         if let Command::ProjectSave(file) = command {
-            validate_path(&file.path).map_err(|err| file_error(err, ErrorCode::IoError))?;
-            let bytes = checkpoint::encode(&self.project)?;
-            self.project_store()?
-                .write_atomic(&file.path, &bytes)
-                .map_err(|err| file_error(err, ErrorCode::IoError))?;
-            return Ok(None);
+            self.require_writer()?;
+            return self.with_project_file(
+                &file.path,
+                false,
+                false,
+                ErrorCode::IoError,
+                Self::save_project,
+            );
         }
 
         let next = self
             .revision
             .checked_add(1)
             .ok_or_else(|| error(ErrorCode::ResourceLimit, "project revision exhausted"))?;
+        if let Command::ProjectOpen(file) = command {
+            return self.open_project(file, next);
+        }
         if let Some(action) = command.transport() {
-            if action == TransportCommand::Record && !self.project.has_armed_track() {
-                return Err(error(
-                    ErrorCode::InvalidArgument,
-                    "arm a track before recording",
-                ));
+            if action == TransportCommand::Record {
+                self.require_writer()?;
+                if !self.project.has_armed_track() {
+                    return Err(error(
+                        ErrorCode::InvalidArgument,
+                        "arm a track before recording",
+                    ));
+                }
             }
             let acknowledged = self.engine.transport(action)?;
             self.transport = acknowledged;
             self.revision = next;
             return Ok(Some(serde_json::json!(acknowledged)));
         }
-        if let Command::ProjectOpen(file) = command {
-            validate_path(&file.path).map_err(|err| file_error(err, ErrorCode::LoadFailed))?;
-            let bytes = self
-                .project_store()?
-                .read(&file.path)
-                .map_err(|err| file_error(err, ErrorCode::LoadFailed))?;
-            let staged = checkpoint::decode(&bytes)?;
-            check_snapshot(&staged)?;
-            self.engine.restore_project(&project_payload(&staged)?)?;
-            self.project = staged;
-            self.history = History::default();
-            self.revision = next;
-            return Ok(None);
-        }
+        self.require_writer()?;
         if matches!(command, Command::ProjectUndo(_) | Command::ProjectRedo(_)) {
             let undo = matches!(command, Command::ProjectUndo(_));
             let target = self
                 .history
                 .target(undo)
                 .ok_or_else(|| error(ErrorCode::NotFound, "history is empty"))?;
-            self.engine.restore_project(&project_payload(target)?)?;
+            let payload = project_payload(target)?;
+            let edit = if undo {
+                Edit::Undo { project: &payload }
+            } else {
+                Edit::Redo { project: &payload }
+            };
+            let record = self.prepare_journal(next, edit)?;
+            self.engine.restore_project(&payload)?;
             self.history.apply(undo, &mut self.project);
-            self.revision = next;
-            return Ok(None);
+            return Ok(self.finish_journal(next, record));
         }
         if let Command::ProjectTransaction(transaction) = command {
             let (staged, commands) = self.stage_transaction(request, transaction)?;
+            let record = self.prepare_commands(next, &commands)?;
             self.engine
                 .apply_transaction(&commands)
                 .map_err(|(index, err)| match index {
@@ -284,8 +297,7 @@ impl<E: EngineControl> Session<E> {
                     None => err,
                 })?;
             self.commit_edit(staged, None);
-            self.revision = next;
-            return Ok(None);
+            return Ok(self.finish_journal(next, record));
         }
         let normalized = if let Command::FxSetParamValue(args) = command {
             Some(self.manifests.normalize(&self.project, args)?)
@@ -296,10 +308,188 @@ impl<E: EngineControl> Session<E> {
         let mut staged = self.project.clone();
         staged.apply(command)?;
         check_snapshot(&staged)?;
+        let record = self.prepare_commands(next, std::slice::from_ref(command))?;
         self.engine.apply(command)?;
         self.commit_edit(staged, Gesture::from_command(command));
+        Ok(self.finish_journal(next, record))
+    }
+
+    /// O(checkpoint model + journal replay). Restore the engine once, after replay.
+    fn open_project(&mut self, options: &ProjectOpen, next: u64) -> Result<Option<Value>, Error> {
+        if options.read_only && options.take_over_stale_lock {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "readOnly cannot take over a writer lock",
+            ));
+        }
+        self.with_project_file(
+            &options.path,
+            options.read_only,
+            options.take_over_stale_lock,
+            ErrorCode::LoadFailed,
+            |session, active| {
+                let (checkpoint, bytes) = active.read_recovery_input()?;
+                let (project, revision) = checkpoint::decode(&checkpoint)?;
+                let recovered =
+                    Journal::for_checkpoint(&checkpoint, revision).recover(project, &bytes);
+                check_snapshot(&recovered.project)?;
+                session
+                    .engine
+                    .restore_project(&project_payload(&recovered.project)?)?;
+                let mut journal = recovered.journal;
+                let mut warning = recovered.warning;
+                if recovered.trim_tail
+                    && !active.read_only
+                    && let Err(err) = active.files.truncate_journal(journal.valid_bytes())
+                {
+                    journal.mark_write_failed();
+                    warning =
+                        warning.map(|warning| format!("{warning}; could not trim journal: {err}"));
+                }
+                let count = journal.record_count();
+                session.project = recovered.project;
+                session.history = History::default();
+                session.revision = next.max(journal.revision());
+                active.journal = Some(journal);
+
+                if count == 0 && warning.is_none() && !active.read_only {
+                    return Ok(None);
+                }
+                Ok(Some(serde_json::json!({
+                    "readOnly": active.read_only,
+                    "recoveredEdits": count,
+                    "journalWarning": warning,
+                })))
+            },
+        )
+    }
+
+    /// O(project size) serialization and an atomic replacement, before clearing the journal.
+    fn save_project(&mut self, active: &mut ActiveFile) -> Result<Option<Value>, Error> {
+        if active.journal.is_none()
+            && !active
+                .files
+                .read_journal()
+                .map_err(|err| file_error(err, ErrorCode::IoError))?
+                .is_empty()
+        {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "destination has a journal; recover it or save to another path",
+            ));
+        }
+        let bytes = checkpoint::encode(&self.project, self.revision)?;
+        if let Err(err) = active.files.replace_checkpoint(&bytes) {
+            // A directory sync failure may follow a successful rename. Do not
+            // append against a checkpoint whose committed identity is uncertain.
+            if let Some(journal) = &mut active.journal {
+                journal.mark_write_failed();
+            }
+            return Err(file_error(err, ErrorCode::IoError));
+        }
+
+        let mut journal = Journal::for_checkpoint(&bytes, self.revision);
+        let result = if let Err(err) = active.files.truncate_journal(0) {
+            journal.mark_write_failed();
+            Some(journal_warning(format!(
+                "checkpoint saved; could not clear journal: {err}"
+            )))
+        } else {
+            None
+        };
+        active.journal = Some(journal);
+        Ok(result)
+    }
+
+    /// O(path length) to acquire a new handle. Keep the old handle until success.
+    fn with_project_file(
+        &mut self,
+        path: &str,
+        read_only: bool,
+        takeover: bool,
+        fallback: ErrorCode,
+        operation: impl FnOnce(&mut Self, &mut ActiveFile) -> Result<Option<Value>, Error>,
+    ) -> Result<Option<Value>, Error> {
+        validate_path(path).map_err(|err| file_error(err, fallback))?;
+        let reuse = self
+            .active_file
+            .as_ref()
+            .is_some_and(|file| file.path == path && file.read_only == read_only);
+        let mut file = if reuse {
+            self.active_file.take().expect("matching project handle")
+        } else {
+            let files = self
+                .project_store()?
+                .attach(path, read_only, takeover)
+                .map_err(|err| match err.kind() {
+                    io::ErrorKind::WouldBlock => error(ErrorCode::ProjectLocked, err.to_string()),
+                    io::ErrorKind::AlreadyExists => {
+                        error(ErrorCode::StaleProjectLock, err.to_string())
+                    }
+                    _ => file_error(err, fallback),
+                })?;
+            ActiveFile {
+                path: path.into(),
+                read_only,
+                files,
+                journal: None,
+            }
+        };
+        let result = operation(self, &mut file);
+        if result.is_ok() || reuse {
+            self.active_file = Some(file);
+        }
+        result
+    }
+
+    fn require_writer(&self) -> Result<(), Error> {
+        if self
+            .active_file
+            .as_ref()
+            .is_some_and(|active| active.read_only)
+        {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                "project is open read-only",
+            ));
+        }
+        Ok(())
+    }
+
+    /// O(command bytes), after route validation and parameter normalization.
+    fn prepare_commands(&self, next: u64, commands: &[Command]) -> Result<Option<Vec<u8>>, Error> {
+        if self.active_file.is_none() {
+            return Ok(None);
+        }
+        let commands = commands
+            .iter()
+            .map(Command::to_route)
+            .collect::<Result<_, _>>()
+            .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
+        self.prepare_journal(next, Edit::Commands { commands })
+    }
+
+    fn prepare_journal(&self, next: u64, edit: Edit<&Value>) -> Result<Option<Vec<u8>>, Error> {
+        self.active_file
+            .as_ref()
+            .and_then(|active| active.journal.as_ref())
+            .map(|journal| journal.prepare(next, edit))
+            .transpose()
+    }
+
+    /// O(record bytes) plus fsync. If storage fails after application, the live
+    /// project still advances and the caller receives a durability warning.
+    fn finish_journal(&mut self, next: u64, record: Option<Vec<u8>>) -> Option<Value> {
         self.revision = next;
-        Ok(None)
+        if let Some((active, bytes)) = self.active_file.as_mut().zip(record)
+            && let Some(journal) = &mut active.journal
+            && let Err(err) = journal.append(active.files.as_ref(), next, &bytes)
+        {
+            return Some(journal_warning(format!(
+                "edit applied but journal sync failed; save to keep the edit: {err}"
+            )));
+        }
+        None
     }
 
     /// O(1) project ownership transfer once validation and engine application finish.
@@ -354,28 +544,7 @@ impl<E: EngineControl> Session<E> {
                     .map_err(|err| indexed_error(index, err))?,
                 command => command,
             };
-            if !matches!(
-                command,
-                Command::TrackCreate(_)
-                    | Command::BusCreate(_)
-                    | Command::SendAdd(_)
-                    | Command::SendSet(_)
-                    | Command::SendRemove(_)
-                    | Command::TrackClone(_)
-                    | Command::TrackRemove(_)
-                    | Command::TrackSet(_)
-                    | Command::FxAdd(_)
-                    | Command::FxMove(_)
-                    | Command::FxBypass(_)
-                    | Command::FxRemove(_)
-                    | Command::FxSetParam(_)
-                    | Command::RouteConnect(_)
-                    | Command::RouteDisconnect(_)
-                    | Command::PatternCreate(_)
-                    | Command::PatternSetSteps(_)
-                    | Command::PatternSetNotes(_)
-                    | Command::ClipPlace(_)
-            ) {
+            if !command.is_reversible() {
                 return Err(indexed_error(
                     index,
                     error(
@@ -413,10 +582,34 @@ impl<E: EngineControl> Session<E> {
     }
 }
 
+impl ActiveFile {
+    /// Read a coherent checkpoint and journal pair. A read-only client may
+    /// race a cooperating writer's save, so verify the checkpoint again.
+    fn read_recovery_input(&self) -> Result<(Vec<u8>, Vec<u8>), Error> {
+        let map = |err| file_error(err, ErrorCode::LoadFailed);
+        for _ in 0..3 {
+            let checkpoint = self.files.read_checkpoint().map_err(map)?;
+            let journal = self.files.read_journal().map_err(map)?;
+            if !self.read_only || self.files.read_checkpoint().map_err(map)? == checkpoint {
+                return Ok((checkpoint, journal));
+            }
+        }
+        Err(error(
+            ErrorCode::LoadFailed,
+            "checkpoint changed during open; try again",
+        ))
+    }
+}
+
+fn journal_warning(message: String) -> Value {
+    serde_json::json!({"journalWarning": message})
+}
+
 fn file_error(err: io::Error, fallback: ErrorCode) -> Error {
     let code = match err.kind() {
         io::ErrorKind::PermissionDenied => ErrorCode::PermissionDenied,
         io::ErrorKind::NotFound => ErrorCode::NotFound,
+        io::ErrorKind::Unsupported => ErrorCode::Unsupported,
         _ => fallback,
     };
     error(code, err.to_string())
@@ -429,7 +622,7 @@ fn indexed_error(index: usize, err: Error) -> Error {
     }
 }
 
-fn check_snapshot(staged: &Project) -> Result<(), Error> {
+pub(crate) fn check_snapshot(staged: &Project) -> Result<(), Error> {
     // Keep an accepted project small enough to retrieve as a single native response.
     let mut payload = project_payload(staged)?;
     // Reserve the worst wire width for every derived sample count. The engine can

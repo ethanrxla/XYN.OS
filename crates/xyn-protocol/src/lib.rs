@@ -55,6 +55,8 @@ pub enum ErrorCode {
     PermissionDenied,
     RtBusy,
     LoadFailed,
+    ProjectLocked,
+    StaleProjectLock,
     ResourceLimit,
     IoError,
 }
