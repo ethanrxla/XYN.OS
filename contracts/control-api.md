@@ -581,7 +581,9 @@ and atomically replace the checkpoint using the journal protocol. Register
 assets relative to the configured project root, including with a bundle open.
 Schema 11 marks these links with `rootRelative: true`; existing bundle
 assets without a marker keep their bundle-relative paths. A save-as copies
-both types of asset into its new bundle.
+both types of asset into its new bundle. The asset retains its earliest
+known `originalPath` across exports so XynScript can select it by that
+path, the stored path or SHA-256.
 
 `project.snapshot.create` takes a plain `name` and stores the checkpoint,
 revision and Unix timestamp in an immutable named copy. `project.snapshot.list`

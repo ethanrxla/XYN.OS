@@ -576,3 +576,43 @@ fn a_track_named_notes_keeps_ordinary_member_calls() {
         1
     );
 }
+
+#[test]
+fn a_reopened_bundle_keeps_the_original_sample_selector() {
+    use xyn_control::storage::RootedProjectStore;
+    let folder = std::env::temp_dir().join(format!("xyn-script-bundle-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("kick.raw"), b"data").unwrap();
+    let hash = "3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7";
+    let (session, bindings) = setup();
+    let mut session = session.with_project_store(RootedProjectStore::new(&folder).unwrap());
+    for (id, command, args) in [
+        (
+            "asset",
+            "asset.register",
+            json!({"sha256":hash,"path":"kick.raw","sampleRate":48000,"frames":256}),
+        ),
+        ("export", "project.saveAs", json!({"path":"Song.xyn"})),
+        ("reopen", "project.open", json!({"path":"Song.xyn"})),
+        ("reexport", "project.saveAs", json!({"path":"Copy.xyn"})),
+        ("reopen-copy", "project.open", json!({"path":"Copy.xyn"})),
+    ] {
+        let reply = direct(&mut session, id, command, args);
+        assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    }
+    std::fs::remove_file(folder.join("kick.raw")).unwrap();
+    let before = snapshot(&mut session);
+    let source = r#"sample("kick.raw").place(Kick, 0samples, 0samples, 240samples)"#;
+    let lowered = lower(source, &before, &bindings, "lay-sample".into(), || {
+        uuid(101)
+    });
+    let result = lowered.map(|request| session.dispatch(request));
+    drop(session);
+    std::fs::remove_dir_all(folder).unwrap();
+    let reply = result.unwrap();
+    assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    assert_eq!(
+        before.result.unwrap()["assets"][hash]["path"],
+        format!("assets/{hash}")
+    );
+}

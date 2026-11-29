@@ -165,8 +165,10 @@ struct Snapshot {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AssetPath {
     path: String,
+    original_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

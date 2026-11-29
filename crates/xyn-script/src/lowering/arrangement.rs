@@ -72,11 +72,11 @@ impl<F: FnMut() -> String> Planner<'_, F> {
             }
             "place" => {
                 let asset = selector(object, "sample")?;
-                let mut matches = self
-                    .model
-                    .assets
-                    .iter()
-                    .filter(|(hash, entry)| hash.as_str() == asset || entry.path == asset);
+                let mut matches = self.model.assets.iter().filter(|(hash, entry)| {
+                    hash.as_str() == asset
+                        || entry.path == asset
+                        || entry.original_path.as_deref() == Some(asset)
+                });
                 let (hash, _) = matches
                     .next()
                     .ok_or_else(|| at(object.span, "unknown registered sample"))?;

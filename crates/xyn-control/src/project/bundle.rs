@@ -11,8 +11,13 @@ impl Project {
             .iter_mut()
             .map(|(hash, asset)| {
                 let source = rooted_asset_path(base, &asset.path, asset.root_relative);
+                let portable_path = format!("assets/{hash}");
+                if asset.original_path.is_none() && asset.path != portable_path {
+                    asset.original_path = Some(std::mem::replace(&mut asset.path, portable_path));
+                } else {
+                    asset.path = portable_path;
+                }
                 asset.root_relative = false;
-                asset.path = format!("assets/{hash}");
                 BundleAsset {
                     sha256: hash.clone(),
                     source,
