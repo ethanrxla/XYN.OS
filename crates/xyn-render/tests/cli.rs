@@ -260,3 +260,16 @@ fn output_and_report_cannot_overwrite_inputs() {
     assert_eq!(fs::read(&fixture.plan).unwrap(), bytes);
     assert_eq!(fs::read(&fixture.source).unwrap(), source);
 }
+
+#[test]
+fn master_id_defaults_but_track_ids_are_required() {
+    let fixture = Fixture::new(480, 0.125);
+    let mut doc = fixture.document();
+    doc["master"] = json!({"gain":0.5});
+    fixture.set_document(doc.clone());
+    ok(fixture.command(&["--format", "32"]));
+    assert_eq!(fixture.report()["samplePeak"], 0.0625);
+    doc["tracks"][0].as_object_mut().unwrap().remove("id");
+    fixture.set_document(doc);
+    fails(fixture.command(&[]), "track requires an id");
+}

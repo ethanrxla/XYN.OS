@@ -40,7 +40,7 @@ struct Asset {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Channel {
-    id: String,
+    id: Option<String>,
     #[serde(default)]
     kind: Kind,
     #[serde(default)]
@@ -151,9 +151,14 @@ enum Insert {
 }
 
 impl Channel {
-    fn into_track(self, master: bool) -> Track {
-        Track {
-            id: self.id,
+    fn into_track(self, master: bool) -> Result<Track> {
+        let id = match self.id {
+            Some(id) => id,
+            None if master => "master".into(),
+            None => return Err("track requires an id".into()),
+        };
+        Ok(Track {
+            id,
             clips: self
                 .clips
                 .into_iter()
@@ -199,7 +204,7 @@ impl Channel {
                     }
                 })
                 .collect(),
-        }
+        })
     }
 }
 
@@ -243,9 +248,9 @@ pub(super) fn load(path: &Path) -> Result<(RenderPlan, Vec<PathBuf>)> {
         .tracks
         .into_iter()
         .map(|track| track.into_track(false))
-        .collect();
+        .collect::<Result<_>>()?;
     if let Some(master) = document.master {
-        plan.master = master.into_track(true);
+        plan.master = master.into_track(true)?;
     }
     Ok((plan, inputs))
 }
