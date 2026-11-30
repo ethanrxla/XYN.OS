@@ -261,6 +261,10 @@ pub(crate) fn prepare(plan: RenderPlan, stem_ids: &[String]) -> Result<Renderer,
     }
 
     let count = tracks.len();
+    // Every local source frame reaches the output after the master's
+    // compensated latency, and the output stops at length_frames, so
+    // instrument fade-outs end where the audible programme does.
+    let audible_frames = length_frames.saturating_sub(latencies[master]);
     let context = NodeContext {
         latencies: &latencies,
         solos: &solos,
@@ -284,7 +288,7 @@ pub(crate) fn prepare(plan: RenderPlan, stem_ids: &[String]) -> Result<Renderer,
                     InstrumentPlayer::prepare(
                         instrument,
                         tempo.as_ref().expect("instrument tempo"),
-                        length_frames,
+                        audible_frames,
                     )
                     .map_err(|reason| Error::InvalidInstrument {
                         id: track.id.clone(),

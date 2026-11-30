@@ -217,13 +217,33 @@ fn write_fixture(path: &Path, spec: &Spec, expected: Option<&str>) -> Result<Man
     // Stage both files before serializing publication with other generators.
     rustix::fs::flock(&directory, rustix::fs::FlockOperation::LockExclusive)
         .map_err(io::Error::from)?;
-    json.persist(manifest_path(path)).map_err(|err| err.error)?;
+    let manifest_path = manifest_path(path);
+    // A folder at either destination fails its rename after the manifest
+    // has been replaced, so refuse one before publishing anything.
+    for destination in [path, &manifest_path] {
+        if names_folder(destination)? {
+            return Err(Error::Invalid("fixture destination is a directory"));
+        }
+    }
+    json.persist(&manifest_path).map_err(|err| err.error)?;
     output
         .into_temp_path()
         .persist(path)
         .map_err(|err| err.error)?;
     directory.sync_all()?;
     Ok(manifest)
+}
+
+fn names_folder(path: &Path) -> io::Result<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    if path.as_os_str().as_bytes().ends_with(b"/") {
+        return Ok(true);
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 struct Signal<'a> {

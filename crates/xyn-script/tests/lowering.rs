@@ -616,3 +616,28 @@ fn a_reopened_bundle_keeps_the_original_sample_selector() {
         format!("assets/{hash}")
     );
 }
+
+#[test]
+fn loop_set_takes_bare_and_quoted_booleans() {
+    let (mut session, bindings) = setup();
+    for (source, enabled) in [
+        ("loop.set(0, 3840, true)", true),
+        ("loop.set(0, 3840, false)", false),
+        ("loop.set(0, 1920, \"true\")", true),
+    ] {
+        let request = script(source, &snapshot(&mut session), &bindings, source);
+        assert_eq!(request.command, "project.transaction", "{source}");
+        let edit = &request.args["commands"][0];
+        assert_eq!(edit.to_string().matches("loop.set").count(), 1, "{edit}");
+        assert_eq!(
+            edit.pointer("/args/enabled"),
+            Some(&json!(enabled)),
+            "{edit}"
+        );
+        assert_eq!(
+            session.dispatch(request).status,
+            Status::Applied,
+            "{source}"
+        );
+    }
+}

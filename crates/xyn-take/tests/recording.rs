@@ -378,3 +378,63 @@ fn a_waveform_cache_failure_keeps_the_published_take() {
     assert_eq!(reader.snapshot().info().frames, 256);
     assert_eq!(fs::read(cache).unwrap(), b"unrelated");
 }
+
+/// Child half of the crash test below: record a gap, then enough audio for
+/// the 64 KiB PCM buffer to flush on its own, and exit without running any
+/// destructor or reaching the next checkpoint.
+#[test]
+fn crash_child_after_pcm_flush() {
+    let Some(root) = std::env::var_os("XYN_TAKE_CRASH_ROOT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let options = TakeOptions {
+        commit_interval: Duration::from_secs(3600),
+        ..TakeOptions::default()
+    };
+    let (mut input, writer) = TakeWriter::start(&root, "crash.wav", options).unwrap();
+    let audio = staged_audio(&root);
+    let header = fs::metadata(&audio).unwrap().len();
+    assert_eq!(input.xrun(480), EventStatus::Accepted);
+    let block = [0.25_f32; 2 * 256];
+    for _ in 0..33 {
+        while input.push(&block) == PushStatus::Dropped {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::metadata(&audio).unwrap().len() <= header {
+        assert!(Instant::now() < deadline, "PCM buffer never flushed");
+        thread::sleep(Duration::from_millis(1));
+    }
+    std::mem::forget((input, writer));
+    std::process::abort();
+}
+
+#[test]
+fn a_gap_survives_a_crash_after_later_pcm_reaches_disk() {
+    let root = tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "crash_child_after_pcm_flush", "--nocapture"])
+        .env("XYN_TAKE_CRASH_ROOT", root.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!status.success(), "child should abort, not exit cleanly");
+
+    let report = salvage(root.path()).unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    let [take] = report.recovered.as_slice() else {
+        panic!("{report:?}")
+    };
+    assert!(take.frames >= 8_192, "{} frames recovered", take.frames);
+    assert_eq!(
+        take.discontinuities,
+        [Discontinuity {
+            position: 0,
+            missing_frames: 480,
+            kind: DiscontinuityKind::Xrun,
+        }]
+    );
+}

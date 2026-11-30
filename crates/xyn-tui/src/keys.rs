@@ -96,7 +96,7 @@ fn key_code(name: &str) -> Option<KeyCode> {
         _ => {
             let mut chars = name.chars();
             let ch = chars.next()?;
-            (chars.next().is_none() && !ch.is_control() && !ch.is_whitespace())
+            (chars.next().is_none() && !ch.is_control() && (ch == ' ' || !ch.is_whitespace()))
                 .then_some(KeyCode::Char(ch))
         }
     }
@@ -109,4 +109,11 @@ fn collision_names_both_actions() {
         .unwrap()
         .to_string();
     assert_eq!(err, "key a conflicts between mute and arm");
+}
+
+#[test]
+fn a_literal_space_binds_like_the_named_key() {
+    let keys = Keys::new(BTreeMap::from([("step.toggle".into(), " ".into())])).unwrap();
+    assert_eq!(keys.action(KeyCode::Char(' ')), Some("step.toggle"));
+    assert!(key_code("\t").is_none());
 }

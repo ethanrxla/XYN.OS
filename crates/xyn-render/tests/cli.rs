@@ -265,6 +265,27 @@ fn output_and_report_cannot_overwrite_inputs() {
 }
 
 #[test]
+fn a_folder_output_leaves_the_report_and_plan_untouched() {
+    let mut fixture = Fixture::new(480, 0.125);
+    ok(fixture.command(&[]));
+    let report = fs::read(fixture.report_path()).unwrap();
+    fs::remove_file(&fixture.output).unwrap();
+    fs::create_dir(&fixture.output).unwrap();
+    fails(fixture.command(&[]), "path conflict");
+    assert_eq!(fs::read(fixture.report_path()).unwrap(), report);
+
+    // A directory-form output whose report path would be the plan.
+    let folder = fixture.plan.parent().unwrap().to_owned();
+    let plan = folder.join(".json");
+    fs::rename(&fixture.plan, &plan).unwrap();
+    fixture.plan = plan;
+    let bytes = fs::read(&fixture.plan).unwrap();
+    fixture.output = PathBuf::from(format!("{}/", folder.display()));
+    fails(fixture.command(&[]), "collides");
+    assert_eq!(fs::read(&fixture.plan).unwrap(), bytes);
+}
+
+#[test]
 fn master_id_defaults_but_track_ids_are_required() {
     let fixture = Fixture::new(480, 0.125);
     let mut doc = fixture.document();
@@ -699,4 +720,173 @@ fn instrument_fades_automation_and_pre_fader_sends_use_the_render_graph() {
     fixture.set_document(plan);
     fails(fixture.command(&["--format", "32"]), "invalid MIDI channel");
     assert_eq!(fs::read(&fixture.output).unwrap(), original);
+}
+
+#[test]
+fn a_sampler_fade_out_ends_on_the_last_frame_despite_compensated_latency() {
+    let fixture = Fixture::new(256, 0.125);
+    export_wav(
+        &fixture.source,
+        WavOptions::new(RATE, 1, WavEncoding::Float32),
+        |wav| wav.write(&[0.25; 256]),
+    )
+    .unwrap();
+    let mut plan = json!({
+        "schemaVersion":1, "sampleRate":RATE, "lengthFrames":128,
+        "sources":{"sample":{"path":"source.wav","sha256":hash_file(&fixture.source).unwrap().to_string()}},
+        "tracks":[
+            {"id":"instrument","kind":"instrument",
+             "inserts":[{"kind":"delay","samples":32}],
+             "instrument":{
+                "zones":[{"source":"sample"}],
+                "events":[{"kind":"noteOn","tick":0,"channel":0,"key":60,"velocity":127}],
+                "fadeOut":{"frames":16,"curve":"linear"}
+             }}
+        ]
+    });
+    fixture.set_document(plan.clone());
+    ok(fixture.command(&["--format", "32"]));
+    let samples = render_pcm(&fixture.output);
+    let (frames, _) = samples.as_chunks::<2>();
+    assert_eq!(frames.len(), 128);
+    assert_eq!(frames[31], [0.0; 2]);
+    let sustained = frames[100];
+    assert!(sustained[0] > 0.0);
+    assert_eq!(frames[111], sustained);
+    assert!(frames[120][0] > 0.0 && frames[120][0] < sustained[0]);
+    assert_eq!(frames[127], [0.0; 2]);
+
+    // A fade longer than the audible span is refused.
+    plan["tracks"][0]["instrument"]["fadeOut"]["frames"] = json!(97);
+    fixture.set_document(plan);
+    fails(fixture.command(&["--format", "32"]), "fit the programme");
+}
+
+#[test]
+fn stem_replacement_refuses_a_separate_export_saved_inside_the_bundle() {
+    let mut fixture = stem_fixture();
+    let bundle = fixture.temp.path().join("bundle");
+    fixture.output = bundle.clone();
+    ok(fixture.command(&["--format", "32", "--stems", "a,bus/b"]));
+    fixture.output = bundle.join("reference.wav");
+    ok(fixture.command(&["--format", "32"]));
+    let before = directory_bytes(&bundle);
+    assert!(before.contains_key(std::ffi::OsStr::new("reference.wav.json")));
+
+    fixture.output = bundle.clone();
+    fails(
+        fixture.command(&["--format", "32", "--stems", "a,bus/b"]),
+        "path conflict",
+    );
+    assert_eq!(directory_bytes(&bundle), before);
+    let member: Value =
+        serde_json::from_slice(&fs::read(bundle.join("a.wav.json")).unwrap()).unwrap();
+    assert_eq!(member["ownership"]["kind"], "xyn-render.stem");
+}
+
+#[test]
+fn a_bundle_from_before_stem_markers_is_kept_and_named() {
+    let mut fixture = stem_fixture();
+    fixture.output = fixture.temp.path().join("bundle");
+    ok(fixture.command(&["--format", "32", "--stems", "a,bus/b"]));
+    for entry in fs::read_dir(&fixture.output).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            report["ownership"]["kind"] = json!("xyn-render.output");
+            fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
+        }
+    }
+    let before = directory_bytes(&fixture.output);
+    fails(
+        fixture.command(&["--format", "32", "--stems", "a,bus/b"]),
+        "export the stems to a new directory",
+    );
+    assert_eq!(directory_bytes(&fixture.output), before);
+}
+
+/// Rewrite the destination as a run killed between the report and WAV
+/// renames leaves it: a new report beside the WAV it replaces.
+fn interrupt_after_report_rename(fixture: &Fixture, previous: Option<String>) {
+    let mut report = fixture.report();
+    report["lengthFrames"] = json!(1);
+    report["ownership"]["wavSha256"] = json!("0".repeat(64));
+    match previous {
+        Some(hash) => report["ownership"]["previousWavSha256"] = json!(hash),
+        None => {
+            report["ownership"]
+                .as_object_mut()
+                .unwrap()
+                .remove("previousWavSha256");
+            fs::remove_file(&fixture.output).unwrap();
+        }
+    }
+    fs::write(fixture.report_path(), serde_json::to_vec(&report).unwrap()).unwrap();
+}
+
+#[test]
+fn a_restored_earlier_wav_is_not_replaced_after_a_completed_export() {
+    let fixture = Fixture::new(480, 0.125);
+    ok(fixture.command(&[]));
+    let first = fs::read(&fixture.output).unwrap();
+    let mut quieter = fixture.document();
+    quieter["tracks"][0]["gain"] = json!(0.5);
+    fixture.set_document(quieter);
+    ok(fixture.command(&[]));
+    assert!(
+        fixture.report()["ownership"]
+            .get("previousWavSha256")
+            .is_none()
+    );
+    fs::write(&fixture.output, &first).unwrap();
+    fails(fixture.command(&[]), "path conflict");
+    assert_eq!(fs::read(&fixture.output).unwrap(), first);
+}
+
+#[test]
+fn a_rerun_finishes_a_publication_interrupted_between_renames() {
+    let fixture = Fixture::new(480, 0.125);
+    ok(fixture.command(&[]));
+    let old = hash_file(&fixture.output).unwrap().to_string();
+    interrupt_after_report_rename(&fixture, Some(old));
+    ok(fixture.command(&[]));
+    let report = fixture.report();
+    assert_eq!(report["lengthFrames"], 480);
+    assert_eq!(
+        report["ownership"]["wavSha256"],
+        hash_file(&fixture.output).unwrap().to_string()
+    );
+
+    // A first export interrupted the same way leaves only its report.
+    interrupt_after_report_rename(&fixture, None);
+    ok(fixture.command(&[]));
+    assert_eq!(fixture.report()["lengthFrames"], 480);
+    assert!(fixture.output.is_file());
+
+    // A report that names neither the WAV nor what it replaced still guards it.
+    let mut report = fixture.report();
+    report["ownership"]["previousWavSha256"] = json!("1".repeat(64));
+    fs::write(fixture.report_path(), serde_json::to_vec(&report).unwrap()).unwrap();
+    fs::write(&fixture.output, b"edited elsewhere").unwrap();
+    fails(fixture.command(&[]), "path conflict");
+    assert_eq!(fs::read(&fixture.output).unwrap(), b"edited elsewhere");
+}
+
+#[test]
+fn a_clipping_render_reports_beside_an_unmarked_legacy_pair() {
+    let fixture = Fixture::new(480, 0.125);
+    fs::write(&fixture.output, b"legacy wav").unwrap();
+    fs::write(fixture.report_path(), b"{\"legacy\":true}").unwrap();
+    let mut clipped = fixture.document();
+    clipped["tracks"][0]["gain"] = json!(16.0);
+    fixture.set_document(clipped);
+    fails(fixture.command(&[]), "render clipped");
+    let rejected = fixture.output.with_extension("wav.rejected.json");
+    let report: Value = serde_json::from_slice(&fs::read(&rejected).unwrap()).unwrap();
+    assert_eq!(report["clipped"], true);
+    assert_eq!(fs::read(&fixture.output).unwrap(), b"legacy wav");
+    assert_eq!(
+        fs::read(fixture.report_path()).unwrap(),
+        b"{\"legacy\":true}"
+    );
 }

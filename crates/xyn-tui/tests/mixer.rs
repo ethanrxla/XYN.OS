@@ -86,7 +86,7 @@ fn mixer_socket_actions_match_the_same_native_edits() {
     let instance = with_insert["tracks"][TRACK]["effectChain"][0]
         .as_str()
         .unwrap();
-    mixer.apply(Action::Remove(1)).unwrap();
+    mixer.apply(mixer.removal(1).unwrap()).unwrap();
     mixer.apply(Action::Undo).unwrap();
     assert_eq!(state()["tracks"], with_insert["tracks"]);
     mixer.apply(Action::Redo).unwrap();
@@ -171,10 +171,41 @@ fn mixer_socket_actions_match_the_same_native_edits() {
             .apply(Action::Insert(format!("fixture:{slot}")))
             .unwrap();
     }
-    mixer.apply(Action::Remove(12)).unwrap();
+    mixer.apply(mixer.removal(12).unwrap()).unwrap();
     assert_eq!(
         mixer.tracks[TRACK].effects().last().unwrap().plugin_id,
         "fixture:11"
+    );
+
+    // The user picks slot 1, then another client moves slot 2 to the front
+    // before the removal reaches the service: the chosen effect goes.
+    let chain = |mixer: &Mixer| {
+        mixer.tracks[TRACK]
+            .effects()
+            .map(|effect| effect.plugin_id.clone())
+            .collect::<Vec<_>>()
+    };
+    let chosen = mixer.removal(1).unwrap();
+    let second = mixer.tracks[TRACK].effect_ids()[1].clone();
+    remote
+        .command(
+            "fx.move",
+            json!({"trackId":TRACK,"instanceId":second,"slot":0}),
+            None,
+        )
+        .unwrap();
+    mixer.refresh().unwrap();
+    assert_eq!(chain(&mixer)[..2], ["fixture:2", "fixture:1"]);
+    mixer.apply(chosen.clone()).unwrap();
+    assert_eq!(chain(&mixer)[0], "fixture:2");
+    assert!(!chain(&mixer).contains(&"fixture:1".to_string()));
+    // A target that has gone is refused rather than resolved to another slot.
+    assert!(
+        mixer
+            .apply(chosen)
+            .unwrap_err()
+            .to_string()
+            .contains("no longer on the track")
     );
 
     exit.store(true, Ordering::Release);

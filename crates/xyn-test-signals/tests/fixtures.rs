@@ -272,6 +272,39 @@ fn cli_regenerates_manifest_and_refuses_a_bad_hash_before_replacement() {
 }
 
 #[test]
+fn a_folder_destination_leaves_the_existing_manifest_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = dir.path().join("tone.wav");
+    let spec = wav(Audio::Silence, 480);
+    generate(&fixture, &spec).unwrap();
+    let manifest = fs::read(manifest_path(&fixture)).unwrap();
+    fs::remove_file(&fixture).unwrap();
+    fs::create_dir(&fixture).unwrap();
+    let recipe = dir.path().join("recipe.json");
+    fs::write(
+        &recipe,
+        serde_json::to_vec(&wav(Audio::PinkNoise, 480)).unwrap(),
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_xyn-signal"))
+        .arg(&recipe)
+        .arg(&fixture)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("is a directory"));
+    assert_eq!(fs::read(manifest_path(&fixture)).unwrap(), manifest);
+
+    // A directory-form path names no file either.
+    let folder = dir.path().join("folder.wav/");
+    assert!(matches!(
+        generate(&folder, &spec),
+        Err(Error::Invalid("fixture destination is a directory"))
+    ));
+    assert!(!dir.path().join("folder.wav").exists());
+}
+
+#[test]
 fn cli_rejects_fixture_and_sidecar_recipe_collisions() {
     let dir = tempfile::tempdir().unwrap();
     let data = serde_json::to_vec(&wav(Audio::Silence, 480)).unwrap();

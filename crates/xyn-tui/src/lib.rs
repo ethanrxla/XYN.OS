@@ -38,15 +38,24 @@ impl Track {
             .iter()
             .filter_map(|id| self.effects.get(id))
     }
+
+    /// Effect instance IDs in chain order.
+    pub fn effect_ids(&self) -> &[String] {
+        &self.effect_chain
+    }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Action {
     Gain(f32),
     ToggleMute,
     ToggleArm,
     Insert(String),
-    Remove(usize),
+    /// Remove one effect, named by IDs captured when the user chose it.
+    Remove {
+        track_id: String,
+        instance_id: String,
+    },
     Undo,
     Redo,
 }
@@ -111,11 +120,39 @@ impl Mixer {
             .min(self.tracks.len().saturating_sub(1));
     }
 
+    /// Capture the effect shown at a one-based slot of the selected track.
+    /// The removal keeps that target even if live updates reorder the chain
+    /// or change the selection before it is applied.
+    pub fn removal(&self, slot: usize) -> Result<Action> {
+        let (id, track) = self
+            .tracks
+            .iter()
+            .nth(self.selected)
+            .ok_or("select a track first")?;
+        removal(id, &track.effect_chain, slot)
+    }
+
     /// Send one revision-checked action, then display the service's current state.
     pub fn apply(&mut self, action: Action) -> Result<()> {
         let (route, args) = match action {
             Action::Undo => ("project.undo", json!({})),
             Action::Redo => ("project.redo", json!({})),
+            Action::Remove {
+                track_id,
+                instance_id,
+            } => {
+                if !self
+                    .tracks
+                    .get(&track_id)
+                    .is_some_and(|track| track.effect_chain.contains(&instance_id))
+                {
+                    return Err("that effect is no longer on the track; nothing was removed".into());
+                }
+                (
+                    "fx.remove",
+                    json!({"trackId":track_id,"instanceId":instance_id}),
+                )
+            }
             action => {
                 let (id, track) = self
                     .tracks
@@ -163,13 +200,20 @@ fn edit(id: &str, track: &Track, action: Action) -> Result<Option<(&'static str,
             "fx.add",
             json!({"trackId":id,"instanceId":fresh_id()?,"pluginId":plugin}),
         ),
-        Action::Remove(slot) => {
-            let instance = slot
-                .checked_sub(1)
-                .and_then(|index| track.effect_chain.get(index))
-                .ok_or("effect slot is out of range")?;
-            ("fx.remove", json!({"trackId":id,"instanceId":instance}))
+        Action::Remove { .. } | Action::Undo | Action::Redo => {
+            unreachable!("handled before selection")
         }
-        Action::Undo | Action::Redo => unreachable!("history is handled before selection"),
     }))
+}
+
+/// Resolve a one-based slot in a captured effect chain to a removal.
+pub fn removal(track_id: &str, chain: &[String], slot: usize) -> Result<Action> {
+    let instance_id = slot
+        .checked_sub(1)
+        .and_then(|index| chain.get(index))
+        .ok_or("effect slot is out of range")?;
+    Ok(Action::Remove {
+        track_id: track_id.to_owned(),
+        instance_id: instance_id.clone(),
+    })
 }

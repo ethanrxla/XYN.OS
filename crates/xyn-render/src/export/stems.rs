@@ -92,7 +92,7 @@ pub(super) fn run(
             .into());
         }
         encoder.set_tail(&mut report, selection);
-        report.ownership = Some(Ownership::for_wav(&path)?);
+        report.ownership = Some(Ownership::for_stem(&path)?);
         write_report(&bundle, &path, &report)?;
     }
 

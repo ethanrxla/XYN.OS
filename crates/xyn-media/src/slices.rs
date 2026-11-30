@@ -7,7 +7,8 @@ use crate::MAX_CHANNELS;
 /// Hann-window positive spectral flux of first-differenced PCM. The default window is 1,024
 /// frames with a 128-frame hop, 12-hop running mean, 3× adaptive
 /// threshold, 0.012 absolute floor and a 45 ms minimum gap. The first
-/// window primes the detector and incomplete trailing windows are skipped. The settings have been tested on generated
+/// window primes the detector, the last complete window is compared with its
+/// predecessor alone, and incomplete trailing windows are skipped. The settings have been tested on generated
 /// signals and have yet to be tuned on real drums.
 #[derive(Clone, Copy, Debug)]
 pub struct OnsetSettings {
@@ -91,7 +92,7 @@ pub fn detect_onsets(
         history,
         threshold_multiplier,
         minimum_flux,
-        minimum_gap,
+        minimum_gap: _,
     } = settings;
     if frames <= window {
         return Ok(Vec::new());
@@ -142,27 +143,7 @@ pub fn detect_onsets(
         let flux = difference * scale;
         if let Some((at, strength, threshold)) = candidate {
             if strength > preceding && strength >= flux && strength >= threshold {
-                let frame = strongest_edge(samples, channels, at, (at + window).min(frames));
-                let onset = Onset {
-                    frame,
-                    strength: strength.min(f64::from(f32::MAX)) as f32,
-                };
-                if let Some(prior) = onsets.last()
-                    && frame < prior.frame.saturating_add(minimum_gap)
-                {
-                    let previous = onsets
-                        .len()
-                        .checked_sub(2)
-                        .map(|index| onsets[index].frame.saturating_add(minimum_gap));
-                    let prior = onsets.last_mut().expect("existing onset");
-                    if strength > f64::from(prior.strength)
-                        && previous.is_none_or(|end| frame >= end)
-                    {
-                        *prior = onset;
-                    }
-                } else {
-                    onsets.push(onset);
-                }
+                record(&mut onsets, samples, channels, at, strength, &settings);
             }
             preceding = strength;
         }
@@ -182,7 +163,48 @@ pub fn detect_onsets(
         recent.push_back(flux);
         sum += flux;
     }
+    // The final complete window has no right-hand neighbour, so it peaks
+    // when it rises above its predecessor.
+    if let Some((at, strength, threshold)) = candidate
+        && strength > preceding
+        && strength >= threshold
+    {
+        record(&mut onsets, samples, channels, at, strength, &settings);
+    }
     Ok(onsets)
+}
+
+/// Refine a peak to its strongest edge and keep the stronger of two
+/// detections closer than the minimum gap. O(window × channels).
+fn record(
+    onsets: &mut Vec<Onset>,
+    samples: &[f32],
+    channels: usize,
+    at: usize,
+    strength: f64,
+    settings: &OnsetSettings,
+) {
+    let frames = samples.len() / channels;
+    let minimum_gap = settings.minimum_gap;
+    let frame = strongest_edge(samples, channels, at, (at + settings.window).min(frames));
+    let onset = Onset {
+        frame,
+        strength: strength.min(f64::from(f32::MAX)) as f32,
+    };
+    if let Some(prior) = onsets.last()
+        && frame < prior.frame.saturating_add(minimum_gap)
+    {
+        let previous = onsets
+            .len()
+            .checked_sub(2)
+            .map(|index| onsets[index].frame.saturating_add(minimum_gap));
+        let prior = onsets.last_mut().expect("existing onset");
+        if strength > f64::from(prior.strength) && previous.is_none_or(|end| frame >= end) {
+            *prior = onset;
+        }
+    } else {
+        onsets.push(onset);
+    }
 }
 
 fn strongest_edge(samples: &[f32], channels: usize, start: usize, end: usize) -> usize {
@@ -264,7 +286,12 @@ pub fn snap_slices(
             let mut current = sum(start);
             for frame in (lower..=start).rev() {
                 let previous = sum(frame - 1);
-                if current == 0.0 || previous.is_sign_positive() != current.is_sign_positive() {
+                // A zero carries a sign bit, so compare signs only between
+                // nonzero samples and let the next step land on the zero.
+                if current == 0.0
+                    || (previous != 0.0
+                        && previous.is_sign_positive() != current.is_sign_positive())
+                {
                     boundary = frame;
                     break;
                 }

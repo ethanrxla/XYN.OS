@@ -204,17 +204,19 @@ fn run_with_staging_limit(options: Options, stage_bytes: usize) -> Result<()> {
     let parent = plan::directory(&options.output);
     let report_path = publication::append(&options.output, ".json");
     let rejected_path = publication::append(&options.output, ".rejected.json");
-    let check = || -> Result<bool> {
+    let check_inputs = || {
         publication::check_inputs(
             parent,
             &[&options.output, &report_path, &rejected_path],
             &inputs,
-        )?;
-        publication::pair_exists(&options.output, &report_path)
+        )
     };
+    // Only input collisions stop a render early. Whether the WAV pair can be
+    // replaced matters only when publishing it: a clipping rejection writes
+    // its own sidecar and leaves any pair, owned or not, untouched.
     {
         let _directory = publication::lock(parent)?;
-        check()?;
+        check_inputs()?;
     }
     let staged_wav = NamedTempFile::new_in(parent)?.into_temp_path();
     let mut report = encoder.encode(&staged_wav, renderer.length_frames() != 0, |submit| {
@@ -224,15 +226,11 @@ fn run_with_staging_limit(options: Options, stage_bytes: usize) -> Result<()> {
     })?;
     encoder.set_tail(&mut report, &selection);
     let rejected = report.clipped && !options.allow_clip;
+    let directory = publication::lock(parent)?;
+    check_inputs()?;
     if rejected {
         report.kind = Some(REJECTED_REPORT_KIND);
-    } else {
-        report.ownership = Some(Ownership::for_wav(&staged_wav)?);
-    }
-    let staged_report = publication::write_report(parent, &report)?;
-    let directory = publication::lock(parent)?;
-    let existed = check()?;
-    if rejected {
+        let staged_report = publication::write_report(parent, &report)?;
         publication::publish_rejection(staged_report.path(), &rejected_path)?;
         directory.sync_all()?;
         return Err(format!(
@@ -243,12 +241,25 @@ fn run_with_staging_limit(options: Options, stage_bytes: usize) -> Result<()> {
         )
         .into());
     }
+    let existing = publication::pair_exists(&options.output, &report_path)?;
+    report.ownership = Some(Ownership::for_output(&staged_wav, existing.wav.clone())?);
+    let staged_report = publication::write_report(parent, &report)?;
+    // Once the WAV is in place the report drops the replaced WAV's hash.
+    // Stage that version now, so nothing is written after the swap.
+    let settled_report = match &mut report.ownership {
+        Some(ownership) if existing.wav.is_some() => {
+            ownership.settle();
+            Some(publication::write_report(parent, &report)?)
+        }
+        _ => None,
+    };
     publication::publish_pair(
         &staged_wav,
         &options.output,
         staged_report.path(),
         &report_path,
-        existed,
+        &existing,
+        settled_report.as_ref().map(|report| report.path()),
     )?;
     publication::clear_rejection(&rejected_path)?;
     directory.sync_all()?;

@@ -257,3 +257,116 @@ tempoMap.setMeter(0, 7, 8)"#
     assert_eq!(model["tempoMap"][0]["numerator"], 7);
     server.join().unwrap();
 }
+
+#[test]
+fn call_events_subscribe_streams_events_and_keeps_caller_request_ids() {
+    use std::io::{BufRead, BufReader};
+    let dir = Scratch(std::env::temp_dir().join(format!("xyn-cli-events-{}", std::process::id())));
+    let listener = LocalListener::bind(&dir.0).unwrap();
+    let socket = listener.path().to_owned();
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let server = thread::spawn(move || {
+        let mut session = Session::new(MockEngine);
+        for _ in 0..2 {
+            serve_client(listener.accept().unwrap(), &mut session).unwrap();
+        }
+        // Closing drops undelivered events, so wait until the test has read
+        // the one it needs. Dropping the session then ends the CLI stream.
+        finished.recv().unwrap();
+    });
+    let mut subscriber = Command::new(env!("CARGO_BIN_EXE_xyn"))
+        .arg("--socket")
+        .arg(&socket)
+        .args(["call", "events.subscribe", r#"{"kinds":["model"]}"#])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(subscriber.stdout.take().unwrap()).lines();
+    let ack: Response = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(ack.status, Status::Applied);
+
+    let edit = success(
+        Command::new(env!("CARGO_BIN_EXE_xyn"))
+            .arg("--socket")
+            .arg(&socket)
+            .args([
+                "call",
+                "loop.set",
+                r#"{"startTick":0,"endTick":960,"enabled":true,"requestId":"loop-42"}"#,
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(edit.request_id, "loop-42");
+    let mut events = Vec::new();
+    for line in lines.by_ref() {
+        let event: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let found = event["type"] == "model" && event["revision"] == edit.revision;
+        events.push(event);
+        if found {
+            break;
+        }
+    }
+    assert!(
+        events.last().is_some_and(|event| event["type"] == "model"),
+        "{events:?}"
+    );
+    done.send(()).unwrap();
+    server.join().unwrap();
+    assert!(lines.next().is_none());
+    assert!(subscriber.wait().unwrap().success());
+}
+
+#[test]
+fn call_events_subscribe_checks_the_expected_revision() {
+    use std::io::{BufRead, BufReader};
+    let dir = Scratch(
+        std::env::temp_dir().join(format!("xyn-cli-events-revision-{}", std::process::id())),
+    );
+    let listener = LocalListener::bind(&dir.0).unwrap();
+    let socket = listener.path().to_owned();
+    let server = thread::spawn(move || {
+        let mut session = Session::new(MockEngine);
+        for _ in 0..2 {
+            serve_client(listener.accept().unwrap(), &mut session).unwrap();
+        }
+    });
+    let subscribe = |args: &str| {
+        Command::new(env!("CARGO_BIN_EXE_xyn"))
+            .arg("--socket")
+            .arg(&socket)
+            .args(["call", "events.subscribe", args])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let stale = subscribe(r#"{"expectedRevision":5}"#)
+        .wait_with_output()
+        .unwrap();
+    assert!(!stale.status.success());
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).contains("REVISION_CONFLICT at revision 0"),
+        "{}",
+        String::from_utf8_lossy(&stale.stderr)
+    );
+    assert!(stale.stdout.is_empty());
+
+    let mut current = subscribe(r#"{"expectedRevision":0}"#);
+    let mut lines = BufReader::new(current.stdout.take().unwrap()).lines();
+    let ack: Response = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(ack.status, Status::Applied);
+    assert_eq!(ack.revision, 0);
+    server.join().unwrap();
+    assert!(current.wait().unwrap().success());
+
+    let refused = Command::new(env!("CARGO_BIN_EXE_xyn"))
+        .arg("--socket")
+        .arg(dir.0.join("unused.sock"))
+        .args(["call", "events.subscribe", r#"{"transactionId":"t"}"#])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("takes no transactionId"));
+}

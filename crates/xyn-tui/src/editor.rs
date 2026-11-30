@@ -144,6 +144,11 @@ impl Editor {
                     ),
                     _ => unreachable!(),
                 }
+                // A clamped key press changes nothing. Sending it anyway
+                // would record an empty undo entry and clear redo.
+                if steps == pattern.steps {
+                    return Ok(());
+                }
                 ("pattern.setSteps", json!({"patternId":id,"steps":steps}))
             }
             _ => {
@@ -159,11 +164,14 @@ impl Editor {
                         "note.move"
                     }
                     Edit::ResizeNote(steps) => {
-                        args["lengthTicks"] = note
+                        let length = note
                             .length_ticks
                             .saturating_add_signed(steps.saturating_mul(STEP as i32))
-                            .max(1)
-                            .into();
+                            .max(1);
+                        if length == note.length_ticks {
+                            return Ok(());
+                        }
+                        args["lengthTicks"] = length.into();
                         "note.resize"
                     }
                     Edit::Transpose(semitones) => {
@@ -171,6 +179,11 @@ impl Editor {
                         "note.transpose"
                     }
                     Edit::Quantize => {
+                        // Full-strength, start-only quantize leaves an
+                        // on-grid note where it is.
+                        if note.start_tick.is_multiple_of(STEP) {
+                            return Ok(());
+                        }
                         args["gridTicks"] = STEP.into();
                         args["strength"] = 100.into();
                         "note.quantize"

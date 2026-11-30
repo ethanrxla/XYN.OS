@@ -35,6 +35,9 @@ pub(crate) struct InstrumentPlayer {
 impl InstrumentPlayer {
     /// Resolve E events in O(E log tempo points) time and O(E) space,
     /// plus sampler setup. The frame loop uses the preallocated lists.
+    /// Length counts the source frames that reach the output, which is the
+    /// render length less the master's compensated latency. Fades must fit
+    /// inside it, and events at or after it are never heard.
     pub(crate) fn prepare(
         instrument: Instrument,
         tempo: &TempoMap,
@@ -52,7 +55,7 @@ impl InstrumentPlayer {
             .flatten()
             .any(|fade| fade.frames == 0 || fade.frames > length)
         {
-            return Err("instrument fades must fit the programme".into());
+            return Err("instrument fades must fit the programme after latency".into());
         }
         config.sample_rate = tempo.sample_rate();
         let sampler = Sampler::new(config, zones).map_err(|error| error.to_string())?;
@@ -103,6 +106,10 @@ impl InstrumentPlayer {
     }
 
     pub(crate) fn sample(&mut self, frame: usize) -> Frame {
+        // Frames past the audible span reach the output after it ends.
+        if frame >= self.length {
+            return [0.0; 2];
+        }
         let events = match self.groups.get(self.cursor) {
             Some((at, range)) if *at == frame => {
                 self.cursor += 1;

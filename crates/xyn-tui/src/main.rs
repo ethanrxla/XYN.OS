@@ -62,11 +62,22 @@ fn run() -> Result<()> {
     // Initialize the resize event source before the first visible frame.
     event::poll(std::time::Duration::ZERO)?;
     let mut insert_page = 0;
-    let mut prompt = None;
+    let mut prompt: Option<Prompt> = None;
     let mut status = String::new();
     let mut dirty = true;
     loop {
         dirty |= feed.update(&mut mixer, &mut ui.transport)?;
+        // The insert list is redrawn from live state, so a removal prompt
+        // whose numbering no longer matches the screen closes instead of
+        // mapping a number the user read on screen to a different effect.
+        if prompt
+            .as_ref()
+            .is_some_and(|prompt| !prompt.shows(selected(&mixer)))
+        {
+            prompt = None;
+            status = "The effects changed while you were choosing; press remove again".into();
+            dirty = true;
+        }
         if dirty {
             ui.editor.reconcile(&mixer.patterns);
             draw(
@@ -188,9 +199,14 @@ fn run() -> Result<()> {
                 Some("project.undo") => Some(Action::Undo),
                 Some("project.redo") => Some(Action::Redo),
                 Some(id @ ("insert" | "remove")) => {
+                    // Bind a removal to the track and chain on screen now;
+                    // live updates while typing must not change its target.
+                    let target = selected(&mixer)
+                        .map(|(id, track)| (id.clone(), track.effect_ids().to_vec()));
                     prompt = Some(Prompt {
                         insert: id == "insert",
                         text: String::new(),
+                        target,
                     });
                     None
                 }
@@ -260,9 +276,30 @@ fn editor_input(editor: &mut Editor, mixer: &mut Mixer, id: Option<&str>) -> Opt
 struct Prompt {
     insert: bool,
     text: String,
+    /// Track ID and effect chain shown when a removal prompt opened.
+    target: Option<(String, Vec<String>)>,
+}
+
+fn selected(mixer: &Mixer) -> Option<(&String, &Track)> {
+    mixer.tracks.iter().nth(mixer.selected)
 }
 
 impl Prompt {
+    /// Whether the selected track and its effect order still match what
+    /// the removal prompt captured. Insert prompts need no target.
+    fn shows(&self, current: Option<(&String, &Track)>) -> bool {
+        if self.insert {
+            return true;
+        }
+        match (&self.target, current) {
+            (Some((id, chain)), Some((current, track))) => {
+                id == current && chain.as_slice() == track.effect_ids()
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     fn label(&self) -> &str {
         if self.insert {
             "Plugin descriptor ID"
@@ -276,9 +313,9 @@ impl Prompt {
         if self.insert && !text.is_empty() {
             Ok(Action::Insert(text.into()))
         } else if !self.insert {
-            text.parse()
-                .map(Action::Remove)
-                .map_err(|_| "enter an effect slot number")
+            let slot = text.parse().map_err(|_| "enter an effect slot number")?;
+            let (track, chain) = self.target.as_ref().ok_or("select a track first")?;
+            xyn_tui::removal(track, chain, slot).map_err(|_| "effect slot is out of range")
         } else {
             Err("enter a plugin descriptor ID")
         }
@@ -607,6 +644,10 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     fn track(name: &str) -> Track {
+        chained(name, (1..=12).map(|slot| slot.to_string()).collect())
+    }
+
+    fn chained(name: &str, chain: Vec<String>) -> Track {
         let effects: serde_json::Map<_, _> = (1..=12)
             .map(|slot| {
                 (
@@ -617,8 +658,9 @@ mod tests {
             .collect();
         serde_json::from_value(json!({
             "name":name,"kind":"audio","gainDb":-4.0,"armed":true,"muted":true,
-            "effects":effects,"effectChain":(1..=12).map(|slot| slot.to_string()).collect::<Vec<_>>()
-        })).unwrap()
+            "effects":effects,"effectChain":chain
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -629,8 +671,36 @@ mod tests {
         let prompt = Prompt {
             insert: false,
             text: slot.to_string(),
+            target: Some(("track".into(), track.effect_ids().to_vec())),
         };
-        assert!(matches!(prompt.submit().unwrap(), Action::Remove(12)));
+        assert!(matches!(
+            prompt.submit().unwrap(),
+            Action::Remove { instance_id, .. } if instance_id == "12"
+        ));
+    }
+
+    #[test]
+    fn a_removal_prompt_closes_when_the_effect_order_on_screen_changes() {
+        let id = "track".to_string();
+        let before = track("Track");
+        let prompt = Prompt {
+            insert: false,
+            text: "1".into(),
+            target: Some((id.clone(), before.effect_ids().to_vec())),
+        };
+        assert!(prompt.shows(Some((&id, &before))));
+        let mut chain = before.effect_ids().to_vec();
+        chain.swap(0, 1);
+        let reordered = chained("Track", chain);
+        assert!(!prompt.shows(Some((&id, &reordered))));
+        assert!(!prompt.shows(Some((&"other".to_string(), &before))));
+        assert!(!prompt.shows(None));
+        let insert = Prompt {
+            insert: true,
+            text: String::new(),
+            target: None,
+        };
+        assert!(insert.shows(Some((&id, &reordered))));
     }
 
     #[test]
