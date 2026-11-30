@@ -293,3 +293,8 @@ engine integration.
 
 - Branch `codex/c1-slices`, implementation `1c02f30`. Added first-differenced Hann spectral flux, adaptive detection, zero-crossing snap, beat grid and shared gated zones starting at MIDI note 24. Opposite-polarity generated click positions were within one frame and sustained test tones had no onsets. Real-drum tuning remains pending.
 - Added rustfft 6.4.1 and three transitive crates offering MIT or Apache-2.0. Formatting, workspace Clippy with warnings denied and 226 locked workspace tests passed with six FFmpeg cases ignored. Pending: Claude runs `scripts/check` and opens the stacked draft PR.
+
+### Chain 32 done
+
+- Branch `codex/c1-render-sampler`, implementation `6b09b96`. Offline sampler tracks share the renderer routing, fades, automation and PDC. MIDI uses the existing 960 PPQ tempo map and precomputed frames. Four generated kicks began on frames 0, 6000, 12000 and 21600 with a mid-plan tempo change. Output bytes matched across tested block sizes from 1 to 8192. A 37-frame instrument insert compensated the parallel audio path. An old schema-v1 plan produced identical WAV and report bytes against the previous binary.
+- Formatting, workspace Clippy with warnings denied and 229 locked workspace tests passed with six FFmpeg cases ignored. Pending: Claude runs `scripts/check` and opens the stacked draft PR.
