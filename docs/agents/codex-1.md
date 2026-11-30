@@ -288,3 +288,8 @@ engine integration.
 
 - Branch `codex/c1-live-waveform`, implementation `46c34ab`. The take worker publishes a stable prefix of complete waveform points at three zoom levels and writes the normal hash-keyed cache at finish. A cache failure leaves the take available. Float32 and PCM24 cache bytes match a fresh decode. The cache hit made zero decoder calls.
 - Formatting, workspace Clippy with warnings denied and 222 locked workspace tests passed with six FFmpeg cases ignored. Pending: Claude runs `scripts/check` and opens the stacked draft PR.
+
+### Chain 31 done
+
+- Branch `codex/c1-slices`, implementation `1c02f30`. Added first-differenced Hann spectral flux, adaptive detection, zero-crossing snap, beat grid and shared gated zones starting at MIDI note 24. Opposite-polarity generated click positions were within one frame and sustained test tones had no onsets. Real-drum tuning remains pending.
+- Added rustfft 6.4.1 and three transitive crates offering MIT or Apache-2.0. Formatting, workspace Clippy with warnings denied and 226 locked workspace tests passed with six FFmpeg cases ignored. Pending: Claude runs `scripts/check` and opens the stacked draft PR.
