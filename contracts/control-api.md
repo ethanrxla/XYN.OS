@@ -554,7 +554,8 @@ acknowledged timeline, and one fresh ID in `clipIds` per nonempty captured
 segment, in track UUID then time order. It copies the elapsed one-shot portion
 of each source into arrangement clips while preserving source offsets.
 Audio uses the asset, source bounds and anchored fades acknowledged at launch. Capture
-rounds the audio start up and the end down to whole source-rate samples. Pattern clips accept optional `offsetTicks` and
+rounds the audio start up and the end down to whole source-rate samples. The source offset advances by whole source-rate samples elapsed
+since launch. Pattern clips accept optional `offsetTicks` and
 `lengthTicks` within the pattern. Capture is one reversible edit, subject
 to normal arrangement overlap rules, and journal replay stores its resolved
 placement commands. Work is O(transitions + captured clips × model validation).
