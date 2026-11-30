@@ -1,14 +1,19 @@
+mod bundle;
+mod launch;
+
 use std::collections::VecDeque;
 use std::io;
 
 use serde_json::Value;
 use xyn_protocol::{
-    API_VERSION, Command, Error, ErrorCode, MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS,
-    PluginInstance, PluginManifest, PluginParameter, ProjectOpen, Request, Response, Status,
-    Transaction, TransactionCommand, TransportCommand, TransportState, tool_request,
+    API_VERSION, Capabilities, Command, Error, ErrorCode, EventKind, MAX_MESSAGE_BYTES,
+    MAX_TRANSACTION_COMMANDS, PluginInstance, PluginManifest, PluginParameter, ProjectOpen,
+    Request, Response, Status, Transaction, TransactionCommand, TransportCommand, TransportState,
+    tool_request,
 };
 
 use crate::checkpoint;
+use crate::events::{Events, Subscription, gain_gesture};
 use crate::history::{Gesture, History};
 use crate::journal::{Edit, Journal};
 use crate::manifests::Manifests;
@@ -16,9 +21,11 @@ use crate::project::{MAX_LABEL_CHARS, Project, error};
 use crate::storage::{ProjectFileAccess, ProjectStore, validate_path};
 
 const MAX_ERROR_MESSAGE_BYTES: usize = 512;
+const MAX_PREVIEW_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
 const MAX_POINT_RECEIPT_BYTES: usize = 16 * 1024;
+const MAX_NOTE_RECEIPT_BYTES: usize = 384 * 1024;
 const SNAPSHOT_ENVELOPE_RESERVE: usize = 1024;
 const PAGE_BYTES: usize = 128 * 1024;
 const PAGE_STRING_BYTES: usize = 4096;
@@ -62,6 +69,31 @@ pub trait EngineControl {
         ))
     }
 
+    /// Atomically acknowledge or refuse a session plan. Each listed track
+    /// replaces its existing transition at this boundary. Stop and arrangement
+    /// targets cancel later transitions on that track.
+    fn launch_session(&mut self, _plan: &xyn_protocol::LaunchPlan) -> Result<(), Error> {
+        Err(error(
+            ErrorCode::Unsupported,
+            "engine session launch unavailable",
+        ))
+    }
+
+    /// Project sample rate used for launch planning, off the audio thread.
+    fn session_sample_rate(&self) -> u32 {
+        48_000
+    }
+
+    /// A project switch clears old runtime launch state in the engine.
+    fn restore_open_project(&mut self, snapshot: &Value) -> Result<(), Error> {
+        self.restore_project(snapshot)
+    }
+
+    /// Whether the host registry can instantiate this descriptor at restore.
+    fn has_plugin_descriptor(&self, _plugin_id: &str) -> bool {
+        false
+    }
+
     /// Return the currently applied instance latency in samples, off the audio thread.
     /// Adapters with latency-producing plugins must report updated values after application.
     fn plugin_latency_samples(&mut self, _instance: &PluginInstance) -> u32 {
@@ -100,6 +132,9 @@ pub struct Session<E> {
     history: History,
     transport: Option<TransportState>,
     receipts: VecDeque<(Request, Response)>,
+    events: Events,
+    launches: launch::LaunchSchedule,
+    bundle_origin: Option<String>,
 }
 
 impl<E: EngineControl> Session<E> {
@@ -114,6 +149,9 @@ impl<E: EngineControl> Session<E> {
             history: History::default(),
             transport: None,
             receipts: VecDeque::new(),
+            events: Events::default(),
+            launches: launch::LaunchSchedule::default(),
+            bundle_origin: None,
         }
     }
 
@@ -132,6 +170,17 @@ impl<E: EngineControl> Session<E> {
         self.manifests.register(manifest, installed_version)
     }
 
+    /// Register a manifest with the installed binary's build digest.
+    pub fn register_plugin_build(
+        &mut self,
+        manifest: PluginManifest,
+        installed_version: &str,
+        sha256: &str,
+    ) -> Result<(), Error> {
+        self.manifests
+            .register_build(manifest, installed_version, sha256)
+    }
+
     pub fn dispatch(&mut self, request: Request) -> Response {
         if request.api_version != API_VERSION {
             return self.failed(
@@ -145,10 +194,11 @@ impl<E: EngineControl> Session<E> {
                 error(ErrorCode::InvalidArgument, "invalid request ID"),
             );
         }
-        if let Some((previous, receipt)) = self
-            .receipts
-            .iter()
-            .find(|(previous, _)| previous.request_id == request.request_id)
+        if request.command != "project.preview"
+            && let Some((previous, receipt)) = self
+                .receipts
+                .iter()
+                .find(|(previous, _)| previous.request_id == request.request_id)
         {
             if previous == &request {
                 return receipt.clone();
@@ -165,28 +215,23 @@ impl<E: EngineControl> Session<E> {
             Ok(command) => command,
             Err(err) => return self.failed(request.request_id, err),
         };
+        if let Command::ProjectPreview(transaction) = &command {
+            return self.preview(request, transaction);
+        }
         let is_query = matches!(
             command,
-            Command::ProjectGet(_) | Command::MixerLatency(_) | Command::FxParameters(_)
+            Command::ProjectGet(_)
+                | Command::MixerLatency(_)
+                | Command::FxParameters(_)
+                | Command::ProjectSnapshotList(_)
+                | Command::ProjectAudit(_)
+                | Command::SessionGet(_)
+                | Command::NotesInRange(_)
+                | Command::EventsSubscribe(_)
+                | Command::SessionRestrict(_)
         );
-        let receipt_limit = if matches!(
-            command,
-            Command::TempoMapSet(_) | Command::AutomationSetPoints(_)
-        ) {
-            MAX_POINT_RECEIPT_BYTES
-        } else {
-            MAX_RECEIPT_BYTES
-        };
-        if !is_query
-            && serde_json::to_vec(&request).map_or(true, |bytes| bytes.len() > receipt_limit)
-        {
-            return self.failed(
-                request.request_id,
-                error(
-                    ErrorCode::ResourceLimit,
-                    "command exceeds mutation size limit",
-                ),
-            );
+        if !is_query && let Err(err) = check_mutation_size(&request, mutation_limit(&request)) {
+            return self.failed(request.request_id, err);
         }
         let response = match self.execute(&request, &command) {
             Ok(result) => Response {
@@ -207,8 +252,100 @@ impl<E: EngineControl> Session<E> {
         response
     }
 
-    fn execute(&mut self, request: &Request, command: &Command) -> Result<Option<Value>, Error> {
-        if request.transaction_id.is_some() && !matches!(command, Command::ProjectTransaction(_)) {
+    pub(crate) fn restrict(
+        &self,
+        request: &Request,
+        current: &Capabilities,
+    ) -> Result<(Response, Capabilities), Error> {
+        if request.request_id.trim().is_empty() || request.request_id.len() > 128 {
+            return Err(error(ErrorCode::InvalidArgument, "invalid request ID"));
+        }
+        self.check_context(request, false)?;
+        let Command::SessionRestrict(args) = Command::decode(request)? else {
+            return Err(error(ErrorCode::Unsupported, "expected session.restrict"));
+        };
+        if let Some(capability) = args.capabilities.first_addition(current) {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                format!("missing capability: {capability}"),
+            ));
+        }
+        Ok((
+            Response {
+                request_id: request.request_id.clone(),
+                status: Status::Applied,
+                revision: self.revision,
+                result: Some(serde_json::json!({"capabilities":args.capabilities})),
+                error: None,
+            },
+            args.capabilities,
+        ))
+    }
+
+    /// Use the transaction's copy, normalization and size checks. Diffing
+    /// additionally traverses the bounded old and staged models.
+    fn preview(&self, mut request: Request, transaction: &Transaction) -> Response {
+        request.command = "project.transaction".into();
+        let staged = (|| {
+            check_mutation_size(&request, mutation_limit(&request))?;
+            self.check_context(&request, true)?;
+            let next = self.next_revision()?;
+            self.require_writer()?;
+            let (staged, commands) =
+                self.stage_transaction(&request, transaction, Some(MAX_PREVIEW_ASSET_BYTES))?;
+            self.prepare_commands(next, &commands)?;
+            let diff =
+                crate::preview::diff(&project_payload(&self.project)?, &project_payload(&staged)?);
+            Ok::<_, Error>(serde_json::json!({"wouldApply":true, "revision":next, "diff":diff}))
+        })();
+        let result = match staged {
+            Ok(result) => result,
+            Err(err) => serde_json::json!({
+                "wouldApply":false,
+                "revision":self.revision,
+                "diff":crate::preview::diff(&Value::Null, &Value::Null),
+                "error":self.failed(request.request_id.clone(), err).error
+            }),
+        };
+        Response {
+            request_id: request.request_id,
+            status: Status::Applied,
+            revision: self.revision,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    fn next_revision(&self) -> Result<u64, Error> {
+        self.revision
+            .checked_add(1)
+            .ok_or_else(|| error(ErrorCode::ResourceLimit, "project revision exhausted"))
+    }
+
+    pub(crate) fn subscribe(
+        &mut self,
+        request: &Request,
+    ) -> Result<(Response, Subscription), Error> {
+        if request.request_id.trim().is_empty() || request.request_id.len() > 128 {
+            return Err(error(ErrorCode::InvalidArgument, "invalid request ID"));
+        }
+        self.check_context(request, false)?;
+        let Command::EventsSubscribe(args) = Command::decode(request)? else {
+            return Err(error(ErrorCode::Unsupported, "expected events.subscribe"));
+        };
+        let subscription = self.events.subscribe(args, self.revision)?;
+        let response = Response {
+            request_id: request.request_id.clone(),
+            status: Status::Applied,
+            revision: self.revision,
+            result: Some(serde_json::json!({"sequence":self.events.sequence()})),
+            error: None,
+        };
+        Ok((response, subscription))
+    }
+
+    fn check_context(&self, request: &Request, transaction: bool) -> Result<(), Error> {
+        if request.transaction_id.is_some() && !transaction {
             return Err(error(
                 ErrorCode::InvalidArgument,
                 "transactionId requires project.transaction",
@@ -223,6 +360,50 @@ impl<E: EngineControl> Session<E> {
                 "refresh the project snapshot",
             ));
         }
+        Ok(())
+    }
+
+    fn execute(&mut self, request: &Request, command: &Command) -> Result<Option<Value>, Error> {
+        self.check_context(request, matches!(command, Command::ProjectTransaction(_)))?;
+        if matches!(command, Command::EventsSubscribe(_)) {
+            return Err(error(
+                ErrorCode::Unsupported,
+                "subscribe through the native socket",
+            ));
+        }
+        if matches!(command, Command::SessionRestrict(_)) {
+            return Err(error(
+                ErrorCode::Unsupported,
+                "restrict through the native socket",
+            ));
+        }
+        match command {
+            Command::ProjectAudit(args) => {
+                if args.cursor.is_some() && request.expected_revision.is_none() {
+                    return Err(error(
+                        ErrorCode::InvalidArgument,
+                        "expectedRevision is required when fetching a page",
+                    ));
+                }
+                return self.audit_project(args.cursor.unwrap_or(0));
+            }
+            Command::ProjectSnapshotList(_) => return self.snapshot_list(),
+            Command::ProjectSaveAs(args) => return self.save_as_bundle(&args.path),
+            Command::ProjectSnapshotCreate(args) => return self.snapshot_create(&args.name),
+            _ => {}
+        }
+        if let Command::SessionGet(args) = command {
+            return Ok(Some(self.session_snapshot(args.at_tick)));
+        }
+        if let Command::NotesInRange(args) = command {
+            if args.cursor.is_some() && request.expected_revision.is_none() {
+                return Err(error(
+                    ErrorCode::InvalidArgument,
+                    "expectedRevision is required when fetching a page",
+                ));
+            }
+            return self.project.notes_in_range(args).map(Some);
+        }
         if let Command::ProjectGet(args) = command {
             if args.cursor.is_some() && request.expected_revision.is_none() {
                 return Err(error(
@@ -231,6 +412,7 @@ impl<E: EngineControl> Session<E> {
                 ));
             }
             let mut snapshot = project_payload(&self.project)?;
+            self.project.decorate_missing_plugins(&mut snapshot, false);
             let (undo, redo) = self.history.depth();
             snapshot["undoDepth"] = undo.into();
             snapshot["redoDepth"] = redo.into();
@@ -255,6 +437,8 @@ impl<E: EngineControl> Session<E> {
 
         if let Command::FxParameters(instance) = command {
             self.project.require_instance(instance)?;
+            self.project
+                .require_available_plugin(&instance.track_id, &instance.instance_id)?;
             let parameters = self.engine.plugin_parameters(instance)?;
             let payload = serde_json::to_value(parameters)
                 .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
@@ -271,29 +455,81 @@ impl<E: EngineControl> Session<E> {
 
         if let Command::ProjectSave(file) = command {
             self.require_writer()?;
+            if self.bundle_origin.as_ref().is_some_and(|origin| {
+                origin != &file.path
+                    || self
+                        .active_file
+                        .as_ref()
+                        .is_none_or(|active| active.path != file.path)
+            }) {
+                return Err(error(
+                    ErrorCode::InvalidArgument,
+                    "use project.saveAs to save a portable copy",
+                ));
+            }
             if self.project.has_asset_path(&file.path) {
                 return Err(error(
                     ErrorCode::PermissionDenied,
                     "cannot save over a registered audio asset",
                 ));
             }
-            return self.with_project_file(
+            let outcome = self.with_project_file(
                 &file.path,
                 false,
                 false,
                 ErrorCode::IoError,
                 Self::save_project,
+            )?;
+            self.events.publish(
+                self.revision,
+                EventKind::Project,
+                serde_json::json!({"command":"project.save"}),
+                None,
             );
+            return Ok(outcome);
         }
 
-        let next = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| error(ErrorCode::ResourceLimit, "project revision exhausted"))?;
+        let next = self.next_revision()?;
+        if let Command::ProjectSnapshotRestore(args) = command {
+            return self.snapshot_restore(&args.name, next);
+        }
         if let Command::ProjectOpen(file) = command {
             return self.open_project(file, next);
         }
-        if let Some(action) = command.transport() {
+        if matches!(command, Command::ProjectNew(_)) {
+            let project = Project::default();
+            self.engine
+                .restore_open_project(&project_payload(&project)?)?;
+            self.launches = launch::LaunchSchedule::default();
+            self.project = project;
+            self.active_file = None;
+            self.bundle_origin = None;
+            self.history = History::default();
+            self.revision = next;
+            self.events
+                .opened(next, serde_json::json!({"command":"project.new"}));
+            return Ok(None);
+        }
+        if command.is_session_launch() {
+            return self.launch(command, next);
+        }
+        if let Command::SessionCapture(args) = command {
+            return self.capture(args, next);
+        }
+        let transport = match command {
+            Command::TransportSeek(args) => match (args.tick, &args.marker_id) {
+                (None, Some(id)) => Some(TransportCommand::Seek(self.project.marker_tick(id)?)),
+                (Some(tick), None) => Some(TransportCommand::Seek(tick)),
+                _ => {
+                    return Err(error(
+                        ErrorCode::InvalidArgument,
+                        "supply exactly one of tick or markerId",
+                    ));
+                }
+            },
+            _ => command.transport(),
+        };
+        if let Some(action) = transport {
             if action == TransportCommand::Record {
                 self.require_writer()?;
                 if !self.project.has_armed_track() {
@@ -306,7 +542,9 @@ impl<E: EngineControl> Session<E> {
             let acknowledged = self.engine.transport(action)?;
             self.transport = Some(acknowledged);
             self.revision = next;
-            return Ok(Some(serde_json::json!(acknowledged)));
+            let state = serde_json::json!(acknowledged);
+            self.publish_transport(next);
+            return Ok(Some(state));
         }
         self.require_writer()?;
         if matches!(command, Command::ProjectUndo(_) | Command::ProjectRedo(_)) {
@@ -316,7 +554,7 @@ impl<E: EngineControl> Session<E> {
                 .target(undo)
                 .ok_or_else(|| error(ErrorCode::NotFound, "history is empty"))?;
             checkpoint::check_history_size(target)?;
-            let payload = project_payload(target)?;
+            let payload = bundle::engine_payload(target)?;
             let edit = if undo {
                 Edit::Undo {
                     project: target,
@@ -329,33 +567,77 @@ impl<E: EngineControl> Session<E> {
                 }
             };
             let record = self.prepare_journal(next, edit)?;
+            let changed = target.transport_metadata_changed(&self.project);
             self.engine.restore_project(&payload)?;
             self.history.apply(undo, &mut self.project);
-            return Ok(self.finish_journal(next, record));
+            self.launches.retain_tracks(&self.project);
+            let outcome = self.finish_journal(next, record);
+            let (undo_depth, redo_depth) = self.history.depth();
+            self.events.publish(
+                next,
+                EventKind::History,
+                serde_json::json!({
+                    "command":request.command, "undoDepth":undo_depth, "redoDepth":redo_depth
+                }),
+                None,
+            );
+            if changed {
+                self.publish_transport(next);
+            }
+            return Ok(outcome);
         }
         if let Command::ProjectTransaction(transaction) = command {
-            let (staged, commands) = self.stage_transaction(request, transaction)?;
-            let record = self.prepare_commands(next, &commands)?;
+            let (staged, commands) = self.stage_transaction(request, transaction, None)?;
+            let (record, delta) = self.prepare_commands(next, &commands)?;
             self.engine
                 .apply_transaction(&commands)
                 .map_err(|(index, err)| match index {
                     Some(index) => indexed_error(index, err),
                     None => err,
                 })?;
-            self.commit_edit(staged, None);
-            return Ok(self.finish_journal(next, record));
+            let changed = staged.transport_metadata_changed(&self.project);
+            self.commit_edit(staged, None, &commands);
+            let outcome = self.finish_journal(next, record);
+            self.events.publish(next, EventKind::Model, delta, None);
+            if changed {
+                self.publish_transport(next);
+            }
+            return Ok(outcome);
         }
         let command = &self
             .manifests
             .normalize_edit(&self.project, command.clone())?;
         let mut staged = self.project.clone();
         staged.apply(command)?;
-        self.check_asset(command)?;
+        self.check_asset(command, None)?;
         checkpoint::check_history_size(&staged)?;
-        let record = self.prepare_commands(next, std::slice::from_ref(command))?;
+        let (record, delta) = self.prepare_commands(next, std::slice::from_ref(command))?;
         self.engine.apply(command)?;
-        self.commit_edit(staged, Gesture::from_command(command));
-        Ok(self.finish_journal(next, record))
+        let changed = staged.transport_metadata_changed(&self.project);
+        self.commit_edit(
+            staged,
+            Gesture::from_command(command),
+            std::slice::from_ref(command),
+        );
+        let outcome = self.finish_journal(next, record);
+        self.events
+            .publish(next, EventKind::Model, delta, gain_gesture(command));
+        if changed {
+            self.publish_transport(next);
+        }
+        Ok(outcome)
+    }
+
+    /// Publish the latest acknowledged mode and the committed timeline metadata.
+    /// Next-marker lookup is O(log markers).
+    fn publish_transport(&mut self, revision: u64) {
+        let mut payload = self
+            .transport
+            .map_or_else(|| serde_json::json!({}), |state| serde_json::json!(state));
+        payload["loop"] = serde_json::json!(self.project.loop_region());
+        payload["nextMarker"] = serde_json::json!(self.project.next_marker(self.session_tick()));
+        self.events
+            .publish(revision, EventKind::Transport, payload, None);
     }
 
     /// O(checkpoint bytes + journal bytes), plus model validation and replay costs.
@@ -376,14 +658,17 @@ impl<E: EngineControl> Session<E> {
                 let (checkpoint, bytes) = active.read_recovery_input()?;
                 let saved = checkpoint::decode(&checkpoint)?;
                 checkpoint::check_open_model_size(&saved.project)?;
-                let recovered = Journal::for_checkpoint(&checkpoint, saved.revision).recover(
+                let mut recovered = Journal::for_checkpoint(&checkpoint, saved.revision).recover(
                     saved.project,
                     &bytes,
                     saved.journal_coverage,
                 );
+                session.mark_missing(&mut recovered.project);
                 session
                     .engine
-                    .restore_project(&project_payload(&recovered.project)?)?;
+                    .restore_open_project(&bundle::engine_payload(&recovered.project)?)?;
+                session.bundle_origin = active.files.is_bundle().then(|| active.path.clone());
+                session.launches = launch::LaunchSchedule::default();
                 let mut journal = recovered.journal;
                 let mut warning = recovered.warning;
                 if recovered.trim_tail
@@ -399,6 +684,9 @@ impl<E: EngineControl> Session<E> {
                 session.history = History::default();
                 session.revision = next.max(journal.revision());
                 active.journal = Some(journal);
+                session.events.opened(session.revision, serde_json::json!({
+                    "command":"project.open", "readOnly":active.read_only, "recoveredEdits":count
+                }));
 
                 if count == 0 && warning.is_none() && !active.read_only {
                     return Ok(None);
@@ -415,6 +703,15 @@ impl<E: EngineControl> Session<E> {
     /// O(model bytes) serialization plus atomic replacement and journal I/O.
     /// An existing destination also requires bounded checkpoint parsing and model validation.
     fn save_project(&mut self, active: &mut ActiveFile) -> Result<Option<Value>, Error> {
+        if active.files.is_bundle() && active.journal.is_none() {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                "open the bundle for writing before saving it",
+            ));
+        }
+        if let Some(journal) = &active.journal {
+            journal.check_recovery_complete()?;
+        }
         match active.files.read_checkpoint() {
             Ok(bytes) if checkpoint::decode(&bytes).is_ok() => {}
             Ok(_) => {
@@ -446,6 +743,13 @@ impl<E: EngineControl> Session<E> {
         }
         let coverage = active.journal.as_ref().and_then(Journal::coverage);
         let bytes = checkpoint::encode(&self.project, self.revision, coverage)?;
+        if active.files.is_bundle() {
+            let environment = self.environment(&self.project)?;
+            active
+                .files
+                .replace_environment(&environment)
+                .map_err(|err| file_error(err, ErrorCode::IoError))?;
+        }
         if let Err(err) = active.files.replace_checkpoint(&bytes) {
             // A directory sync failure may follow a successful rename. Do not
             // append against a checkpoint whose committed identity is uncertain.
@@ -469,13 +773,22 @@ impl<E: EngineControl> Session<E> {
     }
 
     /// Verify newly supplied assets on the control thread, before engine application.
-    fn check_asset(&self, command: &Command) -> Result<(), Error> {
+    fn check_asset(&self, command: &Command, remaining: Option<&mut u64>) -> Result<(), Error> {
         if let Command::AssetRegister(asset) = command {
-            self.store
-                .as_deref()
-                .ok_or_else(|| error(ErrorCode::Unsupported, "project storage is not configured"))?
-                .verify_asset(&asset.path, &asset.sha256)
-                .map_err(|err| file_error(err, ErrorCode::InvalidArgument))?;
+            let store = self.store.as_deref().ok_or_else(|| {
+                error(ErrorCode::Unsupported, "project storage is not configured")
+            })?;
+            let result = match remaining {
+                Some(budget) => store.verify_asset_bounded(&asset.path, &asset.sha256, budget),
+                None => store.verify_asset(&asset.path, &asset.sha256),
+            };
+            result.map_err(|err| {
+                if err.kind() == io::ErrorKind::FileTooLarge {
+                    error(ErrorCode::ResourceLimit, err.to_string())
+                } else {
+                    file_error(err, ErrorCode::InvalidArgument)
+                }
+            })?;
         }
         Ok(())
     }
@@ -536,16 +849,19 @@ impl<E: EngineControl> Session<E> {
     }
 
     /// O(command bytes), after route validation and parameter normalization.
-    fn prepare_commands(&self, next: u64, commands: &[Command]) -> Result<Option<Vec<u8>>, Error> {
-        if self.active_file.is_none() {
-            return Ok(None);
-        }
+    fn prepare_commands(
+        &self,
+        next: u64,
+        commands: &[Command],
+    ) -> Result<(Option<Vec<u8>>, Value), Error> {
         let commands = commands
             .iter()
             .map(Command::to_route)
-            .collect::<Result<_, _>>()
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
-        self.prepare_journal(next, Edit::Commands { commands })
+        let delta = serde_json::json!({"commands":commands});
+        let record = self.prepare_journal(next, Edit::Commands { commands })?;
+        Ok((record, delta))
     }
 
     fn prepare_journal(&self, next: u64, edit: Edit<&Project>) -> Result<Option<Vec<u8>>, Error> {
@@ -571,8 +887,13 @@ impl<E: EngineControl> Session<E> {
         None
     }
 
-    /// O(1) project ownership transfer once validation and engine application finish.
-    fn commit_edit(&mut self, staged: Project, gesture: Option<Gesture>) {
+    /// O(commands + removed tracks × log active tracks) after engine application.
+    fn commit_edit(&mut self, staged: Project, gesture: Option<Gesture>, commands: &[Command]) {
+        for command in commands {
+            if let Command::TrackRemove(args) = command {
+                self.launches.remove_track(&args.track_id);
+            }
+        }
         self.history
             .record(std::mem::replace(&mut self.project, staged), gesture);
     }
@@ -582,6 +903,7 @@ impl<E: EngineControl> Session<E> {
         &self,
         request: &Request,
         transaction: &Transaction,
+        mut asset_budget: Option<u64>,
     ) -> Result<(Project, Vec<Command>), Error> {
         if !request
             .transaction_id
@@ -632,7 +954,7 @@ impl<E: EngineControl> Session<E> {
             staged
                 .apply(&command)
                 .map_err(|err| indexed_error(index, err))?;
-            self.check_asset(&command)
+            self.check_asset(&command, asset_budget.as_mut())
                 .map_err(|err| indexed_error(index, err))?;
             commands.push(command);
         }
@@ -677,6 +999,37 @@ impl ActiveFile {
             "checkpoint changed during open; try again",
         ))
     }
+}
+
+fn mutation_limit(request: &Request) -> usize {
+    let note_route = |route: &str| route.starts_with("note.") || route == "pattern.setNotes";
+    if note_route(&request.command)
+        || (request.command == "project.transaction"
+            && request.args["commands"].as_array().is_some_and(|commands| {
+                commands
+                    .iter()
+                    .any(|entry| entry["command"].as_str().is_some_and(note_route))
+            }))
+    {
+        MAX_NOTE_RECEIPT_BYTES
+    } else if matches!(
+        request.command.as_str(),
+        "tempoMap.set" | "automation.setPoints"
+    ) {
+        MAX_POINT_RECEIPT_BYTES
+    } else {
+        MAX_RECEIPT_BYTES
+    }
+}
+
+fn check_mutation_size(request: &Request, limit: usize) -> Result<(), Error> {
+    if serde_json::to_vec(request).map_or(true, |bytes| bytes.len() > limit) {
+        return Err(error(
+            ErrorCode::ResourceLimit,
+            "command exceeds mutation size limit",
+        ));
+    }
+    Ok(())
 }
 
 fn journal_warning(message: String) -> Value {
@@ -742,6 +1095,10 @@ mod tests {
     struct MockEngine;
 
     impl EngineControl for MockEngine {
+        fn has_plugin_descriptor(&self, _: &str) -> bool {
+            true
+        }
+
         fn apply(&mut self, _: &Command) -> Result<(), Error> {
             Ok(())
         }

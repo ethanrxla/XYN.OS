@@ -11,7 +11,7 @@ license.workspace = true
 bigdecimal = "0.4"
 rtrb = "0.3"
 sha2 = "0.10"
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "event"] }
 serde.workspace = true
 serde_json.workspace = true
 xyn-model.workspace = true

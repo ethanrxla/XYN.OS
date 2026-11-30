@@ -90,3 +90,189 @@ Chain: `docs/agents/prompts/codex-2/` (start at `00-README.md`). Add a done entr
 - Open still checks the migrated model before journal recovery and engine restore. Audio clips `09ad094` covers replacing a valid schema 4 checkpoint whose migration exceeds the open budget. The destination check continues to protect unrelated files. Both save-at-limit regressions and the schema 4 replacement regression failed on the previous code and now pass.
 - Rust 1.99.1 fmt, Clippy with warnings denied, locked build and locked workspace tests passed on mixer `8e3779d` (64), journal (89), audio clips (95), automation `34d0741` (100) and hardening `af7e98a` (113). No dependency or licence changes.
 - Pending: Claude runs `scripts/check`. Roll back through Git reverts and keep checkpoint and journal backups together. Earlier readers reject checkpoint files larger than 2 MiB. Stopped before block C.
+
+### Chain 20 done
+
+- Branch `codex/c2-cli-parity`, implementation `9636143`. Added bus and send forms, registered sample placement and clip edits, automation statements, targeted REPL completion and `:latency`. The reserved master alias now returns a positioned error.
+- Rust 1.99.1 fmt, Clippy with warnings denied, locked build and all 85 locked tests passed. Mock service tests cover the new transaction, undo, completion and the latency report. No dependencies or licence changes. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Revert the implementation to roll back.
+
+- Integrated with hardening through 16g. Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 115 locked workspace tests passed, including the mock arrangement transaction, completion and the latency golden test.
+
+### Chain 21 done
+
+- Branch `codex/c2-tui`, implementation `6141a39`. The keyboard mixer uses the same socket client as `xyn` for track selection, gain, mute, arm, insert and remove, undo and redo. Schema 7 persists mute state and opens schema 6 with tracks unmuted.
+- Rust 1.99.1 fmt, Clippy with warnings denied, locked build and 86 locked tests passed. The socket integration test matched direct API state and exercised stale-revision recovery and schema migration. The Linux pseudo-terminal smoke test verified terminal restoration after quit, Ctrl-C, resize followed by exit and connection failure.
+- Added Crossterm 0.29.0 (MIT). Checked the 14 newly locked package manifests, including Crossterm. Each has an MIT option. Reused the existing Unicode Width package. No Xyn-owned licence changes.
+- Pending: Claude runs `scripts/check` and opens the stacked draft PRs. Native audio was unverified. Roll back by reverting the implementation and retaining a schema 6 checkpoint backup and its sidecars. Block C complete.
+
+- Merged the verified CLI stack into the existing TUI branch at `7de6f02`. The shared socket client keeps the larger paged snapshot budget, and track cloning copies both mute and automation state.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 116 locked workspace tests passed on the integrated branch. The socket test matched TUI edits with direct API state. The Linux pseudo-terminal test restored the terminal after quit, Ctrl-C, a resize followed by quit, and connection failure. Rechecked the locked Crossterm dependencies. Block C complete.
+
+### Chain 22 done
+
+- Branch `codex/c2-events`, implementation `5888e88`. Added the native event stream, retained replay, bounded per-subscriber delivery and MCP notifications. Project open ends existing streams with the project boundary and a resync marker.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 153 locked workspace tests passed. One existing ffmpeg fixture test was ignored by the default suite. Native and MCP tests cover ordering, replay, limits, coalescing, stalled-reader isolation and terminal stream boundaries.
+- Reused rtrb and enabled the existing rustix event feature. No new dependency or licence changes from the prompt. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Revert the implementation to roll back.
+
+### Chain 23 done
+
+- Branch `codex/c2-agent-scopes`, implementation `c630d2d`. Added connection capabilities, scoped MCP discovery and dispatch, and reversible transaction preview through the native API, MCP, CLI and REPL. Preview diff entries are bounded to 128 and include the total change count.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 158 locked workspace tests passed. The separately invoked ffmpeg fixture test passed too. Checked all four scope permissions on native and MCP, 24 generated transaction sequences, stale and over-budget preview, and the CLI golden output.
+- The optional TUI pseudo-terminal smoke test timed out waiting for resize redraw. The same timeout also occurred at the starting TUI head. Block D leaves terminal handling for the later TUI work.
+- No dependency or licence changes. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Revert the implementation to roll back. Stopped at the end of block D.
+
+### Chain 24 done
+
+- Fixed indexed mixer automation and bus-only name resolution on `codex/c2-cli-parity` at `6583714`. Fixed insert paging, clamped no-op gains, status clipping and resize event initialization on `codex/c2-tui` at `6836f95`. Merged forward through events at `36efcf0` and scopes at `157e6a7`.
+- All five review tests reproduced before their fixes and pass afterward. Formatting, Clippy with warnings denied and locked build/tests passed on CLI parity (117), TUI (120), events (157) and scopes (162). The Linux pseudo-terminal test passed. One ffmpeg codec test is opt-in on the two branches containing the full workspace.
+- No dependency or licence changes. Pending: Claude runs `scripts/check`. Roll back with Git reverts on the feature branches.
+
+### Chain 25 done
+
+- Branch `codex/c2-note-edits`, implementation `933063b`. Added stable note UUIDs, reversible batch edits, linked and independent copies, revision-checked range pages, and XynScript note commands. Schema 8 migrates schema 7 notes deterministically.
+- Formatting, Clippy with warnings denied, locked build and 167 locked workspace tests passed. One ffmpeg fixture test is opt-in. No dependency or licence changes. Pending: Claude runs `scripts/check`. Revert the implementation and keep a schema 7 checkpoint with its sidecars to roll back.
+
+### Chain 26 done
+
+- Branch `codex/c2-scenes`, implementation `005b7f8`. Added durable ordered scenes and slots, acknowledged launch intent, stop and arrangement overrides, and arrangement capture. Schema 9 opens schema 8 with empty session collections. Launch plans use the mock engine.
+- Formatting, Clippy with warnings denied, locked build and 170 locked workspace tests passed, including 200 generated launch sequences. One ffmpeg fixture test is opt-in. No dependency or licence changes. Pending: Claude runs `scripts/check`. Revert the implementation and keep a schema 8 checkpoint with its sidecars to roll back.
+
+### Chain 27 done
+
+- Branch `codex/c2-bundle`, implementation `6e395d2`. Added portable bundle save-as, revision-tagged environment metadata, private journal and writer lock, named snapshots, missing-plugin placeholders and paged asset audit. Schema 10 preserves opaque plugin state references and opens older bare checkpoints. Save-as leaves the working project open. Audit locates moved assets among regular siblings.
+- Formatting, Clippy with warnings denied, locked build and 173 locked workspace tests passed. The separate ffmpeg fixture test passed. The Linux pseudo-terminal smoke test passed three times. No dependency or licence changes. Pending: Claude runs `scripts/check`. Roll back by reverting the implementation and retaining a schema 9 checkpoint with its sidecars. Stopped at the end of block E.
+
+### Chain 27a done
+
+All 22 numbered findings reproduced and are covered by mock-engine or MCP
+regressions. The checkpoint and journal fixtures hit the exact 2 MiB limits
+of schemas 7 and 8 before migration. An incomplete journal stays intact when
+an in-place save is refused.
+
+| Item | Branch | Commit | Fix |
+| --- | --- | --- | --- |
+| 1 | `codex/c2-events` | `794a404` | Report a native event read failure to the MCP client |
+| 2 | `codex/c2-events` | `d97f00e` | Replace the MCP filter when all native subscription slots are occupied |
+| 3 | `codex/c2-events` | `672e3a3` | Put a deadline on MCP stdout writes so EOF can end the bridge |
+| 4 | `codex/c2-events` | `51c352f` | Keep overflow resync ordered with the project-open boundary |
+| 5 | `codex/c2-agent-scopes` | `2ddb2a5` | Check journal capacity during transaction preview |
+| 6 | `codex/c2-agent-scopes` | `704085e` | Return a typed forecast for a missing commands array |
+| 7 | `codex/c2-agent-scopes` | `bd11478` | Limit scope negotiation to eight frames and one connection deadline |
+| 8 | `codex/c2-agent-scopes` | `d82168d` | Cap aggregate preview asset hashing at 16 MiB |
+| 9 | `codex/c2-note-edits` | `a4aa437` | Allow fixed-width note IDs and guard a partially recovered journal |
+| 10 | `codex/c2-note-edits` | `69cfbd9` | Use unique default names for independent pattern copies |
+| 11 | `codex/c2-note-edits` | `2225a8a` | Declare the conditional note query and duplication fields in MCP |
+| 12 | `codex/c2-note-edits` | `84c0366` | Parse member calls on a track named notes |
+| 13 | `codex/c2-scenes` | `0900dad` | Reserve space for the fixed scene fields in the checkpoint budget |
+| 14 | `codex/c2-scenes` | `c2386b2` | Discard launch state for removed tracks through edits and undo/redo |
+| 15 | `codex/c2-scenes` | `0d5f0df` | Capture the audio source and trim bounds acknowledged at launch |
+| 16 | `codex/c2-scenes` | `d7e2e8c` | Round audio capture inward where patterns meet at fractional samples |
+| 17 | `codex/c2-scenes` | `867615f` | Preserve source fade anchors through capture and journal replay |
+| 18 | `codex/c2-bundle` | `7c2c6e1` | Require the active bundle writer before an in-place save |
+| 19 | `codex/c2-bundle` | `385a71b` | Open regular .xyn files as bare checkpoints and refuse symlink aliases |
+| 20 | `codex/c2-bundle` | `7795f55` | Register root-relative assets inside an open bundle and replay their scope |
+| 21 | `codex/c2-bundle` | `4cd644d` | Preserve original XynScript sample selectors across bundle exports |
+| 22 | `codex/c2-bundle` | `290987a` | Cap audit hashing at 16 MiB per page and report unverified assets |
+
+Rust 1.99.1 passed `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked --offline -- -D warnings`,
+`cargo test --workspace --locked --offline` and
+`cargo build --workspace --locked --offline` on events (161 tests),
+agent scopes (170), note edits (178), scenes (186) and bundle (194).
+Each run skipped the opt-in ffmpeg fixture, which passed separately on
+bundle. The Linux pseudo-terminal check passed for quit, Ctrl-C, resize and
+connection failure. No dependency or licence changes.
+
+Schema 11 preserves legacy bundle asset scope. A legacy bundle whose
+original selector was already discarded can still be addressed by the stored
+path or SHA-256. Roll back with Git reverts on the affected branches and
+retain pre-migration checkpoints with their journals and asset directories.
+Older builds require a schema 10 or earlier backup for the bundle changes.
+Pending: Claude runs `scripts/check` and reviews the stack. Native playback
+and VM behavior remain unverified. Stopped at the end of block E2.
+
+### Chain 27b done
+
+- Item 0, `codex/c2-note-edits` at `31953fb`. Moved the legacy budget fixture
+  into `crates/xyn-control/tests/fixtures/` and updated the scene include in
+  the forward merge `3055e83`. The original journal test failed to compile
+  from an export of the exact `rust.nix` source fileset. The schema 7 journal
+  test passed in that fileset on note edits, scenes and bundle. The schema 8
+  checkpoint test passed on both branches that use it. The fixture audit
+  found no remaining Rust reads of repository fixtures outside `crates/`
+  across the 25 local and remote-tracking Codex 2 refs.
+- Item 1, `codex/c2-events` at `814b627`. A failed notification write wakes
+  the stdio reader and closes request admission. The subprocess regression
+  reproduced a later undo reaching the mock native listener before the fix.
+  It now verifies idle stdin wakes and no late edit reaches the listener.
+- Item 2, `codex/c2-events` at `2d4dfaf`. A rejected replacement keeps the
+  original subscription. A replacement at capacity releases the old slot
+  and retries. If the retry fails, the tool returns the native error code
+  or `IO_ERROR` with a message that the old feed was closed. Both the
+  rejection regression and the 16-subscriber replacement test pass.
+- Item 3, `codex/c2-scenes` at `0e079cb`. Capture computes its source offset
+  from the time elapsed since launch. The 44.1 kHz fixture reproduced an
+  offset of 151 where 150 was expected. The fixed test covers full clips,
+  one-sample clips and a later capture start. Arrangement rounding remains
+  inward at both ends.
+
+Rust 1.99.1 passed `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked --offline -- -D warnings`,
+`cargo test --workspace --locked --offline` and
+`cargo build --workspace --locked --offline` on events (162 tests),
+agent scopes (171), note edits (179), scenes (188) and bundle (196).
+Each workspace run skipped one opt-in ffmpeg fixture. The ffmpeg fixture
+and Linux pseudo-terminal restoration check passed separately on bundle.
+No dependency, licence or schema changes.
+
+Nix is unavailable here. Claude's `scripts/check` and VM verification
+remain pending. Roll back the behavior fixes with Git reverts and keep
+the fixture under `crates/` for the Nix source fileset.
+Stopped at the end of block E3, before block F.
+
+### Chain 28 done
+
+- `codex/c2-actions` centralizes route and keyboard metadata in `xyn-protocol`.
+  CLI and REPL help share route descriptions. The REPL completes `:call`
+  routes, MCP publishes the same schemas, and the mixer uses registry keys
+  and user overrides. Tests cover every route, help and completion output,
+  and conflicting key bindings.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 199
+  locked workspace tests passed. One codec fixture is opt-in. No dependency
+  or licence changes. Claude runs `scripts/check`. Roll back with a Git revert.
+
+### Chain 29 done
+
+- `codex/c2-markers` adds reversible loop and marker edits, marker seek,
+  meter edits and meter-aware placement. Schema 12 opens schema 11 and
+  earlier without timeline annotations. The transport stream reports
+  committed loop and next-marker metadata with acknowledged transport state.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 203
+  locked workspace tests passed, including schema migration, marker order,
+  seek, undo and redo, transport events, CLI and XynScript forms, and
+  placement across 7/8 and 4/4. One codec fixture is opt-in.
+- No dependency or licence changes. Claude runs `scripts/check`.
+  Roll back with a Git revert and keep a schema 11 checkpoint with its sidecars.
+
+### Chain 30 done
+
+- `codex/c2-tui` fix `d004f1c` keeps the selection marker and track name
+  visible in narrow mixer panes. The regression failed on the old renderer.
+  Merged the fix through events, scopes, note edits, scenes, bundle, actions
+  and markers before cutting `codex/c2-tui-editors`.
+- The step grid and note list edit the project through revision-checked
+  commands. Selection follows stable pattern and note IDs. The transport
+  bar follows engine acknowledgments and committed loop and marker events.
+  A resync reopens the event feed and reads the paged snapshot again.
+- The socket test covers step toggling, velocity and length edits, selecting
+  and editing notes, a paused mock acknowledgment, and resync after project
+  replacement. The Linux pseudo-terminal test exercised the panels, resize,
+  quit, Ctrl-C, startup failure and active connection loss.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked builds and
+  workspace tests passed on TUI (151), events (163), scopes (172), note
+  edits (180), scenes (189), bundle (197), actions (200), markers (204)
+  and TUI editors (205). The workspace suite skipped one opt-in codec test.
+- No dependency or licence changes. Nix and VM checks remain pending with
+  Claude's `scripts/check`. Roll back through Git reverts. Preserve schema 12
+  backups and use a schema 11 checkpoint with its sidecars on the older build.
+- Block F and the Codex 2 chain are complete.
