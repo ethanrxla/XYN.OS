@@ -631,11 +631,21 @@ impl<E: EngineControl> Session<E> {
     /// Publish the latest acknowledged mode and the committed timeline metadata.
     /// Next-marker lookup is O(log markers).
     fn publish_transport(&mut self, revision: u64) {
+        self.publish_transport_with(revision, None);
+    }
+
+    /// Every transport notification carries the committed loop and next
+    /// marker. A session launch adds its plan; mode, position and tempo
+    /// appear only once the engine has acknowledged a transport state.
+    fn publish_transport_with(&mut self, revision: u64, session: Option<Value>) {
         let mut payload = self
             .transport
             .map_or_else(|| serde_json::json!({}), |state| serde_json::json!(state));
         payload["loop"] = serde_json::json!(self.project.loop_region());
         payload["nextMarker"] = serde_json::json!(self.project.next_marker(self.session_tick()));
+        if let Some(session) = session {
+            payload["session"] = session;
+        }
         self.events
             .publish(revision, EventKind::Transport, payload, None);
     }
@@ -1141,6 +1151,86 @@ mod tests {
             server.join().unwrap().unwrap();
             (serde_json::from_slice(&payload).unwrap(), size)
         })
+    }
+
+    struct LaunchEngine;
+
+    impl EngineControl for LaunchEngine {
+        fn apply(&mut self, _: &Command) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn restore_project(&mut self, _: &Value) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn launch_session(&mut self, _: &xyn_protocol::LaunchPlan) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_scene_launch_notification_keeps_the_loop_and_next_marker() {
+        const PATTERN: &str = "00000000-0000-4000-8000-000000000101";
+        const SCENE: &str = "00000000-0000-4000-8000-000000000102";
+        const MARKER: &str = "00000000-0000-4000-8000-000000000103";
+        let mut session = Session::new(LaunchEngine);
+        for (id, command, args) in [
+            (
+                "track",
+                "track.create",
+                json!({"trackId":TRACK,"name":"Kick"}),
+            ),
+            (
+                "pattern",
+                "pattern.create",
+                json!({"patternId":PATTERN,"name":"Verse"}),
+            ),
+            (
+                "scene",
+                "scene.create",
+                json!({"sceneId":SCENE,"name":"One"}),
+            ),
+            (
+                "slot",
+                "slot.set",
+                json!({"sceneId":SCENE,"trackId":TRACK,"content":{"kind":"pattern","patternId":PATTERN}}),
+            ),
+            (
+                "loop",
+                "loop.set",
+                json!({"startTick":0,"endTick":3840,"enabled":true}),
+            ),
+            (
+                "marker",
+                "marker.add",
+                json!({"markerId":MARKER,"tick":960,"name":"Turn"}),
+            ),
+        ] {
+            let reply = session.dispatch(request(id, command, args));
+            assert_eq!(reply.status, Status::Applied, "{reply:?}");
+        }
+        let (_, mut events) = session
+            .subscribe(&request(
+                "events",
+                "events.subscribe",
+                json!({"kinds":["transport"]}),
+            ))
+            .unwrap();
+        let reply = session.dispatch(request(
+            "launch",
+            "session.launchScene",
+            json!({"sceneId":SCENE,"atTick":0,"quantum":"none"}),
+        ));
+        assert_eq!(reply.status, Status::Applied, "{reply:?}");
+        let crate::events::Delivery::Event(event) = events.next() else {
+            panic!("no transport notification for the launch");
+        };
+        assert_eq!(event.payload["session"]["tick"], 0);
+        assert_eq!(event.payload["loop"]["endTick"], 3840);
+        assert_eq!(event.payload["nextMarker"]["name"], "Turn");
+        // No transport acknowledgment yet, so no mode, position or tempo.
+        assert!(event.payload.get("mode").is_none());
     }
 
     #[test]

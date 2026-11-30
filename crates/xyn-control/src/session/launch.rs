@@ -122,8 +122,7 @@ impl<E: EngineControl> Session<E> {
             self.engine.launch_session(&plan)?;
             self.launches.record(&self.project, &plan, now);
             self.revision = next;
-            self.events
-                .publish(next, EventKind::Transport, json!({"session":value}), None);
+            self.publish_transport_with(next, Some(value.clone()));
         }
         Ok(Some(value))
     }
