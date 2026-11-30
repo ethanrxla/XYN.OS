@@ -1,5 +1,7 @@
+use std::convert::identity;
+
 use xyn_plugin_lab::measure::{
-    Bypass, Error, FixtureKind, LatencyOutcome, NullDb, Settings, Tail, measure,
+    Bypass, Error, FixtureKind, LatencyOutcome, LatencyPolarity, NullDb, Settings, Tail, measure,
 };
 
 fn settings() -> Settings {
@@ -21,6 +23,19 @@ fn settings() -> Settings {
 
 fn waveform() -> [f32; 48] {
     std::array::from_fn(|n| ((n * n * 13 % 53) as i32 - 26) as f32 / 26.0)
+}
+
+fn render_delay(
+    input: &[f32],
+    delay: usize,
+    max_lag: u32,
+    process: impl Fn(f32) -> f32,
+) -> Vec<f32> {
+    let mut output = vec![0.0; input.len() + max_lag as usize];
+    for (sample, &source) in output[delay..delay + input.len()].iter_mut().zip(input) {
+        *sample = process(source);
+    }
+    output
 }
 
 #[test]
@@ -166,7 +181,7 @@ fn correlation_recovers_shift_with_silent_first_frame_across_full_lag_range() {
 #[test]
 fn correlation_without_shared_channel_signal_does_not_report_a_lag() {
     let input = [1.0, 0.0, -1.0, 0.0, 0.5, 0.0];
-    let output = [0.0, 1.0, 0.0, -1.0, 0.0, 0.5];
+    let output = [0.0, 1.0, 0.0, -1.0, 0.0, 0.5, 0.0, 0.0];
     let options = Settings {
         kind: FixtureKind::Other,
         channels: 2,
@@ -183,7 +198,7 @@ fn correlation_without_shared_channel_signal_does_not_report_a_lag() {
 #[test]
 fn correlation_keeps_a_short_tail_from_outscoring_the_full_reference() {
     let input = [1.0, -1.0, 0.5, 0.25];
-    let output = [0.0, 1.0, -1.0, 0.25, 0.25, 1.0, -1.0];
+    let output = [0.0, 1.0, -1.0, 0.25, 0.25, 1.0, -1.0, 0.0, 0.0];
     let options = Settings {
         kind: FixtureKind::Other,
         reported_latency_frames: 1,
@@ -197,7 +212,7 @@ fn correlation_keeps_a_short_tail_from_outscoring_the_full_reference() {
     assert_eq!(report.latency.mismatch, Some(false));
 }
 
-fn equal_length_options() -> Settings {
+fn waveform_options() -> Settings {
     Settings {
         kind: FixtureKind::Other,
         reported_latency_frames: 7,
@@ -208,11 +223,11 @@ fn equal_length_options() -> Settings {
 }
 
 #[test]
-fn correlation_finds_seven_frame_pure_delay_in_equal_length_capture() {
+fn correlation_finds_seven_frame_pure_delay_with_capture_tail() {
     let input = waveform();
-    let mut output = [0.0; 48];
-    output[7..].copy_from_slice(&input[..41]);
-    let report = measure(&input, &output, equal_length_options(), None).unwrap();
+    let options = waveform_options();
+    let output = render_delay(&input, 7, options.max_lag_frames, identity);
+    let report = measure(&input, &output, options, None).unwrap();
     assert_eq!(report.latency.outcome, LatencyOutcome::Measured(7));
     assert_eq!(report.latency.measured_frames, Some(7));
     assert_eq!(report.latency.mismatch, Some(false));
@@ -226,17 +241,30 @@ fn correlation_reports_insufficient_capture_coverage() {
 
     let wide_search = Settings {
         max_lag_frames: 44,
-        ..equal_length_options()
+        ..waveform_options()
     };
-    let lacks_energy = measure(&input, &output, wide_search, None).unwrap();
+    let equal_length = measure(&input, &output, wide_search, None).unwrap();
     assert_eq!(
-        lacks_energy.latency.outcome,
+        equal_length.latency.outcome,
         LatencyOutcome::InsufficientCaptureCoverage
     );
-    assert_eq!(lacks_energy.latency.measured_frames, None);
-    assert_eq!(lacks_energy.latency.mismatch, None);
+    assert_eq!(equal_length.latency.measured_frames, None);
+    assert_eq!(equal_length.latency.mismatch, None);
 
-    let too_short = measure(&input, &output[..8], equal_length_options(), None).unwrap();
+    let output_with_tail = render_delay(&input, 7, wide_search.max_lag_frames, identity);
+    let one_short = measure(
+        &input,
+        &output_with_tail[..output_with_tail.len() - 1],
+        wide_search,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        one_short.latency.outcome,
+        LatencyOutcome::InsufficientCaptureCoverage
+    );
+
+    let too_short = measure(&input, &output[..8], waveform_options(), None).unwrap();
     assert_eq!(
         too_short.latency.outcome,
         LatencyOutcome::InsufficientCaptureCoverage
@@ -259,22 +287,18 @@ fn correlation_reports_insufficient_capture_coverage() {
 #[test]
 fn correlation_finds_delay_after_gain_and_saturation() {
     let input = waveform();
-    let mut output = [0.0; 48];
-    for (sample, &source) in output[7..].iter_mut().zip(&input) {
-        *sample = (1.2 * source).tanh();
-    }
-    let report = measure(&input, &output, equal_length_options(), None).unwrap();
+    let options = waveform_options();
+    let output = render_delay(&input, 7, options.max_lag_frames, |sample| {
+        (1.2 * sample).tanh()
+    });
+    let report = measure(&input, &output, options, None).unwrap();
     assert_eq!(report.latency.measured_frames, Some(7));
     assert_eq!(report.latency.mismatch, Some(false));
 }
 
 #[test]
-fn correlation_checks_the_strongest_lags_against_the_clipped_capture() {
-    let input: [f32; 8] = [1.0, 0.5, 0.0, 0.0, 0.25, 0.125, 0.0, 0.0];
-    let mut output = [0.0; 10];
-    for (sample, &source) in output[2..].iter_mut().zip(&input) {
-        *sample = source.min(0.5);
-    }
+fn correlation_finds_the_delay_of_two_clipped_events() {
+    let input = [1.0, 0.5, 0.0, 0.0, 0.25, 0.125, 0.0, 0.0];
     let options = Settings {
         kind: FixtureKind::Other,
         reported_latency_frames: 2,
@@ -283,17 +307,14 @@ fn correlation_checks_the_strongest_lags_against_the_clipped_capture() {
         input_end_frame: input.len(),
         ..settings()
     };
+    let output = render_delay(&input, 2, options.max_lag_frames, |sample| sample.min(0.5));
     let report = measure(&input, &output, options, None).unwrap();
-    assert_eq!(report.latency.outcome, LatencyOutcome::Inconclusive);
-    assert_eq!(report.latency.measured_frames, None);
-    assert_eq!(report.latency.mismatch, None);
-    let json: serde_json::Value = serde_json::from_str(&report.json().unwrap()).unwrap();
-    assert_eq!(json["latency"]["outcome"]["status"], "inconclusive");
-    assert!(report.csv().contains("latency_outcome,inconclusive,status"));
+    assert_eq!(report.latency.outcome, LatencyOutcome::Measured(2));
+    assert_eq!(report.latency.mismatch, Some(false));
 }
 
 #[test]
-fn correlation_fits_the_budget_when_trailing_padding_is_trimmed() {
+fn correlation_fits_the_budget_for_a_sparse_padded_fixture() {
     let mut input = vec![0.0; 384_000];
     for start in [0, 96_000, 192_000, 360_956] {
         input[start..start + 4].copy_from_slice(&[1.0, 0.25, -0.5, 0.125]);
@@ -356,8 +377,8 @@ fn correlation_work_limit_preserves_other_measurements() {
 }
 
 #[test]
-fn rescoring_uses_the_same_work_budget_as_the_initial_lag_search() {
-    // 4,096 lags times 4,096 shared samples exhaust the budget before rescoring.
+fn correlation_charges_every_nonzero_sample_at_every_lag() {
+    // 4,096 lags times 8,191 nonzero samples exceed the 16 Mi comparisons.
     let input = vec![0.5; 8_191];
     let options = Settings {
         kind: FixtureKind::Other,
@@ -365,7 +386,151 @@ fn rescoring_uses_the_same_work_budget_as_the_initial_lag_search() {
         input_end_frame: input.len(),
         ..settings()
     };
-    let report = measure(&input, &input, options, None).unwrap();
+    let output = render_delay(&input, 0, options.max_lag_frames, identity);
+    let report = measure(&input, &output, options, None).unwrap();
     assert_eq!(report.latency.outcome, LatencyOutcome::WorkLimitExceeded);
     assert_eq!(report.latency.measured_frames, None);
+    assert_eq!(report.sanity.nan_samples, 0);
+    assert_eq!(
+        report.tail,
+        Tail::Settled {
+            frames: 0,
+            seconds: 0.0
+        }
+    );
+}
+
+#[test]
+fn correlation_finds_delay_of_a_fixture_with_a_nearly_constant_level() {
+    let input = [0.5, 0.5, 0.75, 0.5, 0.5, 0.5];
+    let options = Settings {
+        kind: FixtureKind::Other,
+        max_lag_frames: 3,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let output = render_delay(&input, 2, options.max_lag_frames, identity);
+    let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::Measured(2));
+    let truncated = measure(&input, &output[..input.len()], options, None).unwrap();
+    assert_eq!(
+        truncated.latency.outcome,
+        LatencyOutcome::InsufficientCaptureCoverage
+    );
+}
+
+#[test]
+fn correlation_finds_delay_of_clipped_transient_with_trailing_silence() {
+    let input = [0.25, -0.5, 1.0, 0.0, 0.0, 0.0, 0.0];
+    let options = Settings {
+        kind: FixtureKind::Other,
+        max_lag_frames: 3,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let output = render_delay(&input, 1, options.max_lag_frames, |sample| {
+        sample.clamp(-0.5, 0.5)
+    });
+    let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::Measured(1));
+}
+
+#[test]
+fn correlation_finds_clipped_transient_among_repeated_quieter_events() {
+    let mut input = vec![1.0, 0.5, 0.0, 0.0, 0.0];
+    input.extend([0.25, 0.125, 0.125].repeat(4));
+    let options = Settings {
+        kind: FixtureKind::Other,
+        max_lag_frames: 16,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let output = render_delay(&input, 2, options.max_lag_frames, |sample| {
+        sample.clamp(-0.5, 0.5)
+    });
+    let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::Measured(2));
+}
+
+#[test]
+fn correlation_reports_inverted_polarity_and_confidence() {
+    let input = waveform();
+    let options = waveform_options();
+    let output = render_delay(&input, 4, options.max_lag_frames, |sample| -sample);
+    let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::Measured(4));
+    assert_eq!(report.latency.polarity, Some(LatencyPolarity::Inverted));
+    assert_eq!(report.latency.confidence, Some(1.0));
+    let json: serde_json::Value = serde_json::from_str(&report.json().unwrap()).unwrap();
+    assert_eq!(json["latency"]["polarity"], "inverted");
+    assert_eq!(json["latency"]["confidence"], 1.0);
+    let csv = report.csv();
+    assert!(csv.contains("latency_polarity,inverted,polarity"));
+    assert!(csv.contains("latency_confidence,1,ratio"));
+}
+
+#[test]
+fn correlation_uses_the_edges_of_a_periodic_fixture() {
+    let input: [f32; 64] =
+        std::array::from_fn(|frame| (std::f32::consts::TAU * (frame % 8) as f32 / 8.0).sin());
+    let options = Settings {
+        kind: FixtureKind::Other,
+        max_lag_frames: 16,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let output = render_delay(&input, 3, options.max_lag_frames, identity);
+    let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::Measured(3));
+    assert_eq!(report.latency.polarity, Some(LatencyPolarity::Normal));
+}
+
+#[test]
+fn correlation_reports_an_exact_tie_across_polarities() {
+    let input = [1.0, 0.0];
+    let output = [1.0, -1.0, 0.0];
+    let options = Settings {
+        kind: FixtureKind::Other,
+        max_lag_frames: 1,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::Inconclusive);
+    assert_eq!(report.latency.measured_frames, None);
+    assert_eq!(report.latency.polarity, None);
+    assert_eq!(report.latency.confidence, None);
+    assert_eq!(report.latency.mismatch, None);
+    let json: serde_json::Value = serde_json::from_str(&report.json().unwrap()).unwrap();
+    assert_eq!(json["latency"]["outcome"]["status"], "inconclusive");
+    assert!(report.csv().contains("latency_outcome,inconclusive,status"));
+}
+
+#[test]
+fn correlation_uses_the_entire_capture_to_determine_confidence() {
+    let input = [1.0, 0.0];
+    let output = [1.0, 0.0, 1.0];
+    let options = Settings {
+        kind: FixtureKind::Other,
+        max_lag_frames: 0,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::Measured(0));
+    assert_eq!(report.latency.confidence, Some(1.0 / 2.0_f64.sqrt()));
+
+    for (input, output) in [
+        ([0.0; 2], output),
+        (input, [0.0; 3]),
+        (input, [1e-8, 0.0, 1.0]),
+    ] {
+        let report = measure(&input, &output, options, None).unwrap();
+        assert_eq!(report.latency.outcome, LatencyOutcome::NoMatch);
+        assert_eq!(report.latency.confidence, None);
+    }
+
+    let report = measure(&input, &[1.0, 0.0, f32::NAN], options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::Inconclusive);
+    assert_eq!(report.sanity.nan_samples, 1);
 }
