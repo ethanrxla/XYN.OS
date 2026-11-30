@@ -465,3 +465,52 @@ Architect review is pending.
 
 To roll back, revert `e067748` on `codex/c3-lab-measure`, merge the revert
 forward and revert this contract and notes update on the stack tip.
+
+## Prompt 20g — done (Block G8)
+
+Implementation `ce8138c` on `codex/c3-lab-measure` (#63), merged through
+`codex/c3-lab-contracts`. `FixtureKind::latency_method()` selects latency
+behavior from fixture metadata. `SteadyTone` covers sine and other steady
+periodic tones. They report `NotApplicable` with the reason
+`periodic fixture` in JSON and CSV. The impulse peak and least-squares
+algorithms retain their existing behavior, including the period-8 scoring
+test. Sanity, tail and optional bypass measurements run for both new tests.
+
+Both tests recreate the repository's 1 kHz, −18 dBFS, five-second 48 kHz
+mono tone with 24-bit PCM quantization and search lags 0–63. The same
+assertions failed with the 20f measurement path and passed after adding
+the fixture-kind gate.
+
+| 20g regression | Before the gate | After the gate |
+| --- | --- | --- |
+| 64-frame delay, outside the search range | `Measured(40)` | `NotApplicable`, periodic fixture |
+| 11-frame delay, inside the search range | `Measured(11)` | `NotApplicable`, periodic fixture |
+
+The Lab contract documents the fixture classifications. The shared fixture
+generator and README still list latency as a sine use. Those files sit
+outside this prompt chain's ownership.
+
+Rust 1.99.1. All 24 tests in
+`cargo test -p xyn-plugin-lab --locked --test measure` passed. Each branch
+passed `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings` and
+`cargo test --workspace --locked` under umask 022 before push.
+
+| Branch | Implementation or merge | Passed | Failed | Ignored |
+| --- | --- | ---: | ---: | ---: |
+| `codex/c3-lab-measure` | `ce8138c` | 262 | 0 | 1 |
+| `codex/c3-validator` | `d488433` | 263 | 0 | 1 |
+| `codex/c3-trace-stats` | `34fef63` | 271 | 0 | 1 |
+| `codex/c3-recall-consent` | `673fe9b` | 275 | 0 | 1 |
+| `codex/c3-recall-timeline` | `c0e8c18` | 278 | 0 | 1 |
+| `codex/c3-patch-destinations` | `0ef4a55` | 280 | 0 | 1 |
+| `codex/c3-lab-contracts` | `381b12d` | 280 | 0 | 1 |
+
+The single ignored media fixture requires FFmpeg with specific encoders.
+No dependencies or licenses changed. Nix is unavailable. `scripts/check`
+stopped at `nix: command not found`. Claude owns the pending
+`scripts/check`, Nix lint, VM validation and stacked draft PR updates.
+Architect review is pending.
+
+To roll back, revert `ce8138c` on `codex/c3-lab-measure`, merge the revert
+forward and revert this contract and notes update on the stack tip.

@@ -86,15 +86,24 @@ engine command application and recovery.
 `Settings`. Geometry uses `sample_rate_hz`, `block_frames`, `channels`
 (1–64) and the caller-declared `input_end_frame`. Settings also carry the
 `fixture_hash`, `build_hash`, `kind` and optional `seed`.
-`FixtureKind` is `Impulse`, `Other`, `Random` or `Nonlinear`. The report
-repeats the hashes, rate, block size, channels and seed.
+The caller sets `FixtureKind` from the fixture's intended use. Use `Impulse`
+for a single impulse, `Click` for click fixtures, `Random` for noise,
+`Sweep` for sweeps, and `Other` or `Nonlinear` for custom aperiodic
+timing fixtures. Classify the 1 kHz sine and other steady periodic tones
+as `SteadyTone`. The report repeats the hashes, rate, block size, channels
+and seed.
 
 | Public result | Calculation and units |
 | --- | --- |
-| `Latency` | Impulse uses the dominant peak offset in frames. Other signals fit a delayed and gain-scaled copy of the full fixture over the inclusive range from zero to `max_lag_frames`. The report records the typed `LatencyOutcome`, optional `measured_frames`, `reported_frames` from `reported_latency_frames`, `tolerance_frames` and optional `mismatch`. A measured correlation also gives `polarity` (`normal` or `inverted`) and `confidence` (an absolute normalized dot product from 0 to 1). |
+| `Latency` | Impulse uses the dominant peak offset in frames. Correlation fixtures fit a delayed and gain-scaled copy of the full fixture over the inclusive range from zero to `max_lag_frames`. The report records the typed `LatencyOutcome`, optional `measured_frames`, `reported_frames` from `reported_latency_frames`, `tolerance_frames` and optional `mismatch`. A measured correlation also gives `polarity` (`normal` or `inverted`) and `confidence` (an absolute normalized dot product from 0 to 1). |
 | `Sanity` | Counts `nan_samples`, `infinite_samples` and `denormal_samples_after_input`, records the zero-based interleaved `first_nonfinite_sample` and finite `dc_offset_per_channel` in full scale. |
 | `Tail` | Looks after the input end for the last frame at or above positive finite `tail_threshold` in full scale. Nonfinite values prevent settling. `Settled` gives frames and seconds. `Truncated` gives observed frames when the recording ends before a below-threshold tail. |
 | `Bypass`, `Null`, `NullDb` | Optional bypass `output` of the same length uses the level-match `gain_offset_db` before subtraction. `residual_rms` is full scale and `residual_dbfs` is `DbFs` or typed `NegativeInfinity`. Random or nonlinear fixtures require a seed to report a null. |
+
+For `SteadyTone`, latency reports `NotApplicable` with the reason
+`periodic fixture`. The status is `not_applicable` in JSON and CSV. JSON
+includes `latency.reason` and CSV includes a `latency_reason` row. Sanity,
+tail and optional bypass measurements still run.
 
 Impulse, sanity, tail and bypass each take O(samples). For correlation,
 render the entire fixture followed by at least `max_lag_frames` of silence.
