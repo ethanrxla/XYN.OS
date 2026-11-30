@@ -146,6 +146,11 @@ impl Recorder {
                 event,
             },
         )?;
+        // Hand the event to the kernel before any PCM that depends on it.
+        // The audio buffer can flush on its own, and recovery trusts the
+        // file extent, so a gap still buffered here at a crash would place
+        // the later frames too early. Events are rare, so this costs little.
+        self.journal.flush()?;
         self.discontinuities.push(event);
         self.position = event.position + event.missing_frames;
         Ok(())
