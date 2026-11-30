@@ -27,6 +27,7 @@ The look in one sentence: **the workflow and feel of FL Studio 12 for a trap pro
 | [09 Hand and coins](09-hand-and-coins.md) | The founder's drawing for the boot screen, traced into curves: what his picture is, how it was traced without losing a hatch stroke, the layers and the three coins, the colouring chosen for Xyn.OS, and how the trace was checked |
 | [10 The hand and coins in 3D](10-hand-relief.md) | That drawing as a relief in Blender: the height each part is given, where one coin ends on another, why the coins lean, the lights and finishes, and how the relief is checked against the drawing |
 | [11 The boot sequence](11-boot-sequence.md) | The boot screen as a preview: the drawing printed in by falling rack steps, stood up as metal, turned in the light and printed over by the logo. How the frames are made, how the pieces are checked against each other, and a plan for playing it at boot |
+| [12 Getting the most from the RTX 5070](12-rtx-5070.md) | What the card is for in this project: rendering the artwork in Blender, outside the OS, and drawing the interface inside it, and why it stays out of the audio. The settings that matter, what Blender's public benchmark says to expect, what the desktop profile already sets, and what has to be tested on the real machine. Nothing in it was run on the card |
 
 ## Files
 

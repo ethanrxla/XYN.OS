@@ -34,7 +34,7 @@ The hand and coins in 3D ([10](10-hand-relief.md)) is the first job here that is
 
 Render on the **host that owns the GPU** (Windows or Pop!_OS), not inside the VirtualBox guest; the guest has no access to the card. The scripts only read the repo and write PNG and JSON files. They write to `build/design/` (git-ignored) unless told otherwise; pass `--out design/assets/skin` to replace the committed sprites. The sprites are committed so the OS build never needs Blender or a GPU.
 
-Use a current Blender release and a current NVIDIA driver. The scripts pick OptiX, then CUDA, then CPU, and print which one they used. If the line says `device CPU`, the card was not found.
+Use a current Blender release and a current NVIDIA driver. The scripts pick OptiX, then CUDA, then CPU, and print which one they used. If the line says `device CPU`, the card was not found. What the card is for in this project, the settings that matter and what to expect from it are in [12](12-rtx-5070.md).
 
 ## Scripts
 
