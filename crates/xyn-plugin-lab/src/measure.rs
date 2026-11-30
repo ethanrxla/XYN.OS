@@ -6,6 +6,9 @@ use crate::BuildHash;
 use serde::Serialize;
 
 const MAX_CORRELATION_WORK: usize = 16 * 1024 * 1024;
+const RESCORE_CANDIDATES: usize = 4;
+/// Require a one-percentage-point gap on the coverage-adjusted score scale.
+const MIN_RESCORE_MARGIN: f64 = 0.01;
 
 /// Two time points are the minimum for comparing the shape of a short fixture.
 const MIN_CORRELATION_FRAMES: usize = 2;
@@ -49,7 +52,6 @@ pub struct Bypass<'a> {
 pub enum Error {
     InvalidGeometry,
     InvalidThreshold,
-    ExcessiveCorrelation,
     NonDeterministicNull,
     InvalidBypass,
 }
@@ -60,6 +62,8 @@ pub enum LatencyOutcome {
     Measured(u32),
     NoMatch,
     InsufficientCaptureCoverage,
+    WorkLimitExceeded,
+    Inconclusive,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -114,11 +118,16 @@ pub struct Report {
     pub bypass: Option<Null>,
 }
 
-/// Sanity, impulse latency, tail and bypass are O(samples). Cross-correlation
-/// costs O(input samples + requested lags × common-window samples) with at
-/// most 16 Mi sample comparisons. The common window must fit at every lag
-/// and retain at least two frames and half the input's finite signal energy.
-/// Scratch space is O(channels). Off-thread only.
+/// Sanity, impulse latency, tail and bypass are O(samples). Correlation takes
+/// O(input samples + requested lags × common-window samples + up to four
+/// candidates × additional overlap samples). Both passes share a 16 Mi
+/// sample-comparison cap. The common window fits every requested lag, has at
+/// least two frames and retains half the input's finite signal energy. The
+/// four strongest positive matches are rescored over each available fixture
+/// overlap with the cached common-window sums. The normalized score is
+/// weighted by the fraction of input energy observed at that lag. Trailing
+/// all-zero frames beyond the minimum length are omitted. Scratch space is
+/// O(channels), with a fixed four candidates. Off-thread only.
 pub fn measure(
     input: &[f32],
     output: &[f32],
@@ -146,7 +155,7 @@ pub fn measure(
         impulse_lag(input, output, channels, max_lag)
             .map_or(LatencyOutcome::NoMatch, LatencyOutcome::Measured)
     } else {
-        correlation(input, output, channels, max_lag)?
+        correlation(input, output, channels, max_lag)
     };
     let measured = match outcome {
         LatencyOutcome::Measured(frames) => Some(frames),
@@ -197,22 +206,70 @@ fn impulse_lag(input: &[f32], output: &[f32], channels: usize, max_lag: usize) -
     u32::try_from(peak(search)? / channels).ok()
 }
 
-fn correlation(
-    input: &[f32],
-    output: &[f32],
-    channels: usize,
-    max_lag: usize,
-) -> Result<LatencyOutcome, Error> {
+/// Remove only complete silent frames. Keep the minimum comparison length.
+fn trim_trailing_zero_frames(samples: &[f32], channels: usize) -> &[f32] {
+    let mut frames = samples.chunks_exact(channels);
+    let min_frames = MIN_CORRELATION_FRAMES.min(frames.len());
+    let end = frames
+        .rposition(|frame| frame.iter().any(|&sample| sample != 0.0))
+        .map_or(min_frames, |last| (last + 1).max(min_frames));
+    &samples[..end * channels]
+}
+
+#[derive(Clone, Copy, Default)]
+struct CorrelationSums {
+    dot: f64,
+    input_energy: f64,
+    output_energy: f64,
+}
+
+impl CorrelationSums {
+    fn extend(mut self, input: &[f32], output: &[f32]) -> Option<Self> {
+        for (&a, &b) in input.iter().zip(output) {
+            if !a.is_finite() {
+                continue;
+            }
+            if !b.is_finite() {
+                // A damaged capture must not turn this lag into a fragment match.
+                return None;
+            }
+            let (a, b) = (f64::from(a), f64::from(b));
+            self.dot += a * b;
+            self.input_energy += a * a;
+            self.output_energy += b * b;
+        }
+        Some(self)
+    }
+
+    fn score(self) -> f64 {
+        let norm = (self.input_energy * self.output_energy).sqrt();
+        if norm == 0.0 {
+            0.0
+        } else {
+            self.dot.abs() / norm
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LagCandidate {
+    lag: usize,
+    sums: CorrelationSums,
+    score: f64,
+}
+
+fn correlation(input: &[f32], output: &[f32], channels: usize, max_lag: usize) -> LatencyOutcome {
+    let input = trim_trailing_zero_frames(input, channels);
     let common_frames = (output.len() / channels)
         .saturating_sub(max_lag)
         .min(input.len() / channels);
     if common_frames < MIN_CORRELATION_FRAMES {
-        return Ok(LatencyOutcome::InsufficientCaptureCoverage);
+        return LatencyOutcome::InsufficientCaptureCoverage;
     }
 
     // The longest prefix that fits at max_lag contains every reference frame
     // available across the range. Any shorter window can only lose energy.
-    let reference = &input[..common_frames * channels];
+    let reference = trim_trailing_zero_frames(&input[..common_frames * channels], channels);
     let energy = |samples: &[f32]| {
         samples
             .iter()
@@ -224,49 +281,69 @@ fn correlation(
     let reference_energy = energy(reference);
     let input_energy = reference_energy + energy(&input[reference.len()..]);
     if input_energy == 0.0 {
-        return Ok(LatencyOutcome::NoMatch);
+        return LatencyOutcome::NoMatch;
     }
     if reference_energy < MIN_CORRELATION_ENERGY_FRACTION * input_energy {
-        return Ok(LatencyOutcome::InsufficientCaptureCoverage);
+        return LatencyOutcome::InsufficientCaptureCoverage;
     }
-    if (max_lag + 1)
+    let Some(mut work_left) = (max_lag + 1)
         .checked_mul(reference.len())
-        .is_none_or(|work| work > MAX_CORRELATION_WORK)
-    {
-        return Err(Error::ExcessiveCorrelation);
+        .and_then(|work| MAX_CORRELATION_WORK.checked_sub(work))
+    else {
+        return LatencyOutcome::WorkLimitExceeded;
+    };
+
+    let mut candidates: [Option<LagCandidate>; RESCORE_CANDIDATES] = [None; RESCORE_CANDIDATES];
+    for lag in 0..=max_lag {
+        let shift = lag * channels;
+        let Some(sums) =
+            CorrelationSums::default().extend(reference, &output[shift..shift + reference.len()])
+        else {
+            continue;
+        };
+        let score = sums.score();
+        if score > 0.0
+            && let Some(rank) = candidates
+                .iter()
+                .position(|slot| slot.is_none_or(|candidate| score > candidate.score))
+        {
+            candidates.copy_within(rank..RESCORE_CANDIDATES - 1, rank + 1);
+            candidates[rank] = Some(LagCandidate { lag, sums, score });
+        }
     }
 
-    let mut best = None;
-    'lags: for lag in 0..=max_lag {
-        let shift = lag * channels;
-        let (mut dot, mut output_energy) = (0.0, 0.0);
-        for (&a, &b) in reference
-            .iter()
-            .zip(&output[shift..shift + reference.len()])
-        {
-            if !a.is_finite() {
-                continue;
-            }
-            if !b.is_finite() {
-                // A damaged capture must not turn this lag into a fragment match.
-                continue 'lags;
-            }
-            let (a, b) = (f64::from(a), f64::from(b));
-            dot += a * b;
-            output_energy += b * b;
-        }
-        if output_energy == 0.0 {
+    for slot in &mut candidates {
+        let Some(candidate) = slot else {
             continue;
-        }
-        let score = (dot / (reference_energy * output_energy).sqrt()).abs();
-        // An equally good match keeps the earliest lag.
-        if score > 0.0 && best.is_none_or(|(_, previous)| score > previous + 1e-12) {
-            best = Some((lag as u32, score));
-        }
+        };
+        let shift = candidate.lag * channels;
+        let end = input.len().min(output.len() - shift);
+        // Reuse the common sums. Charge only comparisons beyond that window.
+        let Some(remaining) = work_left.checked_sub(end - reference.len()) else {
+            return LatencyOutcome::WorkLimitExceeded;
+        };
+        work_left = remaining;
+        let Some(sums) = candidate.sums.extend(
+            &input[reference.len()..end],
+            &output[shift + reference.len()..shift + end],
+        ) else {
+            *slot = None;
+            continue;
+        };
+        candidate.score = sums.score() * (sums.input_energy / input_energy);
     }
-    Ok(best.map_or(LatencyOutcome::NoMatch, |(lag, _)| {
-        LatencyOutcome::Measured(lag)
-    }))
+
+    let score = |candidate: &Option<LagCandidate>| candidate.map_or(0.0, |c| c.score);
+    candidates.sort_unstable_by(|a, b| score(b).total_cmp(&score(a)));
+    let Some(best) = candidates[0].filter(|candidate| candidate.score > 0.0) else {
+        return LatencyOutcome::NoMatch;
+    };
+    if candidates[1]
+        .is_some_and(|rival| rival.score > 0.0 && best.score - rival.score <= MIN_RESCORE_MARGIN)
+    {
+        return LatencyOutcome::Inconclusive;
+    }
+    LatencyOutcome::Measured(best.lag as u32)
 }
 
 fn sanity(output: &[f32], channels: usize, input_end: usize) -> Sanity {
@@ -390,6 +467,8 @@ impl Report {
             match self.latency.outcome {
                 LatencyOutcome::Measured(_) => "measured",
                 LatencyOutcome::NoMatch => "no_match",
+                LatencyOutcome::WorkLimitExceeded => "work_limit_exceeded",
+                LatencyOutcome::Inconclusive => "inconclusive",
                 LatencyOutcome::InsufficientCaptureCoverage => "insufficient_capture_coverage",
             }
             .into(),

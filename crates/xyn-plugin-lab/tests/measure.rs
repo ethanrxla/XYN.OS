@@ -267,3 +267,105 @@ fn correlation_finds_delay_after_gain_and_saturation() {
     assert_eq!(report.latency.measured_frames, Some(7));
     assert_eq!(report.latency.mismatch, Some(false));
 }
+
+#[test]
+fn correlation_checks_the_strongest_lags_against_the_clipped_capture() {
+    let input: [f32; 8] = [1.0, 0.5, 0.0, 0.0, 0.25, 0.125, 0.0, 0.0];
+    let mut output = [0.0; 10];
+    for (sample, &source) in output[2..].iter_mut().zip(&input) {
+        *sample = source.min(0.5);
+    }
+    let options = Settings {
+        kind: FixtureKind::Other,
+        reported_latency_frames: 2,
+        latency_tolerance_frames: 0,
+        max_lag_frames: 8,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::Inconclusive);
+    assert_eq!(report.latency.measured_frames, None);
+    assert_eq!(report.latency.mismatch, None);
+    let json: serde_json::Value = serde_json::from_str(&report.json().unwrap()).unwrap();
+    assert_eq!(json["latency"]["outcome"]["status"], "inconclusive");
+    assert!(report.csv().contains("latency_outcome,inconclusive,status"));
+}
+
+#[test]
+fn correlation_fits_the_budget_when_trailing_padding_is_trimmed() {
+    let mut input = vec![0.0; 384_000];
+    for start in [0, 96_000, 192_000, 360_956] {
+        input[start..start + 4].copy_from_slice(&[1.0, 0.25, -0.5, 0.125]);
+    }
+    let mut output = vec![0.0; input.len() + 44];
+    output[7..7 + input.len()].copy_from_slice(&input);
+    let options = Settings {
+        kind: FixtureKind::Other,
+        reported_latency_frames: 7,
+        max_lag_frames: 44,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::Measured(7));
+    assert_eq!(report.latency.mismatch, Some(false));
+}
+
+#[test]
+fn correlation_work_limit_preserves_other_measurements() {
+    let input = vec![0.5; 240_000];
+    let mut output = vec![0.0; input.len() + 80];
+    output[..input.len()].copy_from_slice(&input);
+    output[3] = f32::NAN;
+    output[input.len() + 2] = 0.25;
+    let options = Settings {
+        kind: FixtureKind::Other,
+        max_lag_frames: 80,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let bypass = Bypass {
+        output: &input,
+        gain_offset_db: 0.0,
+    };
+    let report = measure(&input, &output, options, Some(bypass)).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::WorkLimitExceeded);
+    assert_eq!(report.latency.measured_frames, None);
+    assert_eq!(report.latency.mismatch, None);
+    assert_eq!(report.sanity.nan_samples, 1);
+    assert_eq!(report.sanity.first_nonfinite_sample, Some(3));
+    assert_eq!(
+        report.tail,
+        Tail::Settled {
+            frames: 3,
+            seconds: 3.0 / 48_000.0,
+        }
+    );
+    assert_eq!(
+        report.bypass.unwrap().residual_dbfs,
+        NullDb::NegativeInfinity
+    );
+    let json: serde_json::Value = serde_json::from_str(&report.json().unwrap()).unwrap();
+    assert_eq!(json["latency"]["outcome"]["status"], "work_limit_exceeded");
+    assert!(
+        report
+            .csv()
+            .contains("latency_outcome,work_limit_exceeded,status")
+    );
+}
+
+#[test]
+fn rescoring_uses_the_same_work_budget_as_the_initial_lag_search() {
+    // 4,096 lags times 4,096 shared samples exhaust the budget before rescoring.
+    let input = vec![0.5; 8_191];
+    let options = Settings {
+        kind: FixtureKind::Other,
+        max_lag_frames: 4_095,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let report = measure(&input, &input, options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::WorkLimitExceeded);
+    assert_eq!(report.latency.measured_frames, None);
+}
