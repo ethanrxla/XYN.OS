@@ -38,7 +38,7 @@ The hand and coins is the founder's picture, which he says his team made. The pi
 - The files are the founder's drawing shape for shape. Do not redraw, smooth or simplify them by hand.
 - Recolour by layer only, in `build_brand.py`. The colours of `hand-coins-on-dark.svg` are the ones he chose, and they come from the tokens.
 - Under about 160 px tall the hatching closes up and the picture reads as a shape.
-- The 3D relief is built from `src/hand-coins.paths.json` by `design/blender/hand_relief.py` and checked against `hand-coins-on-dark.svg`. It gives each traced shape a height and draws nothing. See [docs/design/10-hand-relief.md](../../docs/design/10-hand-relief.md).
+- The 3D relief is built from `src/hand-coins.paths.json` by `design/blender/hand_relief.py` and checked against `hand-coins-on-dark.svg`. It gives each traced shape a height and draws nothing. See [docs/design/10-hand-relief.md](../../docs/design/10-hand-relief.md). The boot sequence is made from that relief and ends on `xyn-os-on-dark.svg`: [docs/design/11-boot-sequence.md](../../docs/design/11-boot-sequence.md).
 
 ## Rebuild
 
@@ -56,4 +56,5 @@ python3 design/tools/trace_hand_source.py /path/to/hand_coins.png --report
 python3 design/tools/check_hand_trace.py /path/to/hand_coins.png   # after a new trace and build
 node design/preview/shot.js hand                                    # redraws design/preview/hand.png
 python3 design/tools/check_hand_relief.py                           # the 3D relief is still the drawing (needs Blender)
+python3 design/tools/check_boot.py                                  # the boot sequence still starts on the drawing and ends on the logo (needs Blender)
 ```

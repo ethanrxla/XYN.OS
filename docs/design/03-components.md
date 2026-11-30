@@ -90,12 +90,13 @@ A grey tool window. The strips are the playlist's tracks in the playlist's order
 - The selected strip is a lighter grey with a violet outline, its number is dark on violet, and the panel to the right of the strips shows **its** input, inserts, sends, EQ, stereo line, output and latency.
 - Every strip has the same rows at the same heights. A row or a key a strip has no use for (arm on a bus, receive on a track) is left empty, so each row reads straight across the mixer.
 - **Whole pixels.** The first pixel of a strip is its bevel and the last its border, so its face is 34 wide (82 on a wide strip). Every part is centred on that even width and so starts on a whole pixel, which leaves nothing to a renderer's rounding. On a face 35 wide the two bars of a meter came to 3.5 px each, and the browser drew them 4 and 3 wide.
-- **Strip keys** are 14 square on a slim strip, two to a row, their outer edges in line with the fader slot's.
-  - **Invert phase** (a circle with a stroke through it) and **swap left and right** (two opposed arrows) sit above the fader. Each is a raised grey key that fills amber while it is on.
+- **Strip keys** are 14 square on a slim strip, two to a row, their outer edges in line with the fader slot's. Rendered, a key is a black satin cap in a socket from `strip_keys@3x.png` (up, down, on, armed and off, at 14 and again at 16), and its mark is drawn on top. A key's size includes its socket, so a rendered key covers exactly the box of the vector key.
+  - **Invert phase** (a circle with a stroke through it) and **swap left and right** (two opposed arrows) sit above the fader. Each is a raised key that fills amber while it is on.
   - **Record arm:** a raised key with a dark red dot, below the fader at the left; armed, the whole key is red. Audio and instrument tracks only.
   - **Effects** (`FX`), beside arm: its letters are lit green while the track's plug-ins run. Off, it is a dark socket with the letters struck through, and every plug-in of the track is drawn held wherever it is listed.
 - **Separation:** the small knob under pan. Middle: as it is. Right: the sides merge towards mono. Left: wider.
-- **Receive key:** a sunk socket on a bus, a return and the master; a raised amber key where the selected track plays in; with a 16 px level knob beside it where it does so through a send.
+- **Receive key:** a sunk socket on a bus, a return and the master; a raised amber key where the selected track plays in; with a 16 px level knob beside it where it does so through a send. Rendered, these are the `off` and the `on` cell of the strip keys.
+- **EQ handles** in the track panel mark the bands on the curve: beads of 6 px in the band's colour, from `eq_handles@3x.png` (amber, violet and blue, and grey for a band that is switched off). A handle is a glossy bead with no bezel, so it is not taken for a light.
 - **Wide** (84 wide) is the console view for tracking and mixdown: four insert slots and two sends on the strip, as the same keys the playlist uses; one row with the light, pan and separation; one row with arm and effects at the left and phase and swap at the right (16 square); the output as a named field; and a name plate in the track colour at the foot. Same light, same fader.
 - What each of the four extras does, and what the engine still lacks for them, is in [08 Tracks](08-tracks.md#the-four-strip-extras).
 
@@ -109,7 +110,7 @@ A grey tool window. The strips are the playlist's tracks in the playlist's order
 ## Playlist
 
 - **Picker** (132 wide): everything you can paint, grouped as Patterns, Audio and Automation, each row with its colour and an icon for its kind. The selected row is what Draw and Paint place.
-- **Track header** (380 wide by default, the full height of the row): a tag filled with the track's dim colour, holding its number, name, light, arm and monitor, then the track's INSERTS and SENDS as slots, and I/O when switched on. It is specified in [08 Tracks](08-tracks.md#the-playlist-track-header). Rows are 36 high by default. There are no unused rows: under the last track is the place where a new one starts.
+- **Track header** (380 wide by default, the full height of the row): a tag filled with the track's dim colour, holding its number, name, light, arm and monitor (the strip's own 14 px keys), then the track's INSERTS and SENDS as slots, and I/O when switched on. It is specified in [08 Tracks](08-tracks.md#the-playlist-track-header). Rows are 36 high by default. There are no unused rows: under the last track is the place where a new one starts.
 - **Ruler:** bar numbers, a violet bar for the loop range, and coloured section markers (Intro, Hook, Verse).
 - **Grid:** dark bar lines, fainter beat lines, alternate four-bar blocks slightly lighter.
 - **Clip:** name bar in the full track colour with dark text; body in the dim colour, slightly see-through so the grid shows; notes, hits, waveform or automation curve drawn in the full colour. Selected: 2 px light outline. Muted: grey name bar and body.

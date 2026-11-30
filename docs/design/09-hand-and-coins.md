@@ -96,7 +96,7 @@ Measured contrast: lines on the hand 6.6 to 1, on the cuff 9.0 and on the ground
 ## What it is for
 
 - **3D.** Built, as a first draft: [10](10-hand-relief.md). Each layer is a part: the hand and cuff are low relief, the lines are raised on them, and each coin is a disc that leans on the one beneath it and catches light. The coins cannot lift or turn yet (see point 2 under [still open](#still-open)).
-- **Boot screen.** Planned, not built. Lines first, the coins light, the fills come up, and the picture resolves into the logo, whose amber dot lights last.
+- **Boot screen.** A first preview exists: [11](11-boot-sequence.md). The lines are printed first, the fills come up, the picture stands up as metal and turns in the light, and it resolves into the logo, whose amber dot lights last. It is not wired into the OS.
 
 ## Rebuild
 

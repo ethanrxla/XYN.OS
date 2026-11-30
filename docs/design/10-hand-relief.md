@@ -1,6 +1,6 @@
 # 10 — The hand and coins in 3D
 
-**Status:** first draft (2026-11-29). The founder chose this as the next piece to build the same day. His drawing now stands up as a relief in Blender, in the colouring he chose, and there are two pictures of it: the whole drawing and a close-up of the coins. How it looks (the camera, the lights, the finishes, how deep the relief is) is proposed and is his to accept or change. Nothing moves yet. The boot animation is the next document and does not exist.
+**Status:** first draft (2026-11-29). The founder chose this as the next piece to build the same day. His drawing now stands up as a relief in Blender, in the colouring he chose, and there are two pictures of it: the whole drawing and a close-up of the coins. How it looks (the camera, the lights, the finishes, how deep the relief is) is proposed and is his to accept or change. Nothing in it moves. The boot sequence made from it, in which the camera and the lights move, is [11](11-boot-sequence.md).
 
 ![The relief, whole](../../design/preview/hand_relief_still.jpg)
 
@@ -87,6 +87,8 @@ Every edge is rounded by 0.7 px in the shading only (Blender's Bevel node). A ri
 
 The blue light is kept low and to one side because blue light on gold turns green.
 
+The boot sequence ([11](11-boot-sequence.md)) uses these finishes and these lights as they are. It moves two of the lights round and back, and twice in a loop makes the amber one up to 35% stronger.
+
 **Cameras.** Both have a shallow depth of field, the way a lens close to a small object does. The still is sharp at the middle coin, and the cuff and the fingertips go soft. The close-up is sharp between the middle coin and the front coin.
 
 ## Run it
@@ -152,7 +154,7 @@ Other evidence:
 - Render times on a four-core cloud CPU, at 1920 × 1080 and 128 samples: the still 192 s, the close-up 366 s.
 - The two JPEG files in `design/preview/` are the script's own output for `--view still --jpeg` and `--view close --jpeg`, with `--cpu`.
 - The script and the check ran on Blender 5.3 as the `bpy` Python module (`python design/blender/hand_relief.py -- …`). The `blender --background` command line was **not** run here, and neither was the branch of the check that calls it.
-- **Not** tested: the RTX 5070, OptiX or CUDA, the Blender application. Nothing is animated and nothing is wired into the OS.
+- **Not** tested: the RTX 5070, OptiX or CUDA, the Blender application. Nothing is wired into the OS.
 
 ## What is approximate
 
@@ -166,5 +168,5 @@ Other evidence:
 
 1. **The look is the founder's to accept.** The camera, the lights, the finishes and how deep the relief stands are a first proposal. Each is a few numbers at the top of the script.
 2. **A coin that lifts or turns.** The relief shows only what the drawing shows. A coin that lifts off the hand or flips uncovers what the drawing hides (the hand under the coins and the covered parts of the two back coins) and shows a back that was never drawn. Those are new artwork for him to approve ([09](09-hand-and-coins.md#still-open), point 2). The same goes for pulling the camera back past the edges of his picture.
-3. **Its use on the boot screen.** Nothing here is wired into the OS. The animation, and how it is played at boot (Plymouth, the login screen, the Plasma splash), come next and will need the VM.
+3. **Its use on the boot screen.** [11](11-boot-sequence.md) is a first preview of the animation: the camera and the lights move and the relief does not. Nothing is wired into the OS. How the sequence would be played at boot (Plymouth, the login screen, the Plasma splash) is planned there and needs the VM.
 4. **The logo in 3D.** Not built. Blender imports the logo's SVG files directly ([07](07-brand.md)).
