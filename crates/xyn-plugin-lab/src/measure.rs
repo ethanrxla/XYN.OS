@@ -7,6 +7,12 @@ use serde::Serialize;
 
 const MAX_CORRELATION_WORK: usize = 16 * 1024 * 1024;
 
+/// Two time points are the minimum for comparing the shape of a short fixture.
+const MIN_CORRELATION_FRAMES: usize = 2;
+/// Keep at least half the fixture's finite energy so a weak prefix cannot
+/// stand in for the main signal.
+const MIN_CORRELATION_ENERGY_FRACTION: f64 = 0.5;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FixtureKind {
     Impulse,
@@ -26,6 +32,7 @@ pub struct Settings {
     pub seed: Option<u64>,
     pub reported_latency_frames: u32,
     pub latency_tolerance_frames: u32,
+    /// Inclusive upper bound of the search, in frames.
     pub max_lag_frames: u32,
     pub input_end_frame: usize,
     pub tail_threshold: f32,
@@ -47,8 +54,17 @@ pub enum Error {
     InvalidBypass,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "status", content = "frames")]
+pub enum LatencyOutcome {
+    Measured(u32),
+    NoMatch,
+    InsufficientCaptureCoverage,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Latency {
+    pub outcome: LatencyOutcome,
     pub measured_frames: Option<u32>,
     pub reported_frames: u32,
     pub tolerance_frames: u32,
@@ -99,9 +115,10 @@ pub struct Report {
 }
 
 /// Sanity, impulse latency, tail and bypass are O(samples). Cross-correlation
-/// takes O(input samples + eligible lags × reference samples) with at most
-/// 16 Mi sample comparisons. Every lag uses the same signal-bearing reference
-/// window of at least two frames. Scratch space is O(channels). Off-thread only.
+/// costs O(input samples + requested lags × common-window samples) with at
+/// most 16 Mi sample comparisons. The common window must fit at every lag
+/// and retain at least two frames and half the input's finite signal energy.
+/// Scratch space is O(channels). Off-thread only.
 pub fn measure(
     input: &[f32],
     output: &[f32],
@@ -118,18 +135,22 @@ pub fn measure(
         || settings.sample_rate_hz == 0
         || settings.block_frames == 0
         || settings.input_end_frame > input.len() / channels
-        || settings.input_end_frame > output.len() / channels
     {
         return Err(Error::InvalidGeometry);
     }
     if !settings.tail_threshold.is_finite() || settings.tail_threshold <= 0.0 {
         return Err(Error::InvalidThreshold);
     }
-    let max_lag = (settings.max_lag_frames as usize).min(output.len() / channels - 1);
-    let measured = if settings.kind == FixtureKind::Impulse {
+    let max_lag = settings.max_lag_frames as usize;
+    let outcome = if settings.kind == FixtureKind::Impulse {
         impulse_lag(input, output, channels, max_lag)
+            .map_or(LatencyOutcome::NoMatch, LatencyOutcome::Measured)
     } else {
         correlation(input, output, channels, max_lag)?
+    };
+    let measured = match outcome {
+        LatencyOutcome::Measured(frames) => Some(frames),
+        _ => None,
     };
     let sanity = sanity(output, channels, settings.input_end_frame * channels);
     let tail = tail(output, settings);
@@ -144,6 +165,7 @@ pub fn measure(
         channels,
         seed: settings.seed,
         latency: Latency {
+            outcome,
             measured_frames: measured,
             reported_frames: settings.reported_latency_frames,
             tolerance_frames: settings.latency_tolerance_frames,
@@ -180,55 +202,71 @@ fn correlation(
     output: &[f32],
     channels: usize,
     max_lag: usize,
-) -> Result<Option<u32>, Error> {
-    let input_frames = input.len() / channels;
-    if input_frames < 2 {
-        return Ok(None);
+) -> Result<LatencyOutcome, Error> {
+    let common_frames = (output.len() / channels)
+        .saturating_sub(max_lag)
+        .min(input.len() / channels);
+    if common_frames < MIN_CORRELATION_FRAMES {
+        return Ok(LatencyOutcome::InsufficientCaptureCoverage);
     }
-    let mut frames = input.chunks_exact(channels);
-    let has_signal = |frame: &[f32]| frame.iter().any(|v| v.is_finite() && *v != 0.0);
-    let Some(first) = frames.clone().position(has_signal) else {
-        return Ok(None);
+
+    // The longest prefix that fits at max_lag contains every reference frame
+    // available across the range. Any shorter window can only lose energy.
+    let reference = &input[..common_frames * channels];
+    let energy = |samples: &[f32]| {
+        samples
+            .iter()
+            .copied()
+            .filter(|sample| sample.is_finite())
+            .map(|sample| f64::from(sample).powi(2))
+            .sum::<f64>()
     };
-    // Keep at least two frames even if the only signal is a one-frame transient.
-    let start = first.min(input_frames - 2);
-    let end = (frames.rposition(has_signal).expect("signal was found") + 1).max(start + 2);
-    let Some(last_lag) = (output.len() / channels).checked_sub(end) else {
-        return Ok(None);
-    };
-    let last_lag = max_lag.min(last_lag);
-    let reference = &input[start * channels..end * channels];
-    if (last_lag + 1)
+    let reference_energy = energy(reference);
+    let input_energy = reference_energy + energy(&input[reference.len()..]);
+    if input_energy == 0.0 {
+        return Ok(LatencyOutcome::NoMatch);
+    }
+    if reference_energy < MIN_CORRELATION_ENERGY_FRACTION * input_energy {
+        return Ok(LatencyOutcome::InsufficientCaptureCoverage);
+    }
+    if (max_lag + 1)
         .checked_mul(reference.len())
         .is_none_or(|work| work > MAX_CORRELATION_WORK)
     {
         return Err(Error::ExcessiveCorrelation);
     }
+
     let mut best = None;
-    for lag in 0..=last_lag {
-        let shift = (start + lag) * channels;
-        let (mut dot, mut input_energy, mut output_energy) = (0.0, 0.0, 0.0);
+    'lags: for lag in 0..=max_lag {
+        let shift = lag * channels;
+        let (mut dot, mut output_energy) = (0.0, 0.0);
         for (&a, &b) in reference
             .iter()
             .zip(&output[shift..shift + reference.len()])
         {
-            if !a.is_finite() || !b.is_finite() {
+            if !a.is_finite() {
                 continue;
+            }
+            if !b.is_finite() {
+                // A damaged capture must not turn this lag into a fragment match.
+                continue 'lags;
             }
             let (a, b) = (f64::from(a), f64::from(b));
             dot += a * b;
-            input_energy += a * a;
             output_energy += b * b;
         }
-        if input_energy == 0.0 || output_energy == 0.0 {
+        if output_energy == 0.0 {
             continue;
         }
-        let score = (dot / (input_energy * output_energy).sqrt()).abs();
+        let score = (dot / (reference_energy * output_energy).sqrt()).abs();
+        // An equally good match keeps the earliest lag.
         if score > 0.0 && best.is_none_or(|(_, previous)| score > previous + 1e-12) {
             best = Some((lag as u32, score));
         }
     }
-    Ok(best.map(|(lag, _)| lag))
+    Ok(best.map_or(LatencyOutcome::NoMatch, |(lag, _)| {
+        LatencyOutcome::Measured(lag)
+    }))
 }
 
 fn sanity(output: &[f32], channels: usize, input_end: usize) -> Sanity {
@@ -261,7 +299,8 @@ fn sanity(output: &[f32], channels: usize, input_end: usize) -> Sanity {
 }
 
 fn tail(output: &[f32], settings: Settings) -> Tail {
-    let output = &output[settings.input_end_frame * settings.channels..];
+    let input_end_sample = settings.input_end_frame * settings.channels;
+    let output = &output[input_end_sample.min(output.len())..];
     let observed_frames = output.len() / settings.channels;
     let frames = output
         .chunks_exact(settings.channels)
@@ -345,6 +384,16 @@ impl Report {
             "latency_measured",
             maybe(self.latency.measured_frames),
             "frames",
+        );
+        line(
+            "latency_outcome",
+            match self.latency.outcome {
+                LatencyOutcome::Measured(_) => "measured",
+                LatencyOutcome::NoMatch => "no_match",
+                LatencyOutcome::InsufficientCaptureCoverage => "insufficient_capture_coverage",
+            }
+            .into(),
+            "status",
         );
         line(
             "latency_reported",
