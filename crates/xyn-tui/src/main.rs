@@ -188,9 +188,17 @@ fn run() -> Result<()> {
                 Some("project.undo") => Some(Action::Undo),
                 Some("project.redo") => Some(Action::Redo),
                 Some(id @ ("insert" | "remove")) => {
+                    // Bind a removal to the track and chain on screen now;
+                    // live updates while typing must not change its target.
+                    let target = mixer
+                        .tracks
+                        .iter()
+                        .nth(mixer.selected)
+                        .map(|(id, track)| (id.clone(), track.effect_ids().to_vec()));
                     prompt = Some(Prompt {
                         insert: id == "insert",
                         text: String::new(),
+                        target,
                     });
                     None
                 }
@@ -260,6 +268,8 @@ fn editor_input(editor: &mut Editor, mixer: &mut Mixer, id: Option<&str>) -> Opt
 struct Prompt {
     insert: bool,
     text: String,
+    /// Track ID and effect chain shown when a removal prompt opened.
+    target: Option<(String, Vec<String>)>,
 }
 
 impl Prompt {
@@ -276,9 +286,9 @@ impl Prompt {
         if self.insert && !text.is_empty() {
             Ok(Action::Insert(text.into()))
         } else if !self.insert {
-            text.parse()
-                .map(Action::Remove)
-                .map_err(|_| "enter an effect slot number")
+            let slot = text.parse().map_err(|_| "enter an effect slot number")?;
+            let (track, chain) = self.target.as_ref().ok_or("select a track first")?;
+            xyn_tui::removal(track, chain, slot).map_err(|_| "effect slot is out of range")
         } else {
             Err("enter a plugin descriptor ID")
         }
@@ -629,8 +639,12 @@ mod tests {
         let prompt = Prompt {
             insert: false,
             text: slot.to_string(),
+            target: Some(("track".into(), track.effect_ids().to_vec())),
         };
-        assert!(matches!(prompt.submit().unwrap(), Action::Remove(12)));
+        assert!(matches!(
+            prompt.submit().unwrap(),
+            Action::Remove { instance_id, .. } if instance_id == "12"
+        ));
     }
 
     #[test]

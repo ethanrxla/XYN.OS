@@ -17,7 +17,7 @@ use xyn_control::{
     unix::{LocalListener, serve_client},
 };
 use xyn_protocol::{Command, Error, TransportCommand, TransportMode, TransportState};
-use xyn_tui::{Edit, Editor, EventFeed, Mixer};
+use xyn_tui::{Action, Edit, Editor, EventFeed, Mixer};
 
 const PATTERN: &str = "00000000-0000-4000-8000-000000000002";
 const NOTE: &str = "00000000-0000-4000-8000-000000000003";
@@ -132,6 +132,22 @@ fn editor_edits_match_native_snapshot_and_transport_waits_for_ack() {
         model["patterns"][PATTERN]["notes"][0],
         json!({"noteId":NOTE,"startTick":240,"lengthTicks":340,"pitch":61,"velocity":80})
     );
+    assert_eq!(mixer.patterns[PATTERN].steps[1], 108);
+
+    // An edit that changes nothing must not clear redo.
+    editor.apply(&mut mixer, Edit::ResizeNote(-100)).unwrap();
+    mixer.apply(Action::Undo).unwrap();
+    let redo_depth = || client.query("project.get").unwrap().result.unwrap()["redoDepth"].clone();
+    assert_eq!(redo_depth(), 1);
+    editor.apply(&mut mixer, Edit::Quantize).unwrap();
+    assert_eq!(redo_depth(), 1);
+    editor.cycle();
+    editor.cycle();
+    editor.apply(&mut mixer, Edit::StepVelocity(127)).unwrap();
+    editor.apply(&mut mixer, Edit::StepVelocity(127)).unwrap();
+    assert_eq!(mixer.patterns[PATTERN].steps[1], 127);
+    // Undo reverts the real change, not an empty entry from the clamped press.
+    mixer.apply(Action::Undo).unwrap();
     assert_eq!(mixer.patterns[PATTERN].steps[1], 108);
 
     let mut bar = mixer.take_transport_snapshot();
