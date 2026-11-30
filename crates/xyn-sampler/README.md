@@ -84,3 +84,24 @@ syscalls. Drop the sampler on the control thread.
 `slices_to_zones` maps contiguous slices to consecutive gated MIDI
 keys. The default starts at MIDI note 24 (C1). Every zone shares the
 original sample allocation.
+
+## Monitor metronome and count-in
+
+Use `click::Metronome` as a separate stereo monitor source during
+playback or a recording count-in. Send its output to the monitor path.
+The arrangement renderer excludes the click from bounces by default.
+
+Prepare with zero-based `BarTempo` points in ascending bar order,
+starting at bar zero. Each point sets beats per bar and BPM in
+metronome beats per minute until the next point. BPM converts once
+to the nearest whole microsecond per beat. The shared tempo map
+rounds each beat's accumulated time once to the nearest frame, ties
+up. Downbeats use an accented generated tone. Other beats use a
+distinct generated tone at half the configured peak level.
+
+`Start::Playback` starts at a chosen bar. `Start::Record` starts the
+requested count-in bars earlier, using the first tempo and meter for
+any bars before zero. `process` overwrites only the monitor buffer
+and returns the record start's block-relative offset once. The host
+can split its capture block at that offset. The click continues
+through the boundary. The process path uses preallocated state.

@@ -1,5 +1,6 @@
 //! Preallocated stereo sampler for real-time and offline engines.
 
+pub mod click;
 mod slices;
 mod voice;
 mod zone;
