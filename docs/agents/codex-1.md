@@ -365,3 +365,10 @@ with the default window, hop and threshold settings, including FFT setup.
 ### Chain 43 format decision
 
 The BSD-2-Clause maolan-plugin-host 0.1.3 crate from crates.io includes a CLAP scanner (src/scan.rs), CLAP runtime dispatch (src/cli.rs and src/host.rs), and Linux CLAP search paths (src/paths.rs). It also includes a Unix LV2 dependency and LV2 scan/run paths. CLAP is the first choice in prompt 43. Clack plugin, host and extensions 0.2.0 use MIT OR Apache-2.0. Use Clack without depending on the Maolan adapter.
+
+### Chain 43 done
+
+- Branch `codex/c1-plugin-boundary`, implementation `0a190ef` from `origin/main` at `7b962f8`. Stable CLAP ID `org.xynos.sampler`. Versioned zone map and hash-verified asset references load on the control thread. An active load requests host reactivation.
+- ABI audit: one Clack export macro in `src/ffi.rs:26` (240 lines in the module), zero handwritten production unsafe blocks. Two commented test loader calls in `src/ffi/tests.rs:191` and `:204` (206 lines in the test module). Crate-level unsafe denial is relaxed only for `ffi`. Clack and clap-sys are pinned in Cargo.lock.
+- Rust 1.99.1 on arm64 macOS: cargo fmt and strict Clippy for xyn-plugin-wrap, xyn-sampler and xyn-render passed. Locked tests for those crates passed 72/72. Clack loaded the built shared library, matched xyn-render at 1e-6, restored state in a fresh instance, and the linked ABI callback measured zero allocations or deallocations.
+- Linux and live Maolan loading are pending. Full workspace tests and Clippy on macOS stop in existing Linux-only landlock and seccompiler dependencies. Nix scripts/check and VM validation are pending.
