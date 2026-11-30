@@ -265,6 +265,27 @@ fn output_and_report_cannot_overwrite_inputs() {
 }
 
 #[test]
+fn a_folder_output_leaves_the_report_and_plan_untouched() {
+    let mut fixture = Fixture::new(480, 0.125);
+    ok(fixture.command(&[]));
+    let report = fs::read(fixture.report_path()).unwrap();
+    fs::remove_file(&fixture.output).unwrap();
+    fs::create_dir(&fixture.output).unwrap();
+    fails(fixture.command(&[]), "path conflict");
+    assert_eq!(fs::read(fixture.report_path()).unwrap(), report);
+
+    // A directory-form output whose report path would be the plan.
+    let folder = fixture.plan.parent().unwrap().to_owned();
+    let plan = folder.join(".json");
+    fs::rename(&fixture.plan, &plan).unwrap();
+    fixture.plan = plan;
+    let bytes = fs::read(&fixture.plan).unwrap();
+    fixture.output = PathBuf::from(format!("{}/", folder.display()));
+    fails(fixture.command(&[]), "collides");
+    assert_eq!(fs::read(&fixture.plan).unwrap(), bytes);
+}
+
+#[test]
 fn master_id_defaults_but_track_ids_are_required() {
     let fixture = Fixture::new(480, 0.125);
     let mut doc = fixture.document();
