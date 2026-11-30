@@ -624,8 +624,13 @@ atomic rename and directory sync.
 The protocol registry supplies route IDs, labels, one-line help, argument
 schemas and capability requirements. MCP uses those descriptions and
 schemas. `xyn --help` lists the routes, and `xyn call ROUTE JSON` calls a
-route with a JSON object. The REPL offers `:help` and route completion
-after `:call`.
+route with a JSON object. `requestId`, `expectedRevision` and
+`transactionId` in that object move to the request envelope, as in MCP.
+`xyn call events.subscribe JSON` prints the acknowledgment and then one
+compact JSON event per line, replay first, until the service closes the
+stream or the user interrupts it. The REPL offers `:help` and route
+completion after `:call`; it refuses `events.subscribe`, which would block
+it. Test: `call_events_subscribe_streams_events_and_keeps_caller_request_ids`.
 
 The terminal help overlay and key hints use the registry's terminal actions.
 Set overrides in `$XDG_CONFIG_HOME/xyn/keys.json` or

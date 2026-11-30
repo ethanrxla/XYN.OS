@@ -207,7 +207,13 @@ impl Completer for Completions {
         {
             let candidates = xyn_protocol::ROUTES
                 .iter()
-                .filter(|id| id.starts_with(part) && xyn_protocol::action(id).is_some())
+                // A subscription streams until interrupted, so it runs from
+                // `xyn call`, not the REPL.
+                .filter(|id| {
+                    id.starts_with(part)
+                        && **id != "events.subscribe"
+                        && xyn_protocol::action(id).is_some()
+                })
                 .map(|id| Pair {
                     display: (*id).into(),
                     replacement: (*id).into(),

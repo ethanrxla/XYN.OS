@@ -97,6 +97,7 @@ fn run() -> Result<()> {
     match mode {
         Mode::Repl => repl::run(&client),
         Mode::Get => print_response(&client.query("project.get")?),
+        Mode::Call(route, args) if route == "events.subscribe" => stream_events(&client, &args),
         Mode::Call(route, args) => print_response(&call_action(&client, &route, &args)?),
         Mode::Run(path) => {
             let source = read_text(&path, MAX_SOURCE_BYTES)?;
@@ -125,7 +126,15 @@ fn action_help() -> String {
     text
 }
 
-fn call_action(client: &Client, route: &str, args: &str) -> Result<Response> {
+/// Request fields that travel in the native envelope, not the route arguments.
+struct Envelope {
+    args: Value,
+    request_id: Option<String>,
+    revision: Option<u64>,
+    transaction: Option<String>,
+}
+
+fn envelope(route: &str, args: &str) -> Result<Envelope> {
     if xyn_protocol::action(route).is_none() {
         return Err(format!("unknown action {route}").into());
     }
@@ -135,6 +144,18 @@ fn call_action(client: &Client, route: &str, args: &str) -> Result<Response> {
         return Err("action arguments must be a JSON object".into());
     }
     let mut args = args;
+    let request_id = args
+        .as_object_mut()
+        .unwrap()
+        .remove("requestId")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .ok_or("requestId must be a non-empty string")
+        })
+        .transpose()?;
     let revision = args
         .as_object_mut()
         .unwrap()
@@ -156,15 +177,70 @@ fn call_action(client: &Client, route: &str, args: &str) -> Result<Response> {
                 .ok_or("transactionId must be a string")
         })
         .transpose()?;
-    let mut request = xyn_protocol::tool_request(fresh_id()?, route.into(), args, revision);
-    request.transaction_id = transaction;
+    Ok(Envelope {
+        args,
+        request_id,
+        revision,
+        transaction,
+    })
+}
+
+fn call_action(client: &Client, route: &str, args: &str) -> Result<Response> {
+    if route == "events.subscribe" {
+        return Err(
+            "events.subscribe streams until interrupted; run `xyn call events.subscribe JSON`"
+                .into(),
+        );
+    }
+    let Envelope {
+        args,
+        request_id,
+        revision,
+        transaction,
+    } = envelope(route, args)?;
+    // Only a plain read with no caller-chosen ID takes the paging shortcut,
+    // which mints its own request IDs.
     if route == "project.get"
-        && request.args.as_object().is_some_and(|args| args.is_empty())
+        && args.as_object().is_some_and(|args| args.is_empty())
         && revision.is_none()
+        && request_id.is_none()
+        && transaction.is_none()
     {
         return client.transport.query(route);
     }
+    let id = match request_id {
+        Some(id) => id,
+        None => fresh_id()?,
+    };
+    let mut request = xyn_protocol::tool_request(id, route.into(), args, revision);
+    request.transaction_id = transaction;
     client.transport.send(&request)
+}
+
+/// Print the acknowledgment, then one JSON event per line (replay first,
+/// then live) until the service closes the stream. Interrupt to stop.
+fn stream_events(client: &Client, args: &str) -> Result<()> {
+    let Envelope {
+        args,
+        request_id,
+        revision,
+        transaction,
+    } = envelope("events.subscribe", args)?;
+    if revision.is_some() || transaction.is_some() {
+        return Err("events.subscribe takes no expectedRevision or transactionId".into());
+    }
+    let (response, mut stream) = client.transport.subscribe_with(args, request_id)?;
+    let mut stdout = io::stdout().lock();
+    use io::Write;
+    serde_json::to_writer(&mut stdout, &response)?;
+    writeln!(stdout)?;
+    stdout.flush()?;
+    while let Some(event) = stream.read_event()? {
+        serde_json::to_writer(&mut stdout, &event)?;
+        writeln!(stdout)?;
+        stdout.flush()?;
+    }
+    Ok(())
 }
 
 #[test]

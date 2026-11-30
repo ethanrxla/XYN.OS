@@ -257,3 +257,56 @@ tempoMap.setMeter(0, 7, 8)"#
     assert_eq!(model["tempoMap"][0]["numerator"], 7);
     server.join().unwrap();
 }
+
+#[test]
+fn call_events_subscribe_streams_events_and_keeps_caller_request_ids() {
+    use std::io::{BufRead, BufReader};
+    let dir = Scratch(std::env::temp_dir().join(format!("xyn-cli-events-{}", std::process::id())));
+    let listener = LocalListener::bind(&dir.0).unwrap();
+    let socket = listener.path().to_owned();
+    let server = thread::spawn(move || {
+        let mut session = Session::new(MockEngine);
+        for _ in 0..2 {
+            serve_client(listener.accept().unwrap(), &mut session).unwrap();
+        }
+        // Dropping the session closes the subscription, so the CLI exits.
+    });
+    let mut subscriber = Command::new(env!("CARGO_BIN_EXE_xyn"))
+        .arg("--socket")
+        .arg(&socket)
+        .args(["call", "events.subscribe", r#"{"kinds":["model"]}"#])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(subscriber.stdout.take().unwrap()).lines();
+    let ack: Response = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(ack.status, Status::Applied);
+
+    let edit = success(
+        Command::new(env!("CARGO_BIN_EXE_xyn"))
+            .arg("--socket")
+            .arg(&socket)
+            .args([
+                "call",
+                "loop.set",
+                r#"{"startTick":0,"endTick":960,"enabled":true,"requestId":"loop-42"}"#,
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(edit.request_id, "loop-42");
+    server.join().unwrap();
+
+    let events: Vec<Value> = lines
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    let status = subscriber.wait().unwrap();
+    assert!(status.success());
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "model" && event["revision"] == edit.revision),
+        "{events:?}"
+    );
+}

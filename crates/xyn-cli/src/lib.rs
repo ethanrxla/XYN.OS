@@ -78,15 +78,31 @@ impl SocketClient {
 
     /// Connect to the native feed before reading the initial paged snapshot.
     pub fn subscribe(&self) -> Result<xyn_control::unix::EventStream> {
+        self.subscribe_with(json!({}), None)
+            .map(|(_, stream)| stream)
+    }
+
+    /// Subscribe with caller arguments (`kinds`, `fromSequence`) and return
+    /// the acknowledgment with the stream that carries replay and live events.
+    pub fn subscribe_with(
+        &self,
+        args: Value,
+        request_id: Option<String>,
+    ) -> Result<(Response, xyn_control::unix::EventStream)> {
         let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
         loop {
-            let request = tool_request(fresh_id()?, "events.subscribe".into(), json!({}), None);
-            let (response, stream) = xyn_control::unix::subscribe(&self.socket, &request)?;
+            let id = match &request_id {
+                Some(id) => id.clone(),
+                None => fresh_id()?,
+            };
+            let request = tool_request(id, "events.subscribe".into(), args.clone(), None);
+            let (response, stream) = xyn_control::unix::subscribe(&self.socket, &request)
+                .map_err(|error| format!("{}: {error}", self.socket.display()))?;
             if response.request_id != request.request_id {
                 return Err("control service returned a different request ID".into());
             }
             if let Some(stream) = stream {
-                return Ok(stream);
+                return Ok((response, stream));
             }
             let error = response
                 .error

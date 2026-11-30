@@ -67,10 +67,15 @@ impl<F: FnMut() -> String> Planner<'_, F> {
             let payload = match action {
                 "loop.set" => {
                     let [start, end, enabled] = positional(args, span)?;
-                    let enabled = match text(enabled)? {
-                        "true" => true,
-                        "false" => false,
-                        _ => return Err(at(enabled.span, "expected true or false")),
+                    // The parser reads bare true/false as Boolean literals;
+                    // identifiers and quoted strings keep working.
+                    let enabled = match &enabled.kind {
+                        ExprKind::Literal(Literal::Bool(enabled)) => *enabled,
+                        _ => match text(enabled)? {
+                            "true" => true,
+                            "false" => false,
+                            _ => return Err(at(enabled.span, "expected true or false")),
+                        },
                     };
                     json!({"startTick":unsigned(start)?, "endTick":unsigned(end)?, "enabled":enabled})
                 }
