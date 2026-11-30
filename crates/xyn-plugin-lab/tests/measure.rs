@@ -269,6 +269,30 @@ fn correlation_finds_delay_after_gain_and_saturation() {
 }
 
 #[test]
+fn correlation_checks_the_strongest_lags_against_the_clipped_capture() {
+    let input: [f32; 8] = [1.0, 0.5, 0.0, 0.0, 0.25, 0.125, 0.0, 0.0];
+    let mut output = [0.0; 10];
+    for (sample, &source) in output[2..].iter_mut().zip(&input) {
+        *sample = source.min(0.5);
+    }
+    let options = Settings {
+        kind: FixtureKind::Other,
+        reported_latency_frames: 2,
+        latency_tolerance_frames: 0,
+        max_lag_frames: 8,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::Inconclusive);
+    assert_eq!(report.latency.measured_frames, None);
+    assert_eq!(report.latency.mismatch, None);
+    let json: serde_json::Value = serde_json::from_str(&report.json().unwrap()).unwrap();
+    assert_eq!(json["latency"]["outcome"]["status"], "inconclusive");
+    assert!(report.csv().contains("latency_outcome,inconclusive,status"));
+}
+
+#[test]
 fn correlation_fits_the_budget_when_trailing_padding_is_trimmed() {
     let mut input = vec![0.0; 384_000];
     for start in [0, 96_000, 192_000, 360_956] {
@@ -329,4 +353,19 @@ fn correlation_work_limit_preserves_other_measurements() {
             .csv()
             .contains("latency_outcome,work_limit_exceeded,status")
     );
+}
+
+#[test]
+fn rescoring_uses_the_same_work_budget_as_the_initial_lag_search() {
+    // 4,096 lags times 4,096 shared samples exhaust the budget before rescoring.
+    let input = vec![0.5; 8_191];
+    let options = Settings {
+        kind: FixtureKind::Other,
+        max_lag_frames: 4_095,
+        input_end_frame: input.len(),
+        ..settings()
+    };
+    let report = measure(&input, &input, options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::WorkLimitExceeded);
+    assert_eq!(report.latency.measured_frames, None);
 }
