@@ -41,9 +41,17 @@ an empty environment. The mode is explicit under an ordinary umask. It closes in
 sets no-new-privileges and disables core dumps. The scanner receives null
 stdin, the manifest pipe on stdout and a bounded diagnostics pipe on stderr.
 Only fixed `LANG=C`, `LC_ALL=C` and `TMPDIR=.` values enter the scanner
-environment. The launcher replaces itself with the scanner after setup. A private
-close-on-exec channel reports the launcher errno through `Failure::Exec`
-and `Status::LaunchFailed`. That outcome leaves plugin quarantine alone.
+environment. The outer launcher creates a user namespace mapped to the
+calling account and a PID namespace for its children. A trusted PID 1
+reaps the worker and adopted children. Its exit makes the kernel kill
+and reap any remaining members before the outer launcher returns. The
+supervisor stays outside the namespace and owns the launcher process group.
+Use a matching `xyn-scan-sandbox` binary. The launcher checks the protocol
+version before starting the worker.
+
+A private close-on-exec channel carries the worker's exit status and
+reports the launcher errno through `Failure::Exec` and
+`Status::LaunchFailed`. That outcome leaves plugin quarantine alone.
 Plugin exits 126 and 127 remain ordinary `BadExit` results.
 
 `sandbox::Config` holds the `launcher`, trusted `library_paths` and
@@ -66,13 +74,16 @@ state of `Unverified`, `Applied`, `Partial` or `Unavailable`.
 
 `Supervisor::result` returns a `Completion` with the terminal status and a
 `sandbox::Report`. The report carries `AppliedLimits`, the `landlock_abi`
-when known, `Enforcement` for `filesystem` and
-`network`, and `setup_error` for a failed `Stage`. It also reports
+when known, `Enforcement` for `filesystem` and `network`, independent
+`process_isolation` and `setup_error` for a failed `Stage`. Process isolation
+is `Applied`, `Unavailable { errno }`, `Failed { errno }` or `Unverified`.
+Unavailable user or PID namespaces leave the other sandbox policies in
+effect. A failure after namespace creation stops setup. The report also carries
 `no_new_privileges`, `descriptors_closed`, `environment_scrubbed`,
 `private_working_directory`, `core_dumps_disabled` and
 `process_limit_enforced`. Setup `Stage` values are `Arguments`, `Paths`,
 `Descriptors`, `NoNewPrivileges`, `CoreDumps`, `Resources` and
-`Filesystem`. An early launch failure or cancellation may leave
+`Filesystem` and `ProcessIsolation`. An early launch failure or cancellation may leave
 capabilities Unverified.
 `ScanQueue::scan_result` exposes live completions and `child_pid` exposes
 the running child, when present. Previously persisted queue results have

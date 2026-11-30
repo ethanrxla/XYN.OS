@@ -718,12 +718,21 @@ fn run_command(
         ) {
             break Err(error);
         }
-        if let Some(status) = execution.status {
-            break if header_len.is_none() {
-                Err(Failure::SandboxSetup)
-            } else if let Err(error) = sandbox::exec_error(&exec_channel) {
-                Err(error)
-            } else if let Some(signal) = status.signal() {
+        if let Some(launcher_status) = execution.status {
+            if header_len.is_none() {
+                break Err(Failure::SandboxSetup);
+            }
+            let isolated =
+                execution.sandbox.process_isolation == sandbox::ProcessIsolation::Applied;
+            if isolated && !launcher_status.success() {
+                break Err(Failure::SandboxSetup);
+            }
+            let status = match sandbox::worker_status(&exec_channel, isolated) {
+                Ok(worker_status) => worker_status.unwrap_or(launcher_status),
+                Err(error) => break Err(error),
+            };
+            execution.status = Some(status);
+            break if let Some(signal) = status.signal() {
                 Err(Failure::Crash { signal })
             } else if let Some(code) = status.code().filter(|code| *code != 0) {
                 Err(Failure::BadExit { code })

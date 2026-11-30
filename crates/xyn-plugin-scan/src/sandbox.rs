@@ -1,5 +1,7 @@
-//! Linux scanner sandbox protocol. The supervisor starts a trusted single-threaded
-//! launcher, which configures its own process and then replaces itself with the scanner.
+//! Linux scanner sandbox protocol. A single-threaded launcher starts a trusted
+//! namespace init, which reaps the configured worker and any adopted children.
+
+mod process_isolation;
 
 use std::{
     ffi::{OsStr, OsString},
@@ -7,10 +9,14 @@ use std::{
     io::{self, Read, Write},
     os::{
         fd::{IntoRawFd, OwnedFd, RawFd},
-        unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
+        unix::{
+            fs::MetadataExt,
+            net::UnixStream,
+            process::{CommandExt, ExitStatusExt},
+        },
     },
     path::{Path, PathBuf},
-    process::{Child, Command, ExitCode, Stdio},
+    process::{Child, Command, ExitCode, ExitStatus, Stdio},
 };
 
 use landlock::{
@@ -25,8 +31,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Failure, discovery::open_directory, valid_path};
 
-pub(crate) const PREFIX: &[u8] = b"xyn-sandbox-v1 ";
+pub(crate) const PREFIX: &[u8] = b"xyn-sandbox-v2 ";
 pub(crate) const MAX_REPORT_BYTES: usize = 768;
+const LAUNCH: &str = "--xyn-sandbox-v2";
+const EXEC_ERROR: u8 = b'E';
+const WORKER_STATUS: u8 = b'S';
+pub use process_isolation::ProcessIsolation;
 
 // Carry a private launcher channel as fd 0. The launcher transfers it to a
 // CLOEXEC descriptor, then gives the scanner ordinary null stdin.
@@ -41,24 +51,36 @@ pub(crate) fn spawn(mut command: Command) -> Result<(Child, UnixStream), Failure
     Ok((child, reader))
 }
 
-// Only the trusted launcher can write to this channel. Read after exit, when
-// both successful exec and launcher termination have closed all writers.
-pub(crate) fn exec_error(mut reader: &UnixStream) -> Result<(), Failure> {
-    let mut errno = [0; 4];
+// Only the launcher and reaper can write to this channel. Read after both exit.
+pub(crate) fn worker_status(
+    mut reader: &UnixStream,
+    isolated: bool,
+) -> Result<Option<ExitStatus>, Failure> {
+    let mut record = [0; 5];
     loop {
-        match reader.read(&mut errno[..1]) {
-            Ok(0) => return Ok(()),
+        match reader.read(&mut record[..1]) {
+            Ok(0) if isolated => return Err(Failure::SandboxSetup),
+            Ok(0) => return Ok(None),
             Ok(_) => break,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(Failure::ProcessIo(error.kind())),
         }
     }
     reader
-        .read_exact(&mut errno[1..])
+        .read_exact(&mut record[1..])
         .map_err(|error| Failure::ProcessIo(error.kind()))?;
-    Err(Failure::Exec {
-        errno: i32::from_ne_bytes(errno),
-    })
+    let value = i32::from_ne_bytes(record[1..].try_into().unwrap());
+    match record[0] {
+        EXEC_ERROR => Err(Failure::Exec { errno: value }),
+        WORKER_STATUS if isolated => Ok(Some(ExitStatus::from_raw(value))),
+        _ => Err(Failure::SandboxSetup),
+    }
+}
+
+fn send_control(mut control: File, kind: u8, value: i32) -> io::Result<()> {
+    let mut record = [kind; 5];
+    record[1..].copy_from_slice(&value.to_ne_bytes());
+    control.write_all(&record)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +171,7 @@ impl Config {
         command
             .env_clear()
             .current_dir(work)
+            .arg(LAUNCH)
             .args(self.resources.as_values().map(|value| value.to_string()))
             .arg(scanner)
             .arg(plugin.map_or(OsStr::new(""), Path::as_os_str))
@@ -177,6 +200,7 @@ pub enum Stage {
     CoreDumps,
     Resources,
     Filesystem,
+    ProcessIsolation,
 }
 
 /// Applied soft/hard limits, in the units of ResourceLimits. Earlier platform hard
@@ -193,6 +217,8 @@ pub struct AppliedLimits {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
+    #[serde(default)]
+    pub process_isolation: ProcessIsolation,
     pub filesystem: Enforcement,
     pub landlock_abi: Option<i32>,
     pub network: Enforcement,
@@ -217,8 +243,7 @@ struct Launch {
 }
 
 impl Launch {
-    fn read() -> Result<Self, Stage> {
-        let mut args = std::env::args_os().skip(1);
+    fn read(mut args: impl Iterator<Item = OsString>) -> Result<Self, Stage> {
         let mut next = || {
             args.next()
                 .and_then(|value| value.to_str()?.parse::<u64>().ok())
@@ -469,33 +494,28 @@ fn send_report(report: &Report) -> io::Result<()> {
     stderr.flush()
 }
 
-/// Entrypoint for the bundled xyn-scan-sandbox executable.
-#[doc(hidden)]
-pub fn launcher_main() -> ExitCode {
-    let mut report = Report {
-        environment_scrubbed: std::env::vars_os().next().is_none(),
-        ..Report::default()
-    };
-    let launch = Launch::read().and_then(|launch| {
-        report.private_working_directory = true;
-        close_inherited().map_err(|_| Stage::Descriptors)?;
-        report.descriptors_closed = true;
+fn setup_failed(mut report: Report, stage: Stage) -> ExitCode {
+    report.setup_error = Some(stage);
+    let _ = send_report(&report);
+    ExitCode::from(125)
+}
+
+fn launch_worker(launch: Launch, mut report: Report) -> ExitCode {
+    let prepared = (|| {
         let control = rustix::io::fcntl_dupfd_cloexec(io::stdin(), 3)
             .map(File::from)
             .map_err(|_| Stage::Descriptors)?;
         let null = File::open("/dev/null").map_err(|_| Stage::Descriptors)?;
         launch.confine(&mut report)?;
-        Ok((launch, control, null))
-    });
-    if let Err(stage) = &launch {
-        report.setup_error = Some(*stage);
-    }
+        Ok((control, null))
+    })();
+    let (control, null) = match prepared {
+        Ok(prepared) => prepared,
+        Err(stage) => return setup_failed(report, stage),
+    };
     if send_report(&report).is_err() {
         return ExitCode::from(125);
     }
-    let Ok((launch, mut control, null)) = launch else {
-        return ExitCode::from(125);
-    };
     let error = Command::new(launch.scanner)
         .args(launch.args)
         .stdin(Stdio::from(null))
@@ -505,6 +525,54 @@ pub fn launcher_main() -> ExitCode {
         .env("TMPDIR", ".")
         .exec();
     let errno = error.raw_os_error().unwrap_or(libc::EIO);
-    let _ = control.write_all(&errno.to_ne_bytes());
+    let _ = send_control(control, EXEC_ERROR, errno);
     ExitCode::from(126)
+}
+
+/// Entrypoint for the bundled xyn-scan-sandbox executable. The scanner launcher
+/// parses O(argument bytes) and closes O(inherited descriptors) before setup.
+#[doc(hidden)]
+pub fn launcher_main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1).peekable();
+    let mut report = Report {
+        environment_scrubbed: std::env::vars_os().next().is_none(),
+        ..Report::default()
+    };
+    if args
+        .peek()
+        .is_some_and(|arg| arg == process_isolation::INIT)
+    {
+        args.next();
+        return process_isolation::reap(args, report);
+    }
+    let is_worker = args
+        .peek()
+        .is_some_and(|arg| arg == process_isolation::WORKER);
+    if is_worker {
+        args.next();
+        if rustix::process::getppid() != Some(rustix::process::Pid::INIT) {
+            return process_isolation::failed(report, libc::EINVAL);
+        }
+        report.process_isolation = ProcessIsolation::Applied;
+    } else if !args.next().is_some_and(|arg| arg == LAUNCH) {
+        return setup_failed(report, Stage::Arguments);
+    }
+    let args: Vec<_> = args.collect();
+    let launch = match Launch::read(args.iter().cloned()) {
+        Ok(launch) => launch,
+        Err(stage) => return setup_failed(report, stage),
+    };
+    report.private_working_directory = true;
+    if close_inherited().is_err() {
+        return setup_failed(report, Stage::Descriptors);
+    }
+    report.descriptors_closed = true;
+    if is_worker {
+        return launch_worker(launch, report);
+    }
+    match process_isolation::start(&args, &mut report) {
+        Ok(Some(exit)) => exit,
+        Ok(None) => launch_worker(launch, report),
+        Err(errno) => process_isolation::failed(report, errno),
+    }
 }
