@@ -1,5 +1,6 @@
 //! MCP stdio mapping into the same versioned Unix Control API.
 
+mod input;
 mod output;
 
 use std::io::{self, BufRead, Read, Write};
@@ -7,7 +8,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::{self, ScopedJoinHandle};
@@ -16,11 +17,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use xyn_protocol::{
     Capabilities, ErrorCode, MAX_MESSAGE_BYTES, MAX_PATTERN_NOTES, MAX_PATTERN_STEPS,
-    MAX_TEMPO_BPM, MAX_TRANSACTION_COMMANDS, MIN_TEMPO_BPM, ROUTES, required_capability,
+    MAX_TEMPO_BPM, MAX_TRANSACTION_COMMANDS, MIN_TEMPO_BPM, ROUTES, Response, required_capability,
     tool_request,
 };
 
-use crate::{project::MAX_LABEL_CHARS, unix};
+use crate::{events::SUBSCRIBER_LIMIT_MESSAGE, project::MAX_LABEL_CHARS, unix};
 
 const MAX_RPC_ID_BYTES: usize = 128;
 
@@ -50,20 +51,26 @@ impl Drop for NotificationPump<'_> {
     }
 }
 
-/// Run the stdio bridge with an absolute per-line deadline on stdout.
+/// Run the stdio bridge with bounded stdout writes and cancellable input.
 pub fn serve_stdio(socket: &Path, capabilities: &Capabilities) -> io::Result<()> {
-    serve_scoped(
-        socket,
-        capabilities,
-        io::stdin().lock(),
-        output::TimedOutput::new(io::stdout())?,
+    let (wake_input, output_closed) = UnixStream::pair()?;
+    let input = io::BufReader::new(input::StdioInput::new(io::stdin().lock(), output_closed));
+    let output = output::TimedOutput::new(io::stdout())?;
+    serve_bridge(
+        Bridge {
+            socket,
+            capabilities,
+        },
+        input,
+        output::Responses::new(output, Some(wake_input)),
     )
 }
 
 /// Run a local MCP bridge. Each line takes O(bytes) input processing and at
 /// most MAX_MESSAGE_BYTES + 1 bytes of framing storage. Oversized lines are
 /// discarded through their delimiter to recover for the next message.
-/// An in-process output sink must return or fail in bounded time.
+/// An in-process output sink must return or fail in bounded time. A caller
+/// supplying a blocking input reader controls when its pending read returns.
 pub fn serve(socket: &Path, input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
     serve_scoped(socket, &Capabilities::agent(), input, output)
 }
@@ -77,14 +84,24 @@ struct Bridge<'a> {
 pub fn serve_scoped(
     socket: &Path,
     capabilities: &Capabilities,
-    mut input: impl BufRead,
+    input: impl BufRead,
     output: impl Write + Send,
 ) -> io::Result<()> {
-    let bridge = Bridge {
-        socket,
-        capabilities,
-    };
-    let output = Mutex::new(Some(output));
+    serve_bridge(
+        Bridge {
+            socket,
+            capabilities,
+        },
+        input,
+        output::Responses::new(output, None),
+    )
+}
+
+fn serve_bridge(
+    bridge: Bridge<'_>,
+    mut input: impl BufRead,
+    output: output::Responses<impl Write + Send>,
+) -> io::Result<()> {
     thread::scope(|scope| {
         let mut pump = None;
         let mut phase = Phase::default();
@@ -107,10 +124,11 @@ pub fn serve_scoped(
                 line.pop();
             }
             if line.len() > MAX_MESSAGE_BYTES {
-                write_response(
-                    &output,
-                    &rpc_error(Value::Null, -32001, "MCP message exceeds size limit"),
-                )?;
+                output.write(&rpc_error(
+                    Value::Null,
+                    -32001,
+                    "MCP message exceeds size limit",
+                ))?;
                 if !newline {
                     input.skip_until(b'\n')?;
                 }
@@ -118,7 +136,7 @@ pub fn serve_scoped(
             }
 
             if let Err(limit) = xyn_protocol::check_json_limits(&line) {
-                write_response(&output, &rpc_error(Value::Null, -32001, &limit.to_string()))?;
+                output.write(&rpc_error(Value::Null, -32001, &limit.to_string()))?;
                 continue;
             }
             let mut subscription = None;
@@ -128,6 +146,7 @@ pub fn serve_scoped(
                         .checked_add(1)
                         .ok_or_else(|| io::Error::other("MCP request sequence exhausted"))?;
                     let request_id = format!("mcp-{}-{epoch}-{sequence}", std::process::id());
+                    output.require_open()?;
                     dispatch(
                         &bridge,
                         &mut phase,
@@ -140,7 +159,7 @@ pub fn serve_scoped(
                 Err(_) => Some(rpc_error(Value::Null, -32700, "Parse error")),
             };
             if let Some(response) = response {
-                write_response(&output, &response)?;
+                output.write(&response)?;
             }
             if let Some(mut stream) = subscription {
                 let cancel = stream.cancellation()?;
@@ -155,7 +174,7 @@ pub fn serve_scoped(
                             Ok(Some(event)) => json!({"level":"info", "logger":"xyn.events", "data":event}),
                             Ok(None) => break,
                             Err(err) if !cancelled.load(Ordering::Acquire) => {
-                                let _ = write_response(output, &json!({
+                                let _ = output.write(&json!({
                                     "jsonrpc":"2.0", "method":"notifications/message",
                                     "params":{"level":"error","logger":"xyn.events",
                                               "data":{"code":"EVENT_STREAM_ERROR","message":err.to_string()}}
@@ -164,7 +183,7 @@ pub fn serve_scoped(
                             }
                             Err(_) => break,
                         };
-                        if write_response(output, &json!({
+                        if output.write(&json!({
                             "jsonrpc":"2.0", "method":"notifications/message", "params":params
                         })).is_err() {
                             break;
@@ -179,21 +198,6 @@ pub fn serve_scoped(
             }
         }
     })
-}
-
-fn write_response(output: &Mutex<Option<impl Write>>, response: &Value) -> io::Result<()> {
-    let mut line = serde_json::to_vec(response).map_err(io::Error::other)?;
-    line.push(b'\n');
-    let mut output = output
-        .lock()
-        .map_err(|_| io::Error::other("MCP output lock poisoned"))?;
-    let writer = output.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
-    let result = writer.write_all(&line).and_then(|()| writer.flush());
-    if result.is_err() {
-        // An incomplete line cannot be resumed with a different message.
-        output.take();
-    }
-    result
 }
 
 fn dispatch(
@@ -287,30 +291,14 @@ fn call_tool(
     );
     request.transaction_id = transaction_id;
     let reply = if *route == "events.subscribe" {
-        let replacing = pump.is_some();
-        drop(pump.take());
-        // The old native worker checks for disconnection every 100 ms.
-        // Retry only the subscriber-cap reply while its slot is released.
-        let until = Instant::now() + Duration::from_millis(300);
-        loop {
-            match unix::subscribe_restricted(bridge.socket, bridge.capabilities, &request) {
-                Ok((response, _))
-                    if replacing
-                        && response
-                            .error
-                            .as_ref()
-                            .is_some_and(|err| err.code == ErrorCode::ResourceLimit)
-                        && Instant::now() < until =>
-                {
-                    thread::sleep(Duration::from_millis(25));
-                }
-                Ok((response, stream)) => {
-                    *subscription = stream;
-                    break Ok(response);
-                }
-                Err(err) => break Err(err),
-            }
-        }
+        replace_subscription(
+            || unix::subscribe_restricted(bridge.socket, bridge.capabilities, &request),
+            pump,
+        )
+        .map(|(response, stream)| {
+            *subscription = stream;
+            response
+        })
     } else {
         unix::call_restricted(bridge.socket, bridge.capabilities, &request)
     };
@@ -329,6 +317,44 @@ fn call_tool(
         "structuredContent": structured,
         "isError": failed
     }))
+}
+
+fn subscriber_limit(response: &Response) -> bool {
+    response.error.as_ref().is_some_and(|err| {
+        err.code == ErrorCode::ResourceLimit && err.message == SUBSCRIBER_LIMIT_MESSAGE
+    })
+}
+
+/// Keep the active feed through validation. Only capacity forces an early close.
+fn replace_subscription(
+    subscribe: impl Fn() -> io::Result<(Response, Option<unix::EventStream>)>,
+    pump: &mut Option<NotificationPump<'_>>,
+) -> io::Result<(Response, Option<unix::EventStream>)> {
+    let (response, stream) = subscribe()?;
+    if stream.is_some() {
+        drop(pump.take());
+        return Ok((response, stream));
+    }
+    if pump.is_none() || !subscriber_limit(&response) {
+        return Ok((response, stream));
+    }
+
+    drop(pump.take());
+    // A disconnected native worker checks for shutdown every 100 ms.
+    let until = Instant::now() + Duration::from_millis(300);
+    const CLOSED: &str = "previous subscription closed to release its slot";
+    loop {
+        let (mut response, stream) =
+            subscribe().map_err(|err| io::Error::new(err.kind(), format!("{CLOSED}: {err}")))?;
+        if subscriber_limit(&response) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(25));
+            continue;
+        }
+        if let Some(err) = &mut response.error {
+            err.message = format!("{CLOSED}: {}", err.message);
+        }
+        return Ok((response, stream));
+    }
 }
 
 fn tool_name(route: &str) -> String {
@@ -900,7 +926,7 @@ mod notification_tests {
     }
 
     #[test]
-    fn mcp_forwards_filtered_events_matching_native_frames() {
+    fn rejected_replacement_preserves_the_original_filtered_native_events() {
         let dir = std::env::temp_dir().join(format!("xyn-mcp-events-{}", std::process::id()));
         let listener = LocalListener::bind(&dir).unwrap();
         let path = listener.path().to_owned();
@@ -917,7 +943,7 @@ mod notification_tests {
             });
             scope.spawn(move || {
                 let mut session = Session::new(Engine);
-                for _ in 0..3 {
+                for _ in 0..4 {
                     unix::serve_client(listener.accept().unwrap(), &mut session).unwrap();
                 }
                 // Keep the workers alive until the test has read both event streams.
@@ -948,6 +974,16 @@ mod notification_tests {
                 reply["result"]["structuredContent"]["result"]["sequence"],
                 0
             );
+            writeln!(
+                client,
+                "{}",
+                json!({
+                    "jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+                        "name":"xyn_events_subscribe","arguments":{"kinds":["history","history"]}}
+                })
+            )
+            .unwrap();
+            let rejection = read(&mut replies);
             unix::call(
                 &path,
                 &tool_request(
@@ -958,16 +994,23 @@ mod notification_tests {
                 ),
             )
             .unwrap();
-            let notification = read(&mut replies);
+            let mut line = String::new();
+            let received = replies.read_line(&mut line);
+            let event = native.as_mut().unwrap().read_event().unwrap().unwrap();
+            client.shutdown(Shutdown::Both).unwrap();
+            drop(UnixStream::connect(&path).unwrap());
+            assert_eq!(rejection["id"], 3);
+            assert_eq!(rejection["result"]["isError"], true);
+            assert_eq!(
+                rejection["result"]["structuredContent"]["error"]["code"],
+                "INVALID_ARGUMENT"
+            );
+            received.unwrap();
+            let notification: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(notification["method"], "notifications/message");
             assert_eq!(notification["params"]["logger"], "xyn.events");
             assert_eq!(notification["params"]["level"], "info");
-            assert_eq!(
-                notification["params"]["data"],
-                json!(native.as_mut().unwrap().read_event().unwrap().unwrap())
-            );
-            client.shutdown(Shutdown::Both).unwrap();
-            drop(UnixStream::connect(&path).unwrap());
+            assert_eq!(notification["params"]["data"], json!(event));
         });
         std::fs::remove_dir(dir).unwrap();
     }

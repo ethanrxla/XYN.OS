@@ -18,6 +18,7 @@ use crate::{history::Gesture, project::error};
 const REPLAY_LIMIT: usize = 1024;
 const QUEUE_LIMIT: usize = 256;
 const SUBSCRIBER_LIMIT: usize = 16;
+pub(crate) const SUBSCRIBER_LIMIT_MESSAGE: &str = "event subscriber limit reached";
 
 #[derive(Debug, Default)]
 struct Position {
@@ -248,10 +249,7 @@ impl Events {
         self.subscribers
             .retain(|target| target.outbox.strong_count() != 0);
         if self.subscribers.len() == SUBSCRIBER_LIMIT {
-            return Err(error(
-                ErrorCode::ResourceLimit,
-                "event subscriber limit reached",
-            ));
+            return Err(error(ErrorCode::ResourceLimit, SUBSCRIBER_LIMIT_MESSAGE));
         }
         let replay = match args.from_sequence {
             Some(from)
