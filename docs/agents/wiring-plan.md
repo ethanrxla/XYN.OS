@@ -49,8 +49,11 @@ proven by a VM test that captures the output.
 
 - Done: all of chain 3 (blocks F to H and G2 to G6). 20e landed at 01:39 UTC today. It needs a new chain.
 - Open PRs: one 23-deep stack, #31 → #32 → #33 → #42 … #50 → #59 … #69. #69 was pushed minutes ago.
-- Decisions waiting on Ethan (notes file): **S1** run scanner and validator workers in a PID namespace
-  with a trusted reaper; **S2** make seccomp setup a hard requirement that fails the scan, not a warning.
+- Sandbox decisions, answered by Ethan on 30 Nov 2026 (02:11 UTC): **S1 yes**, scanner and validator
+  workers run in their own PID namespace with a trusted init and reaper, the supervisor stays outside it,
+  and process isolation is reported separately. **S2 yes**, a scan is refused with a typed failure
+  before the tool runs when the network and process-group filter (seccomp) cannot be installed; an
+  unsupported kernel means no scans until the deployment supports it.
 
 ### Merge health
 
@@ -105,7 +108,7 @@ Run current block J first (34 Opus because the click is real-time, 35 and 36 Son
 
 ### Codex 3 — chain 4 "live PipeWire"
 
-Needs Ethan's S1 and S2 answers for W3-5 only; the rest can start now.
+S1 and S2 are approved (see above), so W3-5 can start with the rest.
 
 | # | Task | Model |
 |---|---|---|
@@ -113,7 +116,7 @@ Needs Ethan's S1 and S2 answers for W3-5 only; the rest can start now.
 | W3-2 | Live Recall tap: opt-in PipeWire capture stream into the ring, consent checks unchanged | Opus |
 | W3-3 | Patch apply: turn a validated patch plan into link changes with rollback and a dry run | Opus |
 | W3-4 | Scanner on NixOS: read plugin paths from the Nix profile, write the registry the daemon loads, back `has_plugin_descriptor` | Sonnet |
-| W3-5 | Scanner as a standalone sandboxed helper binary; S1 and S2 if approved | Opus |
+| W3-5 | Scanner as a standalone sandboxed helper binary, with S1 (PID namespace and reaper) and S2 (refuse the scan when seccomp setup fails), plus lifecycle and injected-failure tests | Opus |
 | W3-6 | VM fixtures: record real `pw-dump` and `pw-top` output from the VM test (Claude runs), contracts | Sonnet |
 
 ## Order
