@@ -294,24 +294,47 @@ pub(super) fn publish_bundle(
     Ok(())
 }
 
+/// Publish report then WAV, and then the settled report when replacing a
+/// WAV. Every file is staged before the first exchange, and a failed
+/// step puts back what the earlier steps replaced, so a failed export
+/// leaves the prior pair as it was.
 pub(super) fn publish_pair(
     staged_wav: &Path,
     wav: &Path,
     staged_report: &Path,
     report: &Path,
     existing: &Existing,
+    settled_report: Option<&Path>,
 ) -> Result<()> {
     replace(staged_report, report, existing.report)?;
+    let wav_step = (wav, staged_wav, existing.wav.is_some());
+    let report_step = (report, staged_report, existing.report);
     if let Err(error) = replace(staged_wav, wav, existing.wav.is_some()) {
-        if let Err(rollback) = replace(report, staged_report, existing.report) {
-            return Err(io::Error::other(format!(
-                "WAV publication failed ({error}) and report rollback failed ({rollback})"
-            ))
-            .into());
-        }
-        return Err(error.into());
+        return Err(roll_back(error, &[report_step]));
+    }
+    // Exchange, so the in-flight report lands on the settled report's
+    // temporary path and is removed with it.
+    if let Some(settled) = settled_report
+        && let Err(error) = replace(settled, report, true)
+    {
+        return Err(roll_back(error, &[wav_step, report_step]));
     }
     Ok(())
+}
+
+/// Undo publication steps, newest first. Each step is (destination,
+/// staged path, whether the destination existed before).
+fn roll_back(error: io::Error, steps: &[(&Path, &Path, bool)]) -> Box<dyn std::error::Error> {
+    for &(destination, staged, existed) in steps {
+        if let Err(rollback) = replace(destination, staged, existed) {
+            return io::Error::other(format!(
+                "publication failed ({error}) and rollback of {} failed ({rollback})",
+                destination.display()
+            ))
+            .into();
+        }
+    }
+    error.into()
 }
 
 fn owned_rejection(path: &Path) -> bool {
@@ -340,4 +363,50 @@ pub(super) fn clear_rejection(rejected: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_settled_report_puts_the_prior_pair_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = |name: &str| directory.path().join(name);
+        for (name, bytes) in [
+            ("out.wav", "old wav"),
+            ("out.wav.json", "old report"),
+            ("staged.wav", "new wav"),
+            ("staged.json", "in-flight report"),
+            ("settled.json", "settled report"),
+        ] {
+            fs::write(path(name), bytes).unwrap();
+        }
+        let existing = Existing {
+            wav: Some("old".into()),
+            report: true,
+        };
+        let publish = |settled: &Path| {
+            publish_pair(
+                &path("staged.wav"),
+                &path("out.wav"),
+                &path("staged.json"),
+                &path("out.wav.json"),
+                &existing,
+                Some(settled),
+            )
+        };
+        assert!(publish(&path("missing.json")).is_err());
+        let read = |name: &str| fs::read_to_string(path(name)).unwrap();
+        assert_eq!(read("out.wav"), "old wav");
+        assert_eq!(read("out.wav.json"), "old report");
+        assert_eq!(read("staged.wav"), "new wav");
+        assert_eq!(read("staged.json"), "in-flight report");
+
+        publish(&path("settled.json")).unwrap();
+        assert_eq!(read("out.wav"), "new wav");
+        assert_eq!(read("out.wav.json"), "settled report");
+        assert_eq!(read("staged.wav"), "old wav");
+        assert_eq!(read("settled.json"), "in-flight report");
+    }
 }
