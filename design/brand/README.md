@@ -12,8 +12,8 @@ Everything in this folder except `src/` is written by `design/tools/build_brand.
 | `xyn-icon.svg` | Square icon: the crossing of the X on a dark tile with the amber dot. Launcher button, task switcher, file icon. Three paths, with no clip path and no `rect`, so every SVG reader draws the same thing |
 | `xyn-os-construction.svg` | The lettering with its guide lines. Documentation only |
 | `src/xyn-os.paths.json` | The X-y stroke and the n, traced from the founder's source artwork, with the measured shading. Input to the build script |
-| `hand-coins.svg` | The founder's hand-and-coins drawing, traced, in the five colours of his picture |
-| `hand-coins-on-dark.svg` | The same drawing in the colours proposed for Xyn.OS: slate hand, bronze coins, silver lines, gold lines on the coins. A proposal until the founder chooses |
+| `hand-coins.svg` | The founder's hand-and-coins drawing, traced, in the five colours of his picture. Kept as the record of the original |
+| `hand-coins-on-dark.svg` | **The picture as Xyn.OS wears it**, on the boot screen and any dark ground: slate hand, bronze coins, silver lines, gold lines on the coins. The founder chose this colouring on 2026-11-29 |
 | `hand-coins-white.svg` | The same drawing, lines only, in white |
 | `hand-coins-guide.svg` | The edges of the three coins as thin rings with their centres marked. A guide for placing the coins, not a picture |
 | `src/hand-coins.paths.json` | The five traced layers of the drawing (`cuff`, `hand`, `coin`, `line`, `line-coin`, in painting order) and the three coins as circles. Coordinates are pixels of the founder's 664 x 800 picture. Input to the build script |
@@ -36,7 +36,7 @@ The hand and coins is the founder's picture, which he says his team made. The pi
 ## Rules for the hand and coins
 
 - The files are the founder's drawing shape for shape. Do not redraw, smooth or simplify them by hand.
-- Recolour by layer only, in `build_brand.py`. The colours of `hand-coins-on-dark.svg` are a proposal he has not yet accepted.
+- Recolour by layer only, in `build_brand.py`. The colours of `hand-coins-on-dark.svg` are the ones he chose, and they come from the tokens.
 - Under about 160 px tall the hatching closes up and the picture reads as a shape.
 
 ## Rebuild

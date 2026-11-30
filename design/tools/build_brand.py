@@ -46,7 +46,8 @@ MARK_TAIL_TIP = 3470   # tail length for the stroke used alone: level with the t
 MARGIN = 60
 
 # The hand on a dark ground, as design tokens: a slate hand and a darker cuff with pale lines, bronze coins
-# with gold lines. The coins take the bronze of a lit step in the channel rack. A proposal: see 07-brand.md.
+# with gold lines. The coins take the bronze of a soft step in the channel rack and their lines the gold of a lit
+# one. The founder chose this colouring on 2026-11-29: see docs/design/09-hand-and-coins.md.
 HAND_ON_DARK = {"cuff": "bg.raised", "hand": "bg.chassis", "coin": "step.softB", "line": "step.onA", "line-coin": "step.onB"}
 HAND_GUIDE_LINE = 1.5  # width of the rings in the coin guide, in pixels of the picture
 

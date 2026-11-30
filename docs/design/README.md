@@ -24,7 +24,7 @@ The look in one sentence: **the workflow and feel of FL Studio 12 for a trap pro
 | [06 Piano roll](06-piano-roll.md) | Keys, grid, notes, ghost notes, slides, velocity lane |
 | [07 Brand](07-brand.md) | The Xyn.OS logo: what is the founder's artwork, how the .OS was drawn, the files and how to use them |
 | [08 Tracks](08-tracks.md) | One track in the playlist, the rack and the mixer: numbering, a bus as a folder, insert and send slots on every playlist row, the mixer's docks, receive keys and track panel, and what the engine cannot hold yet |
-| [09 Hand and coins](09-hand-and-coins.md) | The founder's drawing for the boot screen, traced into curves: what his picture is, how it was traced without losing a hatch stroke, the layers and the three coins, a colouring proposed for Xyn.OS, and how the trace was checked |
+| [09 Hand and coins](09-hand-and-coins.md) | The founder's drawing for the boot screen, traced into curves: what his picture is, how it was traced without losing a hatch stroke, the layers and the three coins, the colouring chosen for Xyn.OS, and how the trace was checked |
 
 ## Files
 
@@ -39,7 +39,7 @@ The look in one sentence: **the workflow and feel of FL Studio 12 for a trap pro
 | `design/preview/fonts/` | Barlow Semi Condensed (SIL OFL 1.1) for the previews, with its licence |
 | `design/blender/*.py` | Blender scripts: step buttons, fader cap, knob body, lights, piano keys, transport buttons, knob filmstrip, wallpaper |
 | `design/assets/skin/` | The rendered sprites and a JSON description of each. Committed, so the OS build never needs Blender |
-| `design/brand/` | The Xyn.OS logo as SVG: on dark, on light, one colour, the stroke alone, the icon. `src/xyn-os.paths.json` holds the two outlines traced from the founder's artwork. Also the hand-and-coins picture: as made, in the proposed colours, lines only, and a guide to its coins. `src/hand-coins.paths.json` holds its five traced layers |
+| `design/brand/` | The Xyn.OS logo as SVG: on dark, on light, one colour, the stroke alone, the icon. `src/xyn-os.paths.json` holds the two outlines traced from the founder's artwork. Also the hand-and-coins picture: as made, in the colours chosen for Xyn.OS, lines only, and a guide to its coins. `src/hand-coins.paths.json` holds its five traced layers |
 | `design/tools/build_brand.py` | Builds the logo files and the hand-and-coins files. `--check` fails on stale output |
 | `design/tools/trace_brand_source.py`, `outline_fit.py` | Made the traced outlines from the founder's source file. Needed again only if the artwork changes |
 | `design/tools/trace_hand_source.py`, `check_hand_trace.py` | Traced the hand-and-coins picture, and check the built files against it. Both need the founder's picture, which is not in the repository |
@@ -89,7 +89,7 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 | Solo | **Right-click the light** |
 | Depth of the renders | "The shades look more grey than black and the brown looks a bit washed"; he prefers the contours and shading of the vector drawing but the realism of the render. Draft 4: unlit steps, knob bodies and transport buttons are near black, the bronze is richer, and every rendered cap has a black outline, a light top edge and a dark lip |
 | Logo | Take the XynPrize logo, "cut the Prize and add a cool .OS to it". Done in [07](07-brand.md): his X-y stroke and n are traced, the .OS is drawn to match, and the dot is the accent amber. Of the two tail lengths shown to him he chose the one shortened to the new word |
-| Boot screen picture | The hand and coins, in 3D ("go 3d that would be sick"), with "something fresh" in the redrawing, but "the original has some detail we dont want to lose". [09](09-hand-and-coins.md) traces his picture shape for shape and proposes a second colouring. He has not chosen between the colourings yet |
+| Boot screen picture | The hand and coins, in 3D ("go 3d that would be sick"), with "something fresh" in the redrawing, but "the original has some detail we dont want to lose". [09](09-hand-and-coins.md) traces his picture shape for shape and offers a second colouring in the interface's slate, bronze, silver and gold. He chose that colouring for the boot screen; his neon original is kept |
 | Strip extras | Asked which of FL Studio's extra strip controls he uses (invert phase, swap left and right, stereo separation, all effects off), he answered "all of them". All four go on the mixer strip. They are not drawn yet |
 | Piano roll | Must be clean |
 | Tools | Draw, paint, delete, mute, slip, slice, select, zoom and audition, as in FL Studio |
@@ -106,4 +106,4 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 8. **The logo** has three open points of its own: its licence, the original typeface and how the name is spelled in text. They are listed in [07](07-brand.md#still-open).
 9. **Tracks and the mixer.** The founder asked whether the playlist's tracks line up with the mixer and where a plug-in goes on a track, then sent three FL Studio mixer pictures. [08](08-tracks.md) is the proposal that answers him. He has not accepted it yet. Of its five open points he has answered the first: all four of FL Studio's extra strip controls go on the strip, which is not drawn yet.
 10. **Window names.** The SoundCraft review (PR 34) points out that "Channel rack" and "Playlist" are FL Studio's names and suggests Xyn names in the interface. The mockups still say Channel rack and Playlist. The names are the founder's to choose.
-11. **The hand and coins** has four open points of its own, the first being which colouring it wears. They are listed in [09](09-hand-and-coins.md#still-open).
+11. **The hand and coins** has three open points of its own, the first being its licence. They are listed in [09](09-hand-and-coins.md#still-open).

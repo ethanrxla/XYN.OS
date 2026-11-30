@@ -1,6 +1,6 @@
 # 09 — Hand and coins
 
-**Status:** proposed, first draft (2026-11-29). The founder's drawing of an open hand holding three coins, traced into curves so it can be scaled, recoloured, built in 3D and animated for the boot screen. This document covers the traced picture, the files it comes in, the colouring proposed for Xyn.OS and how the trace was checked. The 3D build and the boot animation are later documents; neither exists yet.
+**Status:** first draft (2026-11-29). The founder has chosen its colouring; the rest is proposed. The founder's drawing of an open hand holding three coins, traced into curves so it can be scaled, recoloured, built in 3D and animated for the boot screen. This document covers the traced picture, the files it comes in, the colouring the founder chose for Xyn.OS and how the trace was checked. The 3D build and the boot animation are later documents; neither exists yet.
 
 ![Hand and coins sheet](../../design/preview/hand.png)
 
@@ -8,7 +8,7 @@
 
 The founder wants a boot screen of his own, in 3D, built on this picture. On redrawing it he said: "I think we could use something fresh but it needs to look good, the original has some detail we dont want to lose."
 
-So nothing here is redrawn. Every outline, hatch stroke and coin dot of his picture is kept as its own shape, and the "fresh" part is a second colouring offered beside his own.
+So nothing here is redrawn. Every outline, hatch stroke and coin dot of his picture is kept as its own shape, and the "fresh" part is a second colouring offered beside his own, which he chose for the boot screen on 2026-11-29.
 
 ## The picture
 
@@ -71,14 +71,14 @@ All in [`design/brand/`](../../design/brand/README.md), written by `build_brand.
 | File | What it is |
 |---|---|
 | `hand-coins.svg` | As made: the five colours of the founder's picture |
-| `hand-coins-on-dark.svg` | The colouring proposed for Xyn.OS, for a dark ground |
+| `hand-coins-on-dark.svg` | The colouring chosen for Xyn.OS, for a dark ground |
 | `hand-coins-white.svg` | Lines only, in white |
 | `hand-coins-guide.svg` | The three coin edges as thin rings with their centres marked. A guide for placing the coins, not a picture |
 | `src/hand-coins.paths.json` | The five traced layers and the three circles. Input to the build |
 
-## The colouring proposed for Xyn.OS
+## The colouring for Xyn.OS
 
-His picture is neon on white. The interface is slate, silver, bronze and gold on near black. The proposal dresses the same drawing in the interface's own colours, so the boot screen and the desktop belong together:
+His picture is neon on white. The interface is slate, silver, bronze and gold on near black. This colouring dresses the same drawing in the interface's own colours, so the boot screen and the desktop belong together:
 
 | Layer | Token | Colour |
 |---|---|---|
@@ -91,7 +91,7 @@ His picture is neon on white. The interface is slate, silver, bronze and gold on
 
 Measured contrast: lines on the hand 6.6 to 1, on the cuff 9.0 and on the ground 14.1. The gold lines on a bronze coin are 2.4 to 1, which reads as engraving on metal and is less than the 3 to 1 the interface asks of a control's outline. If the coins should stand out more, the bronze goes darker or the gold lighter.
 
-This is a proposal. His own colours are kept as `hand-coins.svg`, and choosing between them is his.
+**Chosen by the founder on 2026-11-29**, from three options: this one, his own neon colours on black, or colours he would name. His own colours are kept as `hand-coins.svg`.
 
 ## What it is for
 
@@ -149,12 +149,11 @@ Other evidence:
 - Second renderer: the three picture files were drawn at four times their size in Chromium and in CairoSVG. Brought down to the picture's size the two differ by 0.10 to 0.16 of 255 on average and by 21 at the worst pixel; at four times, at most 0.001% of pixels differ by more than a quarter of full brightness.
 - Blender 5.3 (the `bpy` module) imports `hand-coins.svg` in 1.4 s as five curve objects named after the layers, with 546 closed splines, 23,390 points and each layer's colour as its material.
 - `design/preview/hand.png` is rendered with headless Chromium from the committed files.
-- **Not** tested: Qt's SVG renderer in a Plasma session, Inkscape, or print. The proposed colours have not been seen on a real boot screen. Nothing here is wired into the OS, and the 3D build does not exist yet.
+- **Not** tested: Qt's SVG renderer in a Plasma session, Inkscape, or print. The chosen colours have not been seen on a real boot screen. Nothing here is wired into the OS, and the 3D build does not exist yet.
 - The check leaves out the picture's last column and last row (1,463 pixels), because the tool does not read them.
 
 ## Still open
 
-1. **Colours.** His own, the proposed slate and bronze, or something else. His to choose.
-2. **Where the picture comes from.** The founder says it is his team's own work. If it was made from an older engraving or a stock image, the source should be named so its terms can be checked before the picture ships with an OS. Its licence in this repository is undecided, like the logo's ([07](07-brand.md#still-open)).
-3. **What the picture does not show.** The parts of the two back coins that the coin in front hides, the sleeve past the right edge and the fingertips past the bottom. A 3D scene that lifts a coin or pulls the camera back has to draw those new, and that is new artwork for him to approve.
-4. **Small sizes.** Under about 160 px tall the hatching closes up. A simplified drawing for small sizes has not been made and may not be needed.
+1. **Its licence here.** The founder says the picture is his team's own work. Whether it carries this repository's licence or is reserved as the project's mark is undecided, like the logo's ([07](07-brand.md#still-open)).
+2. **What the picture does not show.** The parts of the two back coins that the coin in front hides, the sleeve past the right edge and the fingertips past the bottom. A 3D scene that lifts a coin or pulls the camera back has to draw those new, and that is new artwork for him to approve.
+3. **Small sizes.** Under about 160 px tall the hatching closes up. A simplified drawing for small sizes has not been made and may not be needed.
