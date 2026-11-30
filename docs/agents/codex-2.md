@@ -229,3 +229,14 @@ Nix is unavailable here. Claude's `scripts/check` and VM verification
 remain pending. Roll back the behavior fixes with Git reverts and keep
 the fixture under `crates/` for the Nix source fileset.
 Stopped at the end of block E3, before block F.
+
+### Chain 28 done
+
+- `codex/c2-actions` centralizes route and keyboard metadata in `xyn-protocol`.
+  CLI and REPL help share route descriptions. The REPL completes `:call`
+  routes, MCP publishes the same schemas, and the mixer uses registry keys
+  and user overrides. Tests cover every route, help and completion output,
+  and conflicting key bindings.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 199
+  locked workspace tests passed. One codec fixture is opt-in. No dependency
+  or licence changes. Claude runs `scripts/check`. Roll back with a Git revert.

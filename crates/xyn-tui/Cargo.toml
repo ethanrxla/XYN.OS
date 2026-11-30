@@ -14,10 +14,10 @@ serde_json.workspace = true
 unicode-width = "0.2"
 xyn-cli = { path = "../xyn-cli" }
 xyn-model = { path = "../xyn-model" }
+xyn-protocol = { path = "../xyn-protocol" }
 
 [dev-dependencies]
 xyn-control = { path = "../xyn-control" }
-xyn-protocol = { path = "../xyn-protocol" }
 
 [lints]
 workspace = true

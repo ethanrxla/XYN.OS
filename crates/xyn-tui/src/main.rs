@@ -1,3 +1,6 @@
+mod keys;
+
+use keys::Keys;
 use std::{
     env,
     io::{self, IsTerminal, Stdout, Write},
@@ -45,6 +48,8 @@ fn run() -> Result<()> {
         return Err("xyn-tui needs a terminal".into());
     }
     let client = SocketClient::new(socket_path(socket)?);
+    let keys = Keys::load()?;
+    let mut show_help = false;
     let mut terminal = Terminal::enter()?;
     let mut mixer = Mixer::connect(client)?;
     // Initialize the resize event source before the first visible frame.
@@ -59,6 +64,8 @@ fn run() -> Result<()> {
             &mut insert_page,
             prompt.as_ref(),
             &status,
+            &keys,
+            show_help,
         )?;
         let Event::Key(key) = event::read()? else {
             continue;
@@ -96,40 +103,60 @@ fn run() -> Result<()> {
                 _ => None,
             }
         } else {
-            match key.code {
-                KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                KeyCode::Up | KeyCode::Char('k') => {
+            if key.code == KeyCode::Esc {
+                if show_help {
+                    show_help = false;
+                    continue;
+                }
+                return Ok(());
+            }
+            if key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+            {
+                continue;
+            }
+            if keys.action(key.code) == Some("help") {
+                show_help = !show_help;
+                continue;
+            }
+            if show_help && keys.action(key.code) != Some("quit") {
+                continue;
+            }
+            match keys.action(key.code) {
+                Some("quit") => return Ok(()),
+                Some("select.up") => {
                     mixer.select(-1);
                     insert_page = 0;
                     None
                 }
-                KeyCode::Down | KeyCode::Char('j') => {
+                Some("select.down") => {
                     mixer.select(1);
                     insert_page = 0;
                     None
                 }
-                KeyCode::PageDown => {
+                Some("inserts.next") => {
                     insert_page += 1;
                     None
                 }
-                KeyCode::PageUp => {
+                Some("inserts.previous") => {
                     insert_page = insert_page.saturating_sub(1);
                     None
                 }
-                KeyCode::Char('+' | '=') => Some(Action::Gain(1.0)),
-                KeyCode::Char('-') => Some(Action::Gain(-1.0)),
-                KeyCode::Char('m') => Some(Action::ToggleMute),
-                KeyCode::Char('a') => Some(Action::ToggleArm),
-                KeyCode::Char('u') => Some(Action::Undo),
-                KeyCode::Char('r') => Some(Action::Redo),
-                KeyCode::Char('i' | 'x') => {
+                Some("gain.up") => Some(Action::Gain(1.0)),
+                Some("gain.down") => Some(Action::Gain(-1.0)),
+                Some("mute") => Some(Action::ToggleMute),
+                Some("arm") => Some(Action::ToggleArm),
+                Some("project.undo") => Some(Action::Undo),
+                Some("project.redo") => Some(Action::Redo),
+                Some(id @ ("insert" | "remove")) => {
                     prompt = Some(Prompt {
-                        insert: key.code == KeyCode::Char('i'),
+                        insert: id == "insert",
                         text: String::new(),
                     });
                     None
                 }
-                KeyCode::F(5) => {
+                Some("refresh") => {
                     status = mixer
                         .refresh()
                         .err()
@@ -200,10 +227,24 @@ fn draw(
     page: &mut usize,
     prompt: Option<&Prompt>,
     status: &str,
+    keys: &Keys,
+    show_help: bool,
 ) -> io::Result<()> {
     let (width, height) = terminal::size()?;
     queue!(out, Clear(ClearType::All))?;
     if width == 0 || height == 0 {
+        return out.flush();
+    }
+    if show_help {
+        row(out, width, 0, "Keyboard help · Esc to close")?;
+        for (line, action) in (1..height).zip(xyn_protocol::TERMINAL_ACTIONS) {
+            row(
+                out,
+                width,
+                line,
+                &format!("{} · {}", keys.label(action.id), action.help),
+            )?;
+        }
         return out.flush();
     }
     row(out, width, 0, "Xyn Mixer · Gain / Mute / Arm")?;
@@ -238,7 +279,13 @@ fn draw(
             out,
             width,
             y,
-            &format!("Inserts {}/{} · PgUp/PgDn", *page + 1, last + 1),
+            &format!(
+                "Inserts {}/{} · {} · {}",
+                *page + 1,
+                last + 1,
+                keys.label("inserts.previous"),
+                keys.label("inserts.next")
+            ),
         )?;
         y += 1;
         for (slot, effect) in insert_rows(track, *page, capacity) {
@@ -259,7 +306,18 @@ fn draw(
             out,
             width,
             height - 2,
-            "↑↓ Select   +− Gain   m Mute   a Arm   i Insert   x Remove",
+            &[
+                "select.up",
+                "select.down",
+                "gain.up",
+                "gain.down",
+                "mute",
+                "arm",
+                "insert",
+                "remove",
+            ]
+            .map(|id| keys.label(id))
+            .join("   "),
         )?;
     }
     if height >= 2 {
@@ -270,7 +328,9 @@ fn draw(
                 input.text
             ),
             None if !status.is_empty() => status.into(),
-            None => "u Undo   r Redo   F5 Refresh   q Quit".into(),
+            None => ["project.undo", "project.redo", "refresh", "help", "quit"]
+                .map(|id| keys.label(id))
+                .join("   "),
         };
         row(out, width, height - 1, &footer)?;
     }

@@ -17,7 +17,7 @@ use xyn_protocol::{
     RouteConnect, SendAdd, SourceTrackKind, TrackClone, TrackSet,
 };
 
-pub(crate) const MAX_LABEL_CHARS: usize = 128;
+pub(crate) use xyn_protocol::MAX_LABEL_CHARS;
 
 const MAX_TRACKS: usize = 128;
 const MAX_EFFECTS_PER_TRACK: usize = 32;

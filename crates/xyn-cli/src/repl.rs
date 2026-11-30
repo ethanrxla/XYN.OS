@@ -14,7 +14,9 @@ use xyn_script::{TokenKind, lex};
 
 use crate::{Client, Result, print_response, print_script};
 
-const COMMANDS: &[&str] = &[":get", ":latency", ":preview", ":undo", ":redo", ":quit"];
+const COMMANDS: &[&str] = &[
+    ":get", ":latency", ":preview", ":undo", ":redo", ":quit", ":call", ":help",
+];
 const UNITS: &[&str] = &[
     "db", "hz", "khz", "ms", "s", "st", "%", ":", "bars", "beats", "samples",
 ];
@@ -55,6 +57,21 @@ pub(super) fn run(client: &Client) -> Result<()> {
                 format_latency(response.result.as_ref().ok_or("missing mixer latency")?)
             }) {
                 Ok(text) => print!("{text}"),
+                Err(error) => eprintln!("xyn: {error}"),
+            }
+            continue;
+        }
+        if command == ":help" {
+            print!("{}", crate::action_help());
+            continue;
+        }
+        if let Some(call) = command.strip_prefix(":call ") {
+            let result = call
+                .split_once(char::is_whitespace)
+                .ok_or_else(|| "usage: :call ROUTE JSON".into())
+                .and_then(|(route, args)| crate::call_action(client, route, args));
+            match result {
+                Ok(response) => print_response(&response)?,
                 Err(error) => eprintln!("xyn: {error}"),
             }
             continue;
@@ -184,6 +201,20 @@ impl Completer for Completions {
         _: &Context<'_>,
     ) -> rustyline::Result<(usize, Vec<Pair>)> {
         let input = &line[..pos];
+        if let Some(part) = input
+            .strip_prefix(":call ")
+            .filter(|part| !part.contains(char::is_whitespace))
+        {
+            let candidates = xyn_protocol::ROUTES
+                .iter()
+                .filter(|id| id.starts_with(part) && xyn_protocol::action(id).is_some())
+                .map(|id| Pair {
+                    display: (*id).into(),
+                    replacement: (*id).into(),
+                })
+                .collect();
+            return Ok((6, candidates));
+        }
         let (start, inside_quote) = completion_start(input);
         let prefix = &input[start..];
         let unit_start = start + prefix.bytes().take_while(u8::is_ascii_digit).count();
@@ -328,6 +359,7 @@ mod tests {
             (parameter.as_str(), 0, parameter.as_str()),
             ("ch2 vol -6d", 10, "db"),
             (":un", 0, ":undo"),
+            (":call project.ge", 6, "project.get"),
             ("ch2 send \"Room", 9, "\"Room bus\""),
             ("ch2 send Roo", 9, "\"Room bus\""),
             ("ch2.fx[1].automate(fre", 19, "frequency"),

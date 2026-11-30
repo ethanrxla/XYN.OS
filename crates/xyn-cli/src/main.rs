@@ -13,8 +13,7 @@ use xyn_cli::{Result, SocketClient, fresh_id, socket_path};
 use xyn_protocol::Response;
 use xyn_script::{Bindings, MAX_SOURCE_BYTES, lower};
 
-const USAGE: &str =
-    "Usage: xyn [--socket PATH] [--bindings FILE] [--dry-run] [get | run FILE | -c SCRIPT | repl]";
+const USAGE: &str = "Usage: xyn [--socket PATH] [--bindings FILE] [--dry-run] [get | call ROUTE JSON | run FILE | -c SCRIPT | repl]";
 
 fn main() -> ExitCode {
     if let Err(error) = run() {
@@ -46,7 +45,7 @@ fn run() -> Result<()> {
         Some("-h" | "--help")
     ) && args.next().is_none()
     {
-        println!("{USAGE}");
+        println!("{USAGE}\n\n{}", action_help());
         return Ok(());
     }
     let mut argument = args.next();
@@ -67,13 +66,17 @@ fn run() -> Result<()> {
         (None, None, None) if command.is_none() => Mode::Repl,
         (Some("repl"), None, None) => Mode::Repl,
         (Some("get"), None, None) => Mode::Get,
+        (Some("call"), Some(route), Some(json)) if args.next().is_none() => Mode::Call(
+            route.into_string().map_err(|_| "route must be UTF-8")?,
+            json.into_string().map_err(|_| "arguments must be UTF-8")?,
+        ),
         (Some("run"), Some(file), None) => Mode::Run(PathBuf::from(file)),
         (Some("-c"), Some(source), None) => {
             Mode::Inline(source.into_string().map_err(|_| "script must be UTF-8")?)
         }
         _ => return Err(USAGE.into()),
     };
-    if dry_run && matches!(mode, Mode::Repl | Mode::Get) {
+    if dry_run && matches!(mode, Mode::Repl | Mode::Get | Mode::Call(..)) {
         return Err("--dry-run requires run or -c".into());
     }
     let socket = socket_path(socket)?;
@@ -94,6 +97,7 @@ fn run() -> Result<()> {
     match mode {
         Mode::Repl => repl::run(&client),
         Mode::Get => print_response(&client.query("project.get")?),
+        Mode::Call(route, args) => print_response(&call_action(&client, &route, &args)?),
         Mode::Run(path) => {
             let source = read_text(&path, MAX_SOURCE_BYTES)?;
             print_script(&client, &source, &path.display().to_string(), dry_run)
@@ -105,8 +109,68 @@ fn run() -> Result<()> {
 enum Mode {
     Repl,
     Get,
+    Call(String, String),
     Run(PathBuf),
     Inline(String),
+}
+
+fn action_help() -> String {
+    use std::fmt::Write;
+    let mut text = String::from("Control actions\n");
+    for &route in xyn_protocol::ROUTES {
+        if let Some(action) = xyn_protocol::action(route) {
+            writeln!(text, "  {:28} {}", action.id, action.help).unwrap();
+        }
+    }
+    text
+}
+
+fn call_action(client: &Client, route: &str, args: &str) -> Result<Response> {
+    if xyn_protocol::action(route).is_none() {
+        return Err(format!("unknown action {route}").into());
+    }
+    xyn_protocol::check_json_limits(args.as_bytes())?;
+    let args: Value = serde_json::from_str(args)?;
+    if !args.is_object() {
+        return Err("action arguments must be a JSON object".into());
+    }
+    let mut args = args;
+    let revision = args
+        .as_object_mut()
+        .unwrap()
+        .remove("expectedRevision")
+        .map(|value| {
+            value
+                .as_u64()
+                .ok_or("expectedRevision must be an unsigned integer")
+        })
+        .transpose()?;
+    let transaction = args
+        .as_object_mut()
+        .unwrap()
+        .remove("transactionId")
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or("transactionId must be a string")
+        })
+        .transpose()?;
+    let mut request = xyn_protocol::tool_request(fresh_id()?, route.into(), args, revision);
+    request.transaction_id = transaction;
+    if route == "project.get"
+        && request.args.as_object().is_some_and(|args| args.is_empty())
+        && revision.is_none()
+    {
+        return client.transport.query(route);
+    }
+    client.transport.send(&request)
+}
+
+#[test]
+fn action_help_golden_entry() {
+    assert!(action_help().lines().any(|line| line
+        == "  project.get                  Read the active project or a continuation page"));
 }
 
 /// Read at most O(limit) bytes from an explicitly selected input file.

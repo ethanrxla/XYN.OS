@@ -618,3 +618,19 @@ Audit takes O(bytes hashed + entries scanned) and leaves project state
 untouched. Bundle and snapshot paths stay descriptor-relative with no
 symlink traversal. File replacements and directory publications use
 atomic rename and directory sync.
+
+### Action registry
+
+The protocol registry supplies route IDs, labels, one-line help, argument
+schemas and capability requirements. MCP uses those descriptions and
+schemas. `xyn --help` lists the routes, and `xyn call ROUTE JSON` calls a
+route with a JSON object. The REPL offers `:help` and route completion
+after `:call`.
+
+The terminal help overlay and key hints use the registry's terminal actions.
+Set overrides in `$XDG_CONFIG_HOME/xyn/keys.json` or
+`~/.config/xyn/keys.json` as an object keyed by action ID, for example
+`{"mute":"M"}`. An override replaces that action's default bindings.
+Keys are unmodified printable characters, named arrows, PageUp, PageDown
+or F5. Esc and Ctrl-C keep their usual terminal behavior. Conflicting keys
+are refused with both action IDs in the error.

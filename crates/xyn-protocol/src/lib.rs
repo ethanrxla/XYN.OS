@@ -3,6 +3,8 @@
 //! The wire envelope stays compatible with the draft contract. Decode its command and arguments
 //! into a typed route before dispatch.
 
+mod actions;
+pub use actions::*;
 mod arrangement;
 pub use arrangement::*;
 mod automation;
