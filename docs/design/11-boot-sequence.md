@@ -132,6 +132,17 @@ It writes `frames.json` beside the frames. That file lists the frames that belon
 
 On the RTX 5070, leave out `--cpu`. The script prints the device it used, and `device CPU` means the card was not found ([05](05-asset-pipeline.md#where-it-runs)). The scripts need Blender 5.3: under 5.0.1 `hand_relief.py` stops at a guard of its own, "edge numbering is not the one this script expects", before a frame is rendered. `--python-exit-code 1` makes Blender end with an error when a script stops at one; without it Blender exits 0 either way. In PowerShell put a list of frames in quotes (`--frames "loop:0,loop:27"`), because an unquoted one is split at its commas. `--out` can be any path: the scripts make it absolute before Blender sees it, because Blender on Windows puts a path without a drive letter on the system drive.
 
+On Windows the builder and the check run with tools of their own, from `design/tools/windows-tools.txt`, and nothing is installed in Windows. Put `micromamba.exe` 2.10.0 in `build\tools\mamba` (its address and SHA-256 are at the top of that file), and in PowerShell, from the project's folder:
+
+```
+build\tools\mamba\micromamba.exe create -y --no-rc --no-shortcuts -r build\tools\mamba -p build\tools\env --file design\tools\windows-tools.txt
+$env:PATH = "$PWD\build\tools\env;$PWD\build\tools\env\Library\bin;$PWD\build\tools\env\Scripts;$env:PATH"
+build\tools\env\python.exe -s design\tools\build_boot.py build\design\boot
+build\tools\env\python.exe -s design\tools\check_boot.py build\design\boot
+```
+
+micromamba refuses a package whose SHA-256 is not the one in the list. `--no-rc` keeps it from reading settings of the user's, and `--no-shortcuts` from adding to the Start menu. The `PATH` line holds for that window only; it lets CairoSVG find cairo and the builder find `ffmpeg`. `-s` keeps Python from loading packages from the user's own folder, where other versions of Pillow and numpy may be. On the founder's PC the window also had `TEMP` and `USERPROFILE` pointed at folders under `build\tools`, so that micromamba wrote nothing outside the project. Delete `build\tools` to remove it all.
+
 The storyboard at the top of this page is committed. The clip is not: it is 6.7 MB, its bytes depend on the version of `ffmpeg` that encodes it, and the first two commands above rebuild it. The founder is sent the clip in the project thread.
 
 ## Evidence
@@ -162,7 +173,7 @@ The storyboard at the top of this page is committed. The clip is not: it is 6.7 
 
 The rule was tried on eleven copies of a folder rendered as the check renders its own (960 × 540 and 8 samples, on the processor, joints exact), each with the device given in `frames.json` and pixels of one joint changed by hand, at places picked at random. With `GPU`: the unchanged frames pass. 43 pixels changed by 1, which is the most the card did at that size, pass at either joint. 259 changed by 1 pass and 260 fail (the limit there is 259.2). 518 changed by 1 fail, 43 changed by 2 fail, and one pixel changed by 40 fails. With `CPU`, with another word (`OPTIX`) and with no device given, one pixel changed by 1 fails. Seven faults were then planted in the rule, one at a time, in copies of the check: the share of the pixels not asked, the size of a difference not asked, differences of 2 allowed, the limit one pixel wider, every folder taken for a card's, a card's frames asked to be exact, and any word but `CPU` taken for a card. The eleven cases reported each fault, by the cases it should change and no others, and nothing on the unchanged check. The cases are not part of the check: they were run by hand, for this change.
 
-The rule has not been run on frames from the card: the check needs CairoSVG, and the PC does not have it ([still open](#still-open)). By the figures from the card, every joint rendered there so far is inside the limits.
+On frames from the card the rule has passed twice, on whole runs at 1280 × 720 and at 1920 × 1080 (on the founder's card, below).
 
 **Does the check catch a real fault?** Faults were planted, one at a time, in a copy of the files (the Blender script, the builder and the spec), and the check was run on each copy. For a fault in the Blender script or the spec the check rendered its own frames. For a fault in the builder it was given frames from the unchanged script. There are two sets.
 
@@ -248,10 +259,12 @@ Other evidence:
   - *The whole run of 147 frames*, with the scripts as they are committed here (`85a6abf`), at 1280 × 720 and 32 samples: 191 seconds from start to finish, and `frames.json` adds the frames' own times up to 183 seconds. A frame of the loop took 1.2 seconds (the median of 96; between 1.2 and 1.5), against 28 on the cloud CPU. The `lines` frame took 0.5 seconds and the rise's first frame 0.2. At the most 8.1 of the card's 12.2 GB was in use, about 6.7 GB of it by other programs before the render began. The 147 pictures are 131 MB.
   - *The codes.* The six codes that run wrote to `frames.json`, from a checkout on Windows, are the codes of the same files here.
   - *The joints are not exact on the card.* In that run `rise_048` differs from `loop_000` in 57 of the 921,600 pixels and `loop_096` in 43, each by 1 of 255. That is the card's own noise and not the order of the run: two runs of the loop's first frame differ from each other in 58 pixels by 1 of 255, and in each of three runs the three renders of that frame differ from one another in 43 to 57 pixels. The cloud CPU repeats the frame exactly. `check_boot.py` asked for exact joints then, and would have failed on these frames. It now asks less of frames from a card (the joints of frames from a graphics card, above).
-  - *At the still's size*, 1920 × 1080 and 128 samples, three frames of the loop took 4.5, 3.8 and 3.8 seconds on the card, with 8.1 GB of its memory in use at the most. Each picture is 2.1 MB. At that rate the 147 frames would take about ten minutes. That run has not been made.
+  - *At the still's size*, 1920 × 1080 and 128 samples, three frames of the loop took 4.5, 3.8 and 3.8 seconds on the card, with 8.1 GB of its memory in use at the most. Each picture is 2.1 MB. At that rate the 147 frames would take about ten minutes, and they took ten (below).
   - *The card's noise at two other sizes.* The loop's first frame was rendered three times in one run, as `loop_000` and as the two joints. At 1920 × 1080 and 128 samples the three differ from one another in 99, 112 and 115 of the 2,073,600 pixels, and the first differs from the same frame of the trial above in 115. At 960 × 540 and 8 samples, the check's own size, the three differ from one another in 33, 43 and 36 of the 518,400 pixels. No pixel differs by more than 1 of 255 in any of these. With the 43 to 58 of 921,600 above, that is between 0.005% and 0.008% of the pixels over the three sizes. Why the card does this was not looked into.
-  - *Not done there.* Those frames were not built into a clip and not checked: the PC has neither CairoSVG nor `ffmpeg`, which `build_boot.py` and `check_boot.py` need, and the frames have not left it.
-- **Not** tested: a clip or a check of frames from the card, CUDA, any real boot. Nothing is wired into the OS. The clip was not tried as a boot screen on any machine.
+  - *The tools there.* The builder's and the check's tools were put in `build\tools` from `windows-tools.txt`, as under [Run it](#run-it). The create took about ten minutes; the tools take 500 MB, and micromamba keeps 614 MB of packages beside them. CairoSVG draws there with cairo 1.18.6, and the clip is encoded by `ffmpeg` 9.1.
+  - *A clip and a check of the run above.* `build_boot.py` built the folder of 1280 × 720 frames into a clip of 17.8 seconds (6.8 MB) in 88.5 seconds. `check_boot.py`, given that folder, passed every check in 141.4 seconds; its joints passed by the card's rule, with the 57 and 43 pixels above.
+  - *The final render.* All 147 frames at 1920 × 1080 and 128 samples, with the same scripts, took 598 seconds; the slowest was `rise_008`, at 7.2. The builder made a clip of 11.4 MB in 42.1 seconds, and the check passed in 57.5. There `rise_048` differs from `loop_000` in 100 of the 2,073,600 pixels and `loop_096` in 104, each by 1 of 255. With the pictures the folder holds 289 MB. The clips and the frames have not left the PC.
+- **Not** tested: CUDA, any real boot. Nothing is wired into the OS. The clip was not tried as a boot screen on any machine.
 
 ## How it would be played at boot
 
@@ -283,6 +296,6 @@ Open points for whoever builds it:
 
 1. **The look and the timing are the founder's to accept**, and so is the swing: whether it is wide enough, and whether it reads as a hand showing its coins. Every number is at the top of one of the two scripts or in `sequence.json`.
 2. **The coins do not move.** A coin that lifts, spins or lands needs artwork the drawing does not have ([10](10-hand-relief.md#still-open), point 2).
-3. **A final render.** The frames for a real boot screen should be rendered on the RTX 5070, larger and with more samples. Three frames at 1920 × 1080 and 128 samples took about four seconds each there, so the whole run would take about ten minutes ([evidence](#evidence)). What stands between that and a clip is that the PC lacks the tools: the builder needs CairoSVG and `ffmpeg`, and the check needs CairoSVG. The check's rule for a card's joints is written ([evidence](#evidence)), and has yet to be run on frames from the card.
+3. **The final render is made**, on the RTX 5070 at 1920 × 1080 and 128 samples, in ten minutes, and it passed the check ([evidence](#evidence)). Its clip is on the founder's PC. A change he asks for under point 1 means rendering it again.
 4. **Wiring it into the OS**, as planned above: the Plymouth theme, the splash, the login screen. That is OS work in the VM, after the founder accepts the look.
 5. **Sound.** There is none. Whether a boot has a sound at all is his call.
