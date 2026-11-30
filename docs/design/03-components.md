@@ -27,8 +27,8 @@ The one on/off control for a channel, a playlist track and a mixer strip.
 
 - **Anatomy:** value arc track (`bg.well`), value arc (amber), body, pointer line (`text.primary`), optional label under it (micro, uppercase) and mono readout.
 - **Body:** from 24 px up it is the rendered `knob_body@3x.png`, a black satin knob with a thin light rim, a black outline and a shadow below. The body has no pointer of its own, so one picture serves every value and every size; the pointer and the arc are vectors drawn on top and stay sharp. At 16 px the whole knob is vector, because a rendered body that small is only a blur.
-- **Sizes:** 16 for rack rows and for insert mix and send level in the mixer; 24 for the top bar and strip pan; 32 for plugin parameters; 48 for a hero control.
-- **Sweep:** 270°, minimum at 7 o'clock. **Bipolar** knobs (pan, pitch) draw the arc from 12 o'clock in violet so pan is never mistaken for level.
+- **Sizes:** 16 for rack rows and for insert mix, send level and stereo separation in the mixer; 24 for the top bar and strip pan; 32 for plugin parameters; 48 for a hero control.
+- **Sweep:** 270°, minimum at 7 o'clock. **Bipolar** knobs (pan, pitch) draw the arc from 12 o'clock in violet so pan is never mistaken for level. Stereo separation is bipolar too and draws its arc in blue (`state.info`), so the two knobs on a strip differ in size, place and colour.
 - **Behaviour:** drag vertically, 200 px for full range; Shift for fine; double-click or Alt-click resets; scroll wheel steps 1%; Enter to type a value. The readout appears in the hint line while dragging.
 - A fully rendered knob with its own pointer (a 64-frame filmstrip) is still available from `knob_filmstrip.py` for plugin faceplates.
 
@@ -85,14 +85,19 @@ A grey tool window. Each row is 30 high:
 
 A grey tool window. The strips are the playlist's tracks in the playlist's order. The whole mixer, its docks, the receive keys and the track panel are specified in [08 Tracks](08-tracks.md#the-mixer); this is the strip as a part.
 
-**Slim** (36 wide, default), top to bottom: folder band · number · colour cap · name written upward in the label face · light · pan knob (24, rendered) · a sunk slot holding the fader and a stereo meter · level in dB · record-arm button · output key · receive key.
+**Slim** (36 wide, default), top to bottom: folder band · number · colour cap · name written upward in the label face · light · pan knob (24, rendered) · separation knob (16) · invert phase and swap keys · a sunk slot holding the fader and a stereo meter · level in dB · record-arm and effects keys · receive key.
 
-- The selected strip is a lighter grey with a violet outline, its number is dark on violet, and the panel to the right of the strips shows **its** input, inserts, sends, EQ, output and latency.
-- Every strip has the same rows at the same heights. A row a strip has no use for (arm on a bus, receive on a track) is left empty, so each row reads straight across the mixer.
-- **Record arm:** a small raised button with a dark red dot; armed, the whole button is red. Audio and instrument tracks only.
-- **Output key:** a small sunk display with the number of the strip this one plays to.
+- The selected strip is a lighter grey with a violet outline, its number is dark on violet, and the panel to the right of the strips shows **its** input, inserts, sends, EQ, stereo line, output and latency.
+- Every strip has the same rows at the same heights. A row or a key a strip has no use for (arm on a bus, receive on a track) is left empty, so each row reads straight across the mixer.
+- **Whole pixels.** The first pixel of a strip is its bevel and the last its border, so its face is 34 wide (82 on a wide strip). Every part is centred on that even width and so starts on a whole pixel, which leaves nothing to a renderer's rounding. On a face 35 wide the two bars of a meter came to 3.5 px each, and the browser drew them 4 and 3 wide.
+- **Strip keys** are 14 square on a slim strip, two to a row, their outer edges in line with the fader slot's.
+  - **Invert phase** (a circle with a stroke through it) and **swap left and right** (two opposed arrows) sit above the fader. Each is a raised grey key that fills amber while it is on.
+  - **Record arm:** a raised key with a dark red dot, below the fader at the left; armed, the whole key is red. Audio and instrument tracks only.
+  - **Effects** (`FX`), beside arm: its letters are lit green while the track's plug-ins run. Off, it is a dark socket with the letters struck through, and every plug-in of the track is drawn held wherever it is listed.
+- **Separation:** the small knob under pan. Middle: as it is. Right: the sides merge towards mono. Left: wider.
 - **Receive key:** a sunk socket on a bus, a return and the master; a raised amber key where the selected track plays in; with a 16 px level knob beside it where it does so through a send.
-- **Wide** (84 wide) is the console view for tracking and mixdown: four insert slots and two sends on the strip, as the same keys the playlist uses at the same size, and a name plate in the track colour at the foot. Same light, same fader.
+- **Wide** (84 wide) is the console view for tracking and mixdown: four insert slots and two sends on the strip, as the same keys the playlist uses; one row with the light, pan and separation; one row with arm and effects at the left and phase and swap at the right (16 square); the output as a named field; and a name plate in the track colour at the foot. Same light, same fader.
+- What each of the four extras does, and what the engine still lacks for them, is in [08 Tracks](08-tracks.md#the-four-strip-extras).
 
 ## Fader and meter
 

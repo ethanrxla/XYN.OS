@@ -32,7 +32,7 @@ Mockup: [`design/preview/layout.png`](../../design/preview/layout.png) (1920 × 
 | Browser | 240 wide, resizable 180 to 400, collapsible | Tabs, search, tree, info panel | The blue "seeds" column |
 | Playlist | Fills the rest, docked, dark | Title bar with tools, column switches and row height; picker; track headers (380 wide: tag 140, inserts 160, sends 80; 36 high; I/O adds 76); ruler; lanes. See [08 Tracks](08-tracks.md) | The red frame labelled "playlist" |
 | Channel rack | Floating, grey, about 553 wide, 30 px per channel | Rows of step buttons or note previews for the current pattern | The red box labelled "channel rack" |
-| Mixer | Floating at the lower right, grey, 818 × 374 in the mockup: 36 px per strip, a 4 px gap between docks and a 196 px panel for the selected track | Selected meter and master, the tracks in playlist order, the returns, the track panel. See [08 Tracks](08-tracks.md#the-mixer) | The red block on the right (confirmed as the mixer) |
+| Mixer | Floating at the lower right, grey, 818 × 392 in the mockup: 36 px per strip, a 4 px gap between docks and a 196 px panel for the selected track | Selected meter and master, the tracks in playlist order, the returns, the track panel. See [08 Tracks](08-tracks.md#the-mixer) | The red block on the right (confirmed as the mixer) |
 | Piano roll | Floating or maximised over the playlist | See [06 Piano roll](06-piano-roll.md) | Not in the sketch |
 | Status bar | 22 high | Engine state, save state, sample rate, latency, Recall, warnings | Not in the sketch; required by [03 DAW](../03-daw.md) |
 

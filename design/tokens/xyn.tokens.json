@@ -483,7 +483,7 @@
     "knob": {
       "tiny": {
         "$value": "16px",
-        "$description": "Channel rack pan and level; insert mix and send level in the mixer."
+        "$description": "Channel rack pan and level; insert mix, send level and stereo separation in the mixer."
       },
       "small": {
         "$value": "24px"
@@ -552,11 +552,11 @@
     "mixerStrip": {
       "slim": {
         "$value": "36px",
-        "$description": "Default strip: number, name, light, pan, fader and meters, level, arm, output, receive."
+        "$description": "Default strip: number, name, light, pan, separation, phase and swap, fader and meters, level, arm and effects, receive. One pixel of it is the bevel and one the border, so the face is 34."
       },
       "wide": {
         "$value": "84px",
-        "$description": "Console view: the track's inserts and sends are on the strip, as keys the same size as a playlist slot."
+        "$description": "Console view: the track's inserts and sends are on the strip, as keys as wide as the narrower playlist slot. The face is 82."
       },
       "band": {
         "$value": "3px",
@@ -565,6 +565,10 @@
       "number": {
         "$value": "15px",
         "$description": "The row of track numbers along the top of the mixer."
+      },
+      "key": {
+        "$value": "14px",
+        "$description": "A square key on a slim strip: invert phase, swap left and right, arm, effects, and the receive key. Two share a row, so each has an 18 px target, the one exception to size.hitMin besides the light. On a wide strip the keys are 16."
       }
     },
     "mixer": {
@@ -574,7 +578,7 @@
       },
       "panel": {
         "$value": "196px",
-        "$description": "The selected track's panel beside the strips: input, inserts, sends, EQ, output, latency."
+        "$description": "The selected track's panel beside the strips: input, inserts, sends, EQ, the stereo line, output, latency."
       }
     },
     "fader": {

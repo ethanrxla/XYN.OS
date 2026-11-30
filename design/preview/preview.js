@@ -40,6 +40,8 @@ const ICON = {
   menu: "M6 4l5 4-5 4z",
   panel: "M2 3h12v10H2z M10 3v10",
   up: "M8 4l5 8H3z",
+  phase: "M8 4a4 4 0 100 8a4 4 0 000-8z M3.5 13.5l9-11",
+  swap: "M2.5 5.5h10 M10 3l2.5 2.5L10 8 M13.5 10.5h-10 M6 8l-2.5 2.5L6 13",
 };
 const FILLED = new Set(["play", "stop", "rec", "rack", "menu", "up"]);
 function icon(name, size = 16) { return `<svg class="ico" viewBox="0 0 16 16" style="width:${size}px;height:${size}px${FILLED.has(name) ? ";fill:currentColor;stroke:none" : ""}"><path d="${ICON[name]}"/></svg>`; }
@@ -58,7 +60,7 @@ function knob(size, value, label, opts = {}) {
   const [px, py] = polar(c, c, skin ? size * 0.23 : body - 1.5, ang), [qx, qy] = polar(c, c, skin ? size * 0.07 : body * 0.3, ang);
   const col = opts.color || v("color-accent-base");
   const val = Math.abs(ang - from) < 0.5 ? "" : `<path d="${arc(c, c, r, Math.min(from, ang), Math.max(from, ang))}" stroke="${col}" stroke-width="${sw}" fill="none" stroke-linecap="round"/>`;
-  return `<span class="knob"><svg width="${size}" height="${size}">
+  return `<span class="knob${opts.cls ? " " + opts.cls : ""}"><svg width="${size}" height="${size}">
     <path d="${arc(c, c, r, -135, 135)}" stroke="${v("color-bg-well")}" stroke-width="${sw}" fill="none" stroke-linecap="round"/>${val}
     ${skin ? `<image href="../assets/skin/knob_body@3x.png" width="${size}" height="${size}"/>` : `<circle cx="${c}" cy="${c}" r="${body}" fill="${v("color-cap-base")}" stroke="${v("color-border-strong")}"/>`}
     <line x1="${qx}" y1="${qy}" x2="${px}" y2="${py}" stroke="${v("color-text-primary")}" stroke-width="${Math.max(1.3, size / 16)}" stroke-linecap="round"/>
@@ -85,21 +87,23 @@ const db = (pos) => pos <= 0 ? "-∞" : (pos > 0.75 ? "+" : "") + ((pos - 0.75) 
 // A track is one thing with three views: a playlist row, a rack row (if it has an instrument) and a mixer strip.
 // num is its display number, the same everywhere: 1, 2, 3 for instrument and audio tracks, B for buses,
 // R for returns, M for the master. up = the bus it feeds, which is also its folder in the playlist.
-// fx: [name, bypassed]. sends: [return, dB]. flags: m muted, x selected, r record armed, i input monitor on.
+// fx: [name, bypassed]. sends: [return, dB]. flags: m muted, x selected, r record armed, i input monitor on,
+// p phase inverted, w left and right swapped, b every effect switched off by the strip's effects key.
+// sep: stereo separation, -1 (twice as wide) through 0 (as it is) to 1 (merged to mono).
 const TRACKS = [
   { num: "B1", name: "Drums", color: "red", kind: "bus", fx: [["Compressor"]], pos: .7, lv: .72 },
-  { num: "1", name: "Kick", color: "red", kind: "inst", up: "B1", src: "Sampler", fx: [["EQ"]], pos: .72, lv: .7 },
+  { num: "1", name: "Kick", color: "red", kind: "inst", up: "B1", src: "Sampler", fx: [["EQ"]], sep: 1, pos: .72, lv: .7 },
   { num: "2", name: "Clap", color: "orange", kind: "inst", up: "B1", src: "Sampler", fx: [], pos: .66, lv: .5 },
-  { num: "3", name: "Hat", color: "amber", kind: "inst", up: "B1", src: "Sampler", fx: [["EQ", 1]], pos: .58, lv: .42 },
+  { num: "3", name: "Hat", color: "amber", kind: "inst", up: "B1", src: "Sampler", fx: [["EQ", 1]], sep: -.3, pos: .58, lv: .42 },
   { num: "4", name: "Open hat", color: "amber", kind: "inst", up: "B1", src: "Sampler", fx: [], pos: .55, lv: .2 },
   { num: "5", name: "Snare", color: "orange", kind: "inst", up: "B1", src: "Sampler", fx: [], pos: .64, lv: .48 },
   { num: "6", name: "Perc", color: "lime", kind: "inst", up: "B1", src: "Sampler", fx: [], flags: "m", pos: .5, lv: 0 },
-  { num: "7", name: "808", color: "teal", kind: "inst", src: "Sampler", fx: [["Saturator"], ["EQ"], ["Compressor"], ["Limiter"]], flags: "x", pos: .78, lv: .82 },
-  { num: "8", name: "Counter", color: "blue", kind: "inst", src: "Synth", fx: [["Chorus"]], sends: [["R1", -12], ["R2", -18]], pos: .52, lv: .4 },
-  { num: "9", name: "Melody", color: "violet", kind: "audio", src: "In 1-2", fx: [["EQ"], ["Tape"]], sends: [["R1", -9]], pos: .6, lv: .55 },
+  { num: "7", name: "808", color: "teal", kind: "inst", src: "Sampler", fx: [["Saturator"], ["EQ"], ["Compressor"], ["Limiter"]], flags: "xp", sep: 1, pos: .78, lv: .82 },
+  { num: "8", name: "Counter", color: "blue", kind: "inst", src: "Synth", fx: [["Chorus"]], sends: [["R1", -12], ["R2", -18]], sep: -.2, pos: .52, lv: .4 },
+  { num: "9", name: "Melody", color: "violet", kind: "audio", src: "In 1-2", fx: [["EQ"], ["Tape"]], sends: [["R1", -9]], flags: "b", sep: -.4, pos: .6, lv: .55 },
   { num: "10", name: "Vox", color: "pink", kind: "audio", src: "In 1", fx: [["De-esser"], ["Compressor"], ["EQ"]], sends: [["R1", -10], ["R2", -14]], flags: "r", pos: .62, lv: .35 },
-  { num: "11", name: "FX", color: "sky", kind: "audio", src: "In 1-2", fx: [], pos: .5, lv: .15 },
-  { num: "R1", name: "Reverb", color: "violet", kind: "ret", fx: [["Plate reverb"]], pos: .5, lv: .3 },
+  { num: "11", name: "FX", color: "sky", kind: "audio", src: "In 1-2", fx: [], flags: "w", pos: .5, lv: .15 },
+  { num: "R1", name: "Reverb", color: "violet", kind: "ret", fx: [["Plate reverb"]], sep: -.5, pos: .5, lv: .3 },
   { num: "R2", name: "Delay", color: "blue", kind: "ret", fx: [["Tape delay"]], pos: .45, lv: .22 },
   { num: "M", name: "Master", color: "amber", kind: "master", fx: [["Glue"], ["Limiter"]], pos: .75, lv: .8 },
 ];
@@ -110,19 +114,20 @@ const output = (t) => t.kind === "master" ? "Out 1-2" : t.up ? `${t.up} ${trk(t.
 
 // An insert slot: a raised key with a light (lit = active, dark = bypassed) and the plug-in's name.
 // state: "" active, "byp" bypassed, "pend" sent but not yet confirmed by the engine, "err" failed, "sel" selected.
-function slot(name, state = "", dot = false) {
+// held: the track's effects key is off. The slot keeps its own state under it, so "byp" and held go together.
+function slot(name, state = "", dot = false, held = false) {
   const mark = state === "err" ? `<i class="bang">!</i>` : `<span class="led${state === "byp" || state === "pend" ? "" : " on"}"></span>`;
-  return `<span class="slot${state ? " " + state : ""}${dot ? " dot" : ""}">${mark}${dot ? "" : `<b>${name}</b>`}${state === "pend" && !dot ? `<i class="wait">…</i>` : ""}</span>`;
+  return `<span class="slot${state ? " " + state : ""}${held ? " held" : ""}${dot ? " dot" : ""}">${mark}${dot ? "" : `<b>${name}</b>`}${state === "pend" && !dot ? `<i class="wait">…</i>` : ""}</span>`;
 }
 // The socket where the next plug-in goes, and the key that stands for the part of a chain that does not fit.
 // A socket with words on it ("+ Send") is for places that have no column heading to say what it adds.
 const socket = (cls = "add", text = "+") => `<span class="slot ${cls}${text.length > 3 ? " txt" : ""}">${text}</span>`;
 // Slots for one track: `across` to a line (two in a playlist row, one on a wide strip), `rows` down.
 // dots = lights only (the mini row). add = what the free socket says. A chain that exactly fills the room shows
-// every plug-in and no socket; one that is longer ends in a "+n" key.
-function slots(fx, rows, { dots = false, states = {}, across = 2, add = "+" } = {}) {
+// every plug-in and no socket; one that is longer ends in a "+n" key. held = the track's effects key is off.
+function slots(fx, rows, { dots = false, states = {}, across = 2, add = "+", held = false } = {}) {
   const room = dots ? 8 : rows * across, shown = fx.length > room ? room - 1 : fx.length;
-  const keys = fx.slice(0, shown).map(([name, byp], i) => slot(name, states[i] || (byp ? "byp" : ""), dots));
+  const keys = fx.slice(0, shown).map(([name, byp], i) => slot(name, states[i] || (byp ? "byp" : ""), dots, held));
   if (fx.length > room) keys.push(socket("more", "+" + (fx.length - shown)));
   else if (fx.length < room) keys.push(socket("add", add));
   return keys.join("");
@@ -142,7 +147,7 @@ function trackHead(t, { cols = "is", size = "small", states = {} } = {}) {
     ${mini ? "" : `<div class="r2">${led(f)}${source_ ? `<span class="btn compact rec${f.includes("r") ? " on" : ""}">●</span><span class="btn compact mon${f.includes("i") || f.includes("r") ? " on" : ""}">${icon("audition", 10)}</span>` : ""}</div>`}
     <div class="lvl">${meter(t.lv, Math.min(1, t.lv + 0.06), scale)}${meter(t.lv * 0.93, Math.min(1, t.lv + 0.03), scale)}</div></div>`;
   const sends = t.sends || [];
-  const ins = cols.includes("i") ? `<div class="col ins">${slots(t.fx, rows, { dots: mini, states })}</div>` : "";
+  const ins = cols.includes("i") ? `<div class="col ins">${slots(t.fx, rows, { dots: mini, states, held: f.includes("b") })}</div>` : "";
   const snd = cols.includes("s") ? `<div class="col snd">${t.kind === "ret" || t.kind === "master" ? "" : sends.slice(0, mini ? 4 : rows).map((x) => send(x, mini)).join("") + (!mini && sends.length < rows ? socket() : "")}</div>` : "";
   const io = cols.includes("o") ? `<div class="col io"><span class="iof">${source(t)}</span>${mini ? "" : `<span class="iof">${output(t)}</span>`}</div>` : "";
   return `<div class="trk ${size}${f.includes("x") ? " sel" : ""}${f.includes("m") ? " off" : ""}${up ? " child" : ""}${kids.length ? " bus" : ""}${lastKid ? " last" : ""}" style="--c:${tc(t.color, 1)};--g:${tc((up || t).color)}">${tag}${ins}${snd}${io}</div>`;
@@ -156,25 +161,40 @@ function receive(t, sel) {
   const main = (sel.up || "M") === t.num, snd = (sel.sends || []).find(([ret]) => ret === t.num);
   return `<span class="rcv"><span class="key${main || snd ? " on" : ""}">${icon("up", 8)}</span>${snd ? knob(16, Math.max(0.06, 0.75 + snd[1] / 24), "") : ""}</span>`;
 }
-const pan = (t) => knob(24, 0.5 + ((t.name.length * 7) % 5 - 2) * 0.07, "", { bipolar: true, color: v("color-select-base") });
+const pan = (t) => knob(24, 0.5 + ((t.name.length * 7) % 5 - 2) * 0.07, "", { bipolar: true, color: v("color-select-base"), cls: "pan" });
+// The four strip extras. Separation is a small knob under pan: from the middle, right merges the two sides towards
+// mono and left pulls them apart. Invert phase and swap left and right are keys that fill amber while they change the
+// sound. The effects key is the light for the whole chain: off, every plug-in of the track is held without losing its
+// own bypass state.
+const has = (t, flag) => (t.flags || "").includes(flag);
+const sep = (t) => knob(16, 0.5 + (t.sep || 0) / 2, "", { bipolar: true, color: v("color-state-info"), cls: "sep" });
+const sepText = (t) => { const x = t.sep || 0; return x === 0 ? "0%" : x >= 1 ? "Mono" : `${Math.round(Math.abs(x) * 100)}% ${x > 0 ? "merged" : "wider"}`; };
+const phaseKey = (t) => `<span class="btn compact tog ph${has(t, "p") ? " on" : ""}">${icon("phase", 10)}</span>`;
+const swapKey = (t) => `<span class="btn compact tog sw${has(t, "w") ? " on" : ""}">${icon("swap", 10)}</span>`;
+const fxKey = (t) => `<span class="btn compact fxk${has(t, "b") ? " off" : ""}">FX</span>`;
+// The stereo line of the track panel: the two keys, then how far apart the two sides are in words, and the knob.
+const stereoLine = (t) => `<div class="prow st"><span class="micro">Stereo</span>${phaseKey(t)}${swapKey(t)}<span class="grow"></span><span class="mono">${sepText(t)}</span>${sep(t)}</div>`;
 const zone = (t) => `<div class="zone">${fader(t.pos)}${meter(t.lv, Math.min(1, t.lv + 0.06), 120)}${meter(t.lv * 0.93, Math.min(1, t.lv + 0.03), 120)}</div>`;
 const arm = (t) => t.kind === "inst" || t.kind === "audio" ? `<span class="btn compact rec${(t.flags || "").includes("r") ? " on" : ""}">●</span>` : `<span class="nokey"></span>`;
 const stripClass = (t) => `${(t.flags || "").includes("x") ? " sel" : ""}${(t.flags || "").includes("m") ? " off" : ""}`;
 const stripTop = (t, group) => `<div class="grp"${group ? ` style="background:${tc(group)}"` : ""}></div><div class="hd">${t.num}</div>`;
-// Slim strip, the default mixer view. Top to bottom: folder band, number, colour, name, light, pan, fader and meters,
-// level, arm, output, receive. sel = the selected track; group = the colour of the folder this strip is in.
+// Slim strip, the default mixer view. Top to bottom: folder band, number, colour, name, light, pan, separation,
+// phase and swap, fader and meters, level, arm and effects, receive. sel = the selected track; group = the colour of
+// the folder this strip is in. Where a strip plays to is not written on it: the band, the lit receive key, the wide
+// strip and the panel say it.
 function strip(t, { sel = null, group = "" } = {}) {
   return `<div class="strip${stripClass(t)}">${stripTop(t, group)}<div class="cap" style="background:${t.color ? tc(t.color) : v("color-bg-hover")}"></div>
-    <div class="plate">${t.name}</div>${led(t.flags)}${pan(t)}${zone(t)}<span class="val">${db(t.pos)}</span>${arm(t)}
-    <span class="out">${t.kind === "master" ? "1-2" : t.up || "M"}</span>${receive(t, sel)}</div>`;
+    <div class="plate">${t.name}</div>${led(t.flags)}${pan(t)}${sep(t)}<div class="keyrow">${phaseKey(t)}${swapKey(t)}</div>
+    ${zone(t)}<span class="val">${db(t.pos)}</span><div class="keyrow">${arm(t)}${fxKey(t)}</div>${receive(t, sel)}</div>`;
 }
 // Wide strip, the console view: the track's inserts and sends are on the strip, as the same keys the playlist uses.
 function wideStrip(t, { sel = null, group = "" } = {}) {
   const sends = t.sends || [], bus = t.kind === "ret" || t.kind === "master";
   return `<div class="strip wide${stripClass(t)}">${stripTop(t, group)}<div class="cap" style="background:${tc(t.color)}"></div>
-    <div class="chain ins">${slots(t.fx, 4, { across: 1, add: "+ Plug-in" })}</div>
+    <div class="chain ins">${slots(t.fx, 4, { across: 1, add: "+ Plug-in", held: has(t, "b") })}</div>
     <div class="chain snd">${bus ? "" : sends.slice(0, 2).map((x) => send(x)).join("") + (sends.length < 2 ? socket("add", "+ Send") : "")}</div>
-    ${pan(t)}<div class="pair">${led(t.flags)}${arm(t)}</div>${zone(t)}<span class="val">${db(t.pos)}</span>
+    <div class="knobrow"><span class="cell">${led(t.flags)}</span>${pan(t)}${sep(t)}</div>
+    <div class="keyrow">${arm(t)}${fxKey(t)}<span class="grow"></span>${phaseKey(t)}${swapKey(t)}</div>${zone(t)}<span class="val">${db(t.pos)}</span>
     <span class="iof">${output(t)}</span>${receive(t, sel)}<div class="nm" style="background:${tc(t.color)}">${t.name}</div></div>`;
 }
 // The first column of the left dock: a large meter for the selected strip, beside the scale that every meter in the
@@ -210,17 +230,19 @@ function rack(rows = RACK_DEMO) {
     <div style="height:26px;display:flex;align-items:center;gap:6px;padding:0 10px;background:${v("color-bg-raised")};border-top:1px solid ${v("color-border-strong")}"><span style="width:${tok("size-led") + 16 * 2 + 26 + 18}px"></span><span class="btn" style="height:18px;width:${tok("size-channel-button-width")}px">${icon("plus", 12)}</span><span class="grow"></span><span style="width:${STEPS_WIDTH}px;height:6px;border-radius:3px;background:${v("color-bg-well")};border:1px solid ${v("color-border-strong")}"><span style="display:block;width:38%;height:100%;border-radius:3px;background:${v("color-bg-hover")}"></span></span></div>`;
 }
 // The selected track's panel: the same chain the playlist row shows, as a list with room for a mix knob on each line.
-// Top to bottom: input, inserts (numbered as the DSL numbers them, from 1), sends, the strip EQ, output, latency.
+// Top to bottom: input, inserts (numbered as the DSL numbers them, from 1) under the light of the strip's effects key,
+// sends, the strip EQ, the stereo line (phase, swap, separation), output, latency.
 function trackPanel(sel) {
-  const sends = sel.kind === "ret" || sel.kind === "master" ? null : sel.sends || [];
+  const sends = sel.kind === "ret" || sel.kind === "master" ? null : sel.sends || [], off = has(sel, "b");
   return `<div class="prow title"><span class="chip" style="background:${tc(sel.color)}"></span><b class="lbl">${sel.name}</b><span class="grow"></span><span class="micro">Track ${sel.num}</span></div>
     <div class="prow"><span class="micro k">In</span><span class="dd grow">${source(sel)}</span></div>
-    <div class="phead micro">Inserts</div>` +
-    sel.fx.map(([name, byp], i) => `<div class="prow${byp ? " byp" : ""}"><span class="led${byp ? "" : " on"}"></span><span class="ix">${i + 1}</span><span class="grow nm">${name}</span>${knob(16, [.8, 1, .65, 1][i % 4], "")}</div>`).join("") +
+    <div class="phead micro fx"><span class="led${off ? "" : " on"}"></span>Inserts${off ? `<span class="grow"></span><span>All off</span>` : ""}</div>` +
+    sel.fx.map(([name, byp], i) => `<div class="prow${byp ? " byp" : ""}${off ? " held" : ""}"><span class="led${byp ? "" : " on"}"></span><span class="ix">${i + 1}</span><span class="grow nm">${name}</span>${knob(16, [.8, 1, .65, 1][i % 4], "")}</div>`).join("") +
     `<div class="prow add">${socket()}<span>Plug-in or preset</span></div>` +
     (sends ? `<div class="phead micro">Sends</div>` + sends.map(([ret, dbv, pre]) => `<div class="prow"><span class="chip" style="background:${tc(trk(ret).color)}"></span><span class="ix">${ret}</span><span class="grow nm">${trk(ret).name}</span><span class="micro">${pre ? "pre" : "post"}</span><span class="mono">${dbv}</span>${knob(16, Math.max(0.06, 0.75 + dbv / 24), "")}</div>`).join("") +
       `<div class="prow add">${socket()}<span>Send</span></div>` : "") +
     `<div class="peq"><svg viewBox="0 0 180 48" preserveAspectRatio="none"><path d="M0 24H180" stroke="${v("color-grid-lane")}"/><path d="M0 27 C20 27 28 12 44 12 S70 27 96 25 S140 20 180 31" stroke="${v("color-accent-base")}" fill="none" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg><i style="left:24.4%;top:25%;background:${v("color-accent-base")}"></i><i style="left:53.3%;top:52.1%;background:${v("color-select-base")}"></i><i style="left:83.3%;top:51.2%;background:${v("color-state-info")}"></i></div>
+    ${stereoLine(sel)}
     <div class="prow"><span class="micro k">Out</span><span class="dd grow">${output(sel)}</span></div>
     <div class="prow last"><span class="micro grow">Latency</span><span class="mono">64 smp</span></div>`;
 }

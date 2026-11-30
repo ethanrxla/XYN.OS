@@ -113,7 +113,7 @@ New channels take the next colour in this order. The `Dim` colour is the face of
 - Spacing scale: **2, 4, 8, 12, 16, 24, 32**. Nothing in between.
 - Radius: 4 (step buttons and controls), 6 (windows). Borders 1 px; focus 2 px.
 - Bevel: `size.bevel.lip` 2 px dark lip under a raised control; `size.bevel.press` 1 px of travel when pressed.
-- Control heights: 20 compact, 24 default, 32 large. Minimum pointer target 20, except the light (8 px drawn, 20 px hit area).
+- Control heights: 20 compact, 24 default, 32 large. Minimum pointer target 20, with two exceptions: the light (8 px drawn, 20 px hit area), and the keys on a mixer strip. Two keys share the 36 px of a slim strip, so each is 14 drawn with an 18 by 18 target; on a wide strip they are 16 drawn with an 18 by 20 target.
 
 | Thing | Size |
 |---|---|
@@ -129,7 +129,8 @@ New channels take the next colour in this order. The `Dim` colour is the face of
 | Playlist track header: tag / inserts / sends / I/O | 140 / 160 / 80 / 76 wide |
 | Insert slot, send and I/O field | 16 high |
 | Playlist track row mini / small / medium / large | 20 / 36 / 56 / 96 high |
-| Mixer strip slim / wide | 36 / 84 wide |
+| Mixer strip slim / wide | 36 / 84 wide. The first pixel is the bevel and the last the border, so the face is 34 / 82, an even number: a part centred on it starts on a whole pixel |
+| Mixer strip key | 14 square on a slim strip, 16 on a wide one |
 | Mixer folder band / number row / gap between docks / track panel | 3 high / 15 high / 4 wide / 196 wide |
 | Fader travel / cap | 120 / 18 × 28 |
 | Meter bar | 4 wide, 1 gap between L and R |

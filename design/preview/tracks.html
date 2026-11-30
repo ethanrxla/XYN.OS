@@ -30,7 +30,7 @@ p.note { font: 400 12px/1.5 var(--xyn-font-family-ui); color: var(--xyn-color-te
   <span class="send" style="--c:var(--xyn-color-track-violet)"><i></i><b>Reverb</b><u>-12</u></span><span><b>Send.</b> The return's colour and name, and the level in dB. Drag the number to set it.</span>
   <span class="iof">In 1</span><span><b>I/O.</b> Where the sound comes from, over where it goes: an instrument or an input, then a bus or the master.</span>
 </div></div>
-<div class="fig">B1 Drums is a bus and the folder of the six tracks that feed it. Perc (6) is muted. 808 (7) is selected. Hat (3) has a bypassed EQ. Vox (10) is armed and monitoring its input.</div>
+<div class="fig">B1 Drums is a bus and the folder of the six tracks that feed it. Perc (6) is muted. 808 (7) is selected. Hat (3) has a bypassed EQ. Melody (9) has its effects switched off on its mixer strip, so both of its plug-ins are struck through. Vox (10) is armed and monitoring its input.</div>
 
 <h2>ONE TRACK, EVERY VIEW — track 7, the 808. Its four plug-ins are one list, shown in three places</h2>
 <div class="three">
@@ -39,7 +39,7 @@ p.note { font: 400 12px/1.5 var(--xyn-font-family-ui); color: var(--xyn-color-te
     <p class="note" style="max-width:470px;margin-top:16px">The number, the name, the colour and the light are the same object in every view: mute the 808 in one and it is muted in all of them. The order is the same too, so the seventh row of the playlist is the strip numbered 7. Reorder the plug-ins in any of the three lists and the other two follow.</p></div>
   <div><div class="hw" style="display:flex" id="v3"></div><div class="fig">Mixer, slim strips</div></div>
   <div><div class="hw" style="display:flex" id="v4"></div><div class="fig">Mixer, wide strip</div></div>
-  <div><div class="hw" style="height:346px;display:flex" id="v5"></div><div class="fig">Mixer, the track's panel</div></div>
+  <div><div class="hw" style="height:364px;display:flex" id="v5"></div><div class="fig">Mixer, the track's panel</div></div>
 </div>
 
 <h2>ROW HEIGHTS — two slots across; a taller row shows more of the chain</h2>
@@ -51,7 +51,7 @@ p.note { font: 400 12px/1.5 var(--xyn-font-family-ui); color: var(--xyn-color-te
 <script>
 const $ = (id) => document.getElementById(id), W = (n) => tok("size-track-header-" + n);
 $("heading").innerHTML = [["Track", "tag"], ["Inserts", "inserts"], ["Sends", "sends"], ["I/O", "io"]].map(([n, k]) => `<span class="micro" style="width:${W(k)}px">${n}</span>`).join("");
-$("rows").innerHTML = ["B1", "1", "3", "6", "7", "8", "10", "R1", "M"].map((n) => trackHead(trk(n), { cols: "iso" })).join("");
+$("rows").innerHTML = ["B1", "1", "3", "6", "7", "8", "9", "10", "R1", "M"].map((n) => trackHead(trk(n), { cols: "iso" })).join("");
 const t7 = trk("7");
 $("v1").innerHTML = trackHead(t7, { cols: "i" });
 $("v2").innerHTML = channel(...RACK_DEMO[6]);
@@ -65,6 +65,7 @@ $("states").innerHTML = [
   [slot("EQ", "byp"), "<b>Bypassed.</b> Light out, name dimmed. The plug-in keeps its place."],
   [slot("EQ", "pend"), "<b>Pending.</b> Sent, not yet confirmed by the engine: dim amber and three dots. Never drawn as done."],
   [slot("EQ", "err"), "<b>Failed.</b> Red outline and a mark; the hint line says why. No dialog."],
+  [slot("EQ", "", false, true), "<b>Held.</b> The track's effects key is off. Name struck through; its own light stays, dimmed, to show what comes back."],
   [slot("EQ", "sel"), "<b>Selected.</b> Violet outline; Delete removes it."],
   [socket(), "<b>Empty.</b> A sunk socket with a plus."],
   [socket("drop", "Drop"), "<b>Drop target.</b> Dashed violet while a plug-in is dragged over it."],

@@ -45,6 +45,13 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 .btn.disabled { color: var(--xyn-color-text-muted); background: var(--xyn-color-bg-raised); box-shadow: none; }
 .btn.rec { color: color-mix(in srgb, var(--xyn-color-state-record) 60%, #000); }
 .btn.rec.on { background: var(--xyn-color-state-record); color: var(--xyn-color-text-on-accent); }
+/* A toggle key (invert phase, swap left and right) fills amber while it changes the sound. */
+.btn.tog { color: var(--xyn-color-text-secondary); }
+.btn.tog.on { background: var(--xyn-color-accent-base); color: var(--xyn-color-text-on-accent); box-shadow: inset 0 1px 0 #ffffff66, inset 0 -1px 0 #00000033; }
+/* The effects key is the light for a whole chain: its letters are lit while the track's plug-ins run. Switched off it
+   is a dark socket with the letters struck through, and every plug-in of the track is drawn held (.held below). */
+.btn.fxk { color: var(--xyn-color-state-play); font-weight: 700; letter-spacing: 0; }
+.btn.fxk.off { background: var(--xyn-color-bg-well); box-shadow: inset 0 1px 2px #00000080; color: var(--xyn-color-text-muted); text-decoration: line-through; }
 .field, .dd { height: 20px; padding: 0 6px; display: inline-flex; align-items: center; gap: 4px; background: var(--xyn-color-bg-well); border: 1px solid var(--xyn-color-border-strong); border-radius: var(--xyn-radius-control); box-shadow: inset 0 1px 2px #00000080; font: 500 11px var(--xyn-font-family-ui); letter-spacing: 0; color: var(--xyn-color-text-primary); white-space: nowrap; }
 .dd::after { content: "▾"; color: var(--xyn-color-text-muted); font-size: 9px; margin-left: auto; }
 
@@ -59,6 +66,11 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 .skin .led::before { content: ""; position: absolute; inset: -3px; background: url(../assets/skin/leds@3x.png) 0 0 / 400% 100% no-repeat; }
 .skin .led.on::before { background-position-x: 33.333%; filter: drop-shadow(0 0 2px var(--xyn-color-state-play)); }
 .skin .led.solo::before { background-position-x: 66.667%; filter: drop-shadow(0 0 2px var(--xyn-color-state-solo)); }
+/* Held: the track's effects are all switched off. A plug-in keeps its own light, dim and without its glow, so the
+   chain still shows which plug-ins come back and which stay bypassed. */
+.held .led.on { background: color-mix(in srgb, var(--xyn-color-state-play) 40%, var(--xyn-color-bg-well)); box-shadow: none; }
+.skin .held .led.on { background: none; }
+.skin .held .led.on::before { filter: brightness(.55) saturate(.8); }
 .chip { width: 3px; align-self: stretch; flex: none; border-radius: 2px; }
 
 /* Step buttons: a rounded cap with a slot near the top that lights with the step. */
@@ -115,29 +127,37 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 
 /* Mixer strips: grey like the rest of the tool window, with the fader and meters in a dark sunk slot.
    Every strip is the same stack of rows, so a row reads straight across the mixer: band, number, colour, name,
-   light, pan, fader and meters, level, arm, output, receive. A row a strip has no use for is left empty. */
+   light, pan, separation, phase and swap, fader and meters, level, arm and effects, receive. A row or a key a strip
+   has no use for is left empty.
+   A strip's first pixel is its bevel and its last one its border. The face between them is an even number of pixels
+   wide (34, or 82 on a wide strip), so a part centred on it starts on a whole pixel; check.js fails if one does not. */
 .mx { display: flex; }
 .strips { display: flex; }
-.strip { width: var(--xyn-size-mixer-strip-slim); flex: none; background: var(--xyn-color-bg-chassis); border-right: 1px solid var(--xyn-color-border-strong); box-shadow: inset 1px 0 0 var(--xyn-color-bevel-light); display: flex; flex-direction: column; align-items: center; gap: 4px; padding-bottom: 4px; }
+.strip { width: var(--xyn-size-mixer-strip-slim); flex: none; background: var(--xyn-color-bg-chassis); border-right: 1px solid var(--xyn-color-border-strong); box-shadow: inset 1px 0 0 var(--xyn-color-bevel-light); display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 0 0 4px 1px; }
+/* The band, the number, the colour and the wide strip's name plate run over the bevel, edge to edge. */
+.strip .grp, .strip .hd, .strip .cap, .strip.wide .nm { width: calc(100% + 1px); margin-left: -1px; }
 .strip.sel { background: var(--xyn-color-bg-hover); box-shadow: inset 0 0 0 1px var(--xyn-color-select-base); }
 /* Folder bracket: a band in the bus colour over the bus and over every strip that feeds it. */
-.strip .grp { width: 100%; height: var(--xyn-size-mixer-strip-band); flex: none; margin-bottom: -4px; background: var(--xyn-color-bg-raised); }
+.strip .grp { height: var(--xyn-size-mixer-strip-band); flex: none; margin-bottom: -4px; background: var(--xyn-color-bg-raised); }
 /* The number row along the top of the mixer. The selected strip's number is on violet. */
-.strip .hd { width: 100%; height: var(--xyn-size-mixer-strip-number); flex: none; margin-bottom: -4px; display: flex; align-items: center; justify-content: center; background: var(--xyn-color-bg-raised); border-bottom: 1px solid var(--xyn-color-border-strong); font: 10px var(--xyn-font-family-mono); color: var(--xyn-color-text-secondary); }
+.strip .hd { height: var(--xyn-size-mixer-strip-number); flex: none; margin-bottom: -4px; display: flex; align-items: center; justify-content: center; background: var(--xyn-color-bg-raised); border-bottom: 1px solid var(--xyn-color-border-strong); font: 10px var(--xyn-font-family-mono); color: var(--xyn-color-text-secondary); }
 .strip.sel .hd { background: var(--xyn-color-select-base); color: var(--xyn-color-text-on-accent); font-weight: 600; }
-.strip .cap { width: 100%; height: 4px; flex: none; }
+.strip .cap { height: 4px; flex: none; }
 .strip .plate { height: 48px; flex: none; writing-mode: vertical-rl; transform: rotate(180deg); font: 600 12px var(--xyn-font-family-label); letter-spacing: .01em; white-space: nowrap; overflow: hidden; text-align: right; }
 .strip.off .plate { color: var(--xyn-color-text-muted); }
-.strip .zone { display: flex; justify-content: center; gap: 3px; width: calc(100% - 4px); height: calc(var(--xyn-size-fader-travel) + 30px); flex: none; padding: 14px 0; background: var(--xyn-color-bg-panel); border: 1px solid var(--xyn-color-border-strong); border-radius: 3px; box-shadow: inset 0 1px 3px #00000099, 0 1px 0 var(--xyn-color-bevel-light); }
+.strip .zone { display: flex; justify-content: center; gap: 3px; width: calc(100% - 2px); height: calc(var(--xyn-size-fader-travel) + 30px); flex: none; padding: 14px 0; background: var(--xyn-color-bg-panel); border: 1px solid var(--xyn-color-border-strong); border-radius: 3px; box-shadow: inset 0 1px 3px #00000099, 0 1px 0 var(--xyn-color-bevel-light); }
 .strip .zone .meter + .meter { margin-left: -2px; }
 .strip .val { height: 10px; flex: none; font: 9px/10px var(--xyn-font-family-mono); color: var(--xyn-color-text-secondary); }
-.strip .nokey { height: 16px; flex: none; }
-/* Where the strip plays to, by display number: M, a bus, or the hardware pair on the master. */
+/* Strip keys, two to a row and 14 square: invert phase and swap above the fader, arm and effects below it. Their two
+   columns end where the fader slot ends. A strip that cannot be armed keeps the arm key's place empty (.nokey). */
+.strip .keyrow { width: calc(100% - 2px); height: var(--xyn-size-mixer-strip-key); flex: none; display: flex; justify-content: space-between; }
+.strip .keyrow .btn, .strip .nokey { width: var(--xyn-size-mixer-strip-key); min-width: var(--xyn-size-mixer-strip-key); height: var(--xyn-size-mixer-strip-key); flex: none; }
+/* A sunk label on the scale strip: which point of the strip every meter reads. */
 .strip .out { min-width: 26px; height: 14px; flex: none; padding: 0 3px; display: flex; align-items: center; justify-content: center; background: var(--xyn-color-bg-well); border: 1px solid var(--xyn-color-border-strong); border-radius: 3px; box-shadow: inset 0 1px 2px #00000080; font: 9px var(--xyn-font-family-mono); color: var(--xyn-color-text-secondary); }
 /* Receive: on a bus, a return and the master. A sunk socket until the selected track plays into the strip,
    then a raised amber key; a send also has its level knob beside it. */
 .strip .rcv { height: 16px; flex: none; display: flex; align-items: center; justify-content: center; gap: 2px; }
-.rcv .key { width: 14px; height: 14px; flex: none; display: flex; align-items: center; justify-content: center; border: 1px solid var(--xyn-color-border-strong); border-radius: 3px; background: var(--xyn-color-bg-well); box-shadow: inset 0 1px 2px #00000080; color: var(--xyn-color-text-muted); }
+.rcv .key { width: var(--xyn-size-mixer-strip-key); height: var(--xyn-size-mixer-strip-key); flex: none; display: flex; align-items: center; justify-content: center; border: 1px solid var(--xyn-color-border-strong); border-radius: 3px; background: var(--xyn-color-bg-well); box-shadow: inset 0 1px 2px #00000080; color: var(--xyn-color-text-muted); }
 .rcv .key.on { background: var(--xyn-color-accent-base); box-shadow: inset 0 1px 0 #ffffff66, inset 0 -1px 0 #00000033; color: var(--xyn-color-text-on-accent); }
 /* The gap between the docks: master on the left, tracks in the middle, returns on the right. */
 .dockgap { width: var(--xyn-size-mixer-dock-gap); flex: none; background: var(--xyn-color-bg-base); border-right: 1px solid var(--xyn-color-border-strong); }
@@ -147,7 +167,8 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 .strip.scale { background: var(--xyn-color-bg-raised); box-shadow: none; }
 .strip.scale .plate { color: var(--xyn-color-text-secondary); }
 .strip.scale .micro, .prow.title .micro { color: var(--xyn-color-text-secondary); }
-.strip.scale .tap { height: 36px; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; }
+.strip.scale .tap { height: 74px; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; }
+.strip.scale .tap .out { width: 30px; }
 .strip.scale .zone { gap: 2px; }
 .strip.scale .zone .meter { width: 6px; margin-left: 0; }
 .strip.scale .zone .meter + .meter { margin-left: -1px; }
@@ -156,17 +177,23 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 .ticks i::after { content: ""; position: absolute; left: calc(100% + 1px); top: 50%; width: 2px; height: 1px; background: var(--xyn-color-text-muted); }
 /* Wide strip, the console view: inserts and sends on the strip, one to a line, and the name on a plate at the foot. */
 .strip.wide { width: var(--xyn-size-mixer-strip-wide); }
-.strip.wide .chain { width: calc(100% - 8px); flex: none; display: grid; grid-auto-rows: var(--xyn-size-track-slot); gap: 2px; }
+.strip.wide .chain { width: calc(100% - 7px); margin-right: 1px; flex: none; display: grid; grid-auto-rows: var(--xyn-size-track-slot); gap: 2px; }
 .strip.wide .chain.ins { height: calc(4 * var(--xyn-size-track-slot) + 6px); }
 .strip.wide .chain.snd { height: calc(2 * var(--xyn-size-track-slot) + 2px); }
-.strip.wide .pair { height: 16px; flex: none; display: flex; gap: 10px; align-items: center; }
+/* Two rows hold what a slim strip stacks: the light, pan and separation, then arm and effects at the left and phase
+   and swap at the right. They are as wide as the slots above them, and the keys are 16 square. */
+.strip.wide .knobrow { width: calc(100% - 7px); margin-right: 1px; height: 24px; flex: none; display: flex; align-items: center; }
+.strip.wide .knobrow .cell { width: 16px; flex: none; display: flex; justify-content: center; }
+.strip.wide .knobrow .pan { margin: 0 9px 0 10px; }
+.strip.wide .keyrow { width: calc(100% - 7px); margin-right: 1px; height: 16px; justify-content: flex-start; gap: 2px; }
+.strip.wide .keyrow .btn, .strip.wide .nokey { width: 16px; min-width: 16px; height: 16px; }
 .strip.wide .zone { width: 40px; }
-.strip.wide .iof { width: calc(100% - 8px); flex: none; }
-.strip.wide .nm { width: 100%; height: 18px; flex: none; margin-bottom: -4px; text-align: center; font: 600 12px/17px var(--xyn-font-family-label); color: var(--xyn-color-text-on-accent); white-space: nowrap; overflow: hidden; }
+.strip.wide .iof { width: calc(100% - 7px); margin-right: 1px; flex: none; }
+.strip.wide .nm { height: 18px; flex: none; margin-bottom: -4px; text-align: center; font: 600 12px/17px var(--xyn-font-family-label); color: var(--xyn-color-text-on-accent); white-space: nowrap; overflow: hidden; }
 .strip.wide.off .nm { filter: saturate(.3) brightness(.85); }
 /* The selected track's panel, beside the strips: input, inserts, sends, EQ, output, latency. */
 .panel { width: var(--xyn-size-mixer-panel); flex: none; display: flex; flex-direction: column; background: var(--xyn-color-bg-panel); }
-.prow { height: 22px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 6px; border-bottom: 1px solid var(--xyn-color-border-subtle); font-size: 11px; white-space: nowrap; }
+.prow { height: 22px; flex: none; display: flex; align-items: center; gap: 6px; padding: 1px 6px 0; border-bottom: 1px solid var(--xyn-color-border-subtle); font-size: 11px; white-space: nowrap; }
 .prow.title { background: var(--xyn-color-bg-raised); border-bottom-color: var(--xyn-color-border-strong); }
 .prow.title .chip { height: 12px; align-self: center; }
 .prow .chip { height: 10px; align-self: center; }
@@ -176,14 +203,17 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 .prow .nm { min-width: 0; overflow: hidden; }
 .prow .mono { font-size: 10px; color: var(--xyn-color-text-secondary); }
 .prow.byp .nm { color: var(--xyn-color-text-muted); }
+.prow.held .nm { color: var(--xyn-color-text-muted); text-decoration: line-through; }
 .prow.add { color: var(--xyn-color-text-muted); }
 .prow.add .slot { width: 16px; flex: none; }
 .prow.last { border-bottom: 0; }
-.phead { height: 15px; flex: none; display: flex; align-items: flex-end; padding: 0 6px 2px; background: var(--xyn-color-bg-base); border-bottom: 1px solid var(--xyn-color-border-subtle); }
-.peq { flex: 1; min-height: 60px; position: relative; margin: 6px; background: var(--xyn-color-bg-well); border: 1px solid var(--xyn-color-border-strong); border-radius: 3px; box-shadow: inset 0 1px 3px #00000099; overflow: hidden; }
+.phead { height: 15px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 6px; background: var(--xyn-color-bg-base); border-bottom: 1px solid var(--xyn-color-border-subtle); }
+.peq { flex: 1; min-height: 56px; position: relative; margin: 6px; background: var(--xyn-color-bg-well); border: 1px solid var(--xyn-color-border-strong); border-radius: 3px; box-shadow: inset 0 1px 3px #00000099; overflow: hidden; }
 .peq svg { display: block; width: 100%; height: 100%; }
 .peq i { position: absolute; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; }
-.peq + .prow { border-top: 1px solid var(--xyn-color-border-subtle); }
+.peq + .prow { border-top: 1px solid var(--xyn-color-border-subtle); padding-top: 0; }
+/* The stereo line: invert phase, swap left and right, then how far apart the two sides are and the knob that sets it. */
+.prow.st > .micro { width: 42px; flex: none; }
 
 /* Playlist track header: the track's mixer strip laid along its row. A tag in the track colour, then the
    INSERTS, SENDS and I/O columns. Everything in a column is one slot high (track-slot), so rows of any height line up. */
@@ -217,7 +247,8 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 .trk .col { flex: none; display: grid; align-content: start; grid-auto-rows: var(--xyn-size-track-slot); gap: 2px; padding: 1px 3px 0; border-right: 1px solid var(--xyn-color-border-subtle); }
 .trk.medium .col, .trk.large .col { padding-top: 2px; }
 .trk .col:last-child { border-right: 0; }
-.trk .ins { width: var(--xyn-size-track-header-inserts); grid-template-columns: 1fr 1fr; }
+/* Two slots across, 76 and 75 wide: whole pixels, and never narrower than a slot on a wide mixer strip (75). */
+.trk .ins { width: var(--xyn-size-track-header-inserts); grid-template-columns: calc(var(--xyn-size-track-header-inserts) / 2 - 4px) 1fr; }
 .trk .snd { width: var(--xyn-size-track-header-sends); }
 .trk .io { width: var(--xyn-size-track-header-io); }
 .trk.mini .ins, .trk.mini .snd { display: flex; }
@@ -225,10 +256,17 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 /* Insert slot: a raised key with a light and a name. The next free slot is a sunk socket with a plus. */
 .slot, .send, .iof { height: var(--xyn-size-track-slot); min-width: 0; display: flex; align-items: center; border: 1px solid var(--xyn-color-border-strong); border-radius: 3px; font: 600 11px/1 var(--xyn-font-family-label); letter-spacing: .01em; white-space: nowrap; overflow: hidden; }
 .slot, .send { gap: 3px; padding: 0 2px 1px 3px; background: var(--xyn-color-bg-control); box-shadow: inset 0 1px 0 var(--xyn-color-bevel-light), inset 0 -1px 0 var(--xyn-color-bevel-dark); color: var(--xyn-color-text-primary); }
+/* The pixel under the name centres the letters. The light and the send's colour mark get one above them instead, so
+   that they sit on whole pixels in the middle of the key. */
+.slot:not(.dot) .led, .send:not(.dot) i { margin-top: 1px; }
 /* A name that does not fit fades out at the right instead of being cut mid-letter. */
 .slot b, .send b { flex: 1; min-width: 0; overflow: hidden; font-weight: 600; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 6px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 6px), transparent); }
 .slot.dot { width: 16px; flex: none; padding: 0; justify-content: center; }
 .slot.byp { color: var(--xyn-color-text-muted); }
+/* Held by the track's effects key: the name is struck through; a slot that is only a light gets the line across it. */
+.slot.held { color: var(--xyn-color-text-muted); position: relative; }
+.slot.held b { text-decoration: line-through; }
+.slot.dot.held::after { content: ""; position: absolute; left: 2px; right: 2px; top: calc(50% - 1px); height: 1px; background: var(--xyn-color-text-secondary); }
 .slot.pend { background: var(--xyn-color-accent-dim); color: var(--xyn-color-text-secondary); }
 .slot .wait, .slot .bang { font-style: normal; flex: none; }
 .slot .bang { width: 10px; text-align: center; font-weight: 700; color: var(--xyn-color-state-error); }
@@ -244,6 +282,7 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 .send u { flex: none; text-decoration: none; font: 9px var(--xyn-font-family-mono); color: var(--xyn-color-text-secondary); }
 .send em { flex: none; font: 600 8px var(--xyn-font-family-label); font-style: normal; text-transform: uppercase; color: var(--xyn-color-accent-base); }
 .send.dot { width: 16px; flex: none; padding: 0; justify-content: center; }
+.send.dot i { margin-left: 1px; }
 /* I/O field: sunk, like every display. */
 .iof { padding: 0 3px 0 4px; background: var(--xyn-color-bg-well); box-shadow: inset 0 1px 2px #00000080; font: 500 10px/1 var(--xyn-font-family-ui); letter-spacing: 0; color: var(--xyn-color-text-secondary); }
 .iof::after { content: "▾"; margin-left: auto; padding-left: 2px; font-size: 8px; color: var(--xyn-color-text-muted); }
