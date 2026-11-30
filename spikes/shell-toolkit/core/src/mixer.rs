@@ -256,7 +256,8 @@ fn track_id(index: usize) -> String {
 
 impl Mixer {
     /// The mockup's demo project, made through the control API: every track is created and set by a command
-    /// the session applied.
+    /// the session applied. The project is then saved and opened again, so that Undo reaches only what is done
+    /// after it, and never the demo's own setup.
     pub fn demo() -> Self {
         let mut desk = Desk::new();
         let master = desk.snapshot().expect("a new session reports its project")["masterTrackId"]
@@ -329,6 +330,8 @@ impl Mixer {
                 },
             });
         }
+        desk.begin_here()
+            .expect("the session saves the demo and opens it again");
         let selected = DEMO
             .iter()
             .position(|demo| demo.8.contains('x'))
@@ -448,6 +451,11 @@ impl Mixer {
         match (answer.status, answer.error) {
             (Status::Applied, _) => {
                 self.refused = None;
+                // Keeps the session's journal from filling; a failed save is shown like a refusal.
+                if let Err(error) = self.desk.keep() {
+                    self.refused = Some(error.message.clone());
+                    return Err(error);
+                }
                 self.read()
             }
             (_, Some(error)) => {
@@ -590,6 +598,58 @@ mod tests {
             -2.0,
             "and the next one the change before it"
         );
+        assert_eq!(shown(&mixer), mixer.reported().unwrap());
+    }
+
+    #[test]
+    fn undo_at_the_start_leaves_the_demo_as_it_is() {
+        let mut mixer = Mixer::demo();
+        let before = shown(&mixer);
+        assert!(
+            mixer.undo().is_err(),
+            "there is nothing of the user's to take back"
+        );
+        assert!(mixer.refused().is_some(), "and the bar says why");
+        assert_eq!(shown(&mixer), before);
+        assert_eq!(
+            mixer.reported().unwrap(),
+            before,
+            "every strip is still in the session"
+        );
+    }
+
+    #[test]
+    fn undo_cannot_reach_past_the_users_first_change() {
+        let mut mixer = Mixer::demo();
+        let before = shown(&mixer);
+        mixer.set_gain_db(14, -2.0, None).unwrap();
+        mixer.undo().unwrap();
+        assert_eq!(shown(&mixer), before);
+        assert!(
+            mixer.undo().is_err(),
+            "the demo's setup is not the user's to undo"
+        );
+        assert!(mixer.undo().is_err());
+        assert_eq!(mixer.reported().unwrap(), before);
+        mixer.set_gain_db(14, -4.0, None).unwrap();
+        assert_eq!(
+            mixer.reported().unwrap()[14].gain_db,
+            -4.0,
+            "the last strip's fader still works"
+        );
+    }
+
+    #[test]
+    fn a_long_session_of_drags_does_not_fill_the_journal() {
+        // The session refuses edits once its journal holds 4,096 records; the mixer saves after each change.
+        let mut mixer = Mixer::demo();
+        for round in 0..42 {
+            let drag = mixer.begin_drag();
+            for step in 0..100 {
+                let position = 0.2 + ((round + step) % 50) as f32 * 0.01;
+                mixer.set_fader(round % 15, position, Some(drag)).unwrap();
+            }
+        }
         assert_eq!(shown(&mixer), mixer.reported().unwrap());
     }
 

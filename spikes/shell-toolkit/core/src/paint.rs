@@ -549,10 +549,11 @@ impl Layout {
                 _ => None,
             })?;
         let rows = &self.rows;
+        // The fader's lane: its cap and the slot under it, and not the two meters beside them.
         let zone = Rect::new(
             left + 2.0,
             rows.zone,
-            design.strip - 4.0,
+            design.cap_width + 2.0,
             design.travel + 2.0 * ZONE_PAD,
         );
         let arm = Rect::new(left + 2.0, rows.arm, design.key, design.key);
@@ -1263,6 +1264,10 @@ mod tests {
         let layout = Layout::of(&mixer);
         // Strip 2 is Kick, the third strip's column, at 112.
         assert_eq!(layout.hit(&mixer, 112.0 + 12.0, 230.0), Some(Hit::Fader(2)));
+        assert_eq!(layout.hit(&mixer, 112.0 + 21.5, 230.0), Some(Hit::Fader(2)));
+        // The two meters beside the fader are not the fader.
+        assert_eq!(layout.hit(&mixer, 112.0 + 25.0, 231.0), None);
+        assert_eq!(layout.hit(&mixer, 112.0 + 31.0, 231.0), None);
         assert_eq!(layout.hit(&mixer, 112.0 + 9.0, 331.0), Some(Hit::Arm(2)));
         assert_eq!(layout.hit(&mixer, 112.0 + 18.0, 40.0), Some(Hit::Select(2)));
         // The master has no arm key, and the light, the knobs and the other keys do nothing yet.

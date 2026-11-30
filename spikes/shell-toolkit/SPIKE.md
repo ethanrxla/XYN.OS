@@ -35,7 +35,7 @@ Both drew the mockup equally well: the likeness is set by the shared list of sha
 
 | Part | What it is |
 | --- | --- |
-| `core` | What both prototypes share, with no toolkit in it: a control session (`xyn-control`) with an engine that accepts every command and plays nothing (`desk.rs`), the mixer's state as the session reports it (`mixer.rs`), and the strips as a list of plain shapes from the mockup's measures, the design's tokens and its rendered sprites, with what a pointer is on (`paint.rs`). 12 tests. |
+| `core` | What both prototypes share, with no toolkit in it: a control session (`xyn-control`) with an engine that accepts every command and plays nothing (`desk.rs`), the mixer's state as the session reports it (`mixer.rs`), and the strips as a list of plain shapes from the mockup's measures, the design's tokens and its rendered sprites, with what a pointer is on (`paint.rs`). 15 tests. |
 | `mixer-iced` | Iced 0.14.0 with tiny-skia (drawing in software) and winit: a stack of canvases, with the bar over them in Iced's own widgets. 3 tests. |
 | `mixer-egui` | egui and eframe 0.37.0 with glow (OpenGL) and winit: one painted area, with the bar in egui's own widgets. 2 tests. |
 | `assets/fonts` | The label font (Barlow Semi Condensed 600 and 700, SIL Open Font License) as TTF, made from the WOFF2 files in `design/preview/fonts`, because neither toolkit reads WOFF2. |
@@ -48,6 +48,12 @@ light, the knobs and the other keys are pictures only, because the API has no ca
 strip as it was, and the bar says why. Both prototypes' tests press the arm key, select a strip, press on the
 pictures (nothing may happen) and drag a fader to the top, the middle and past the foot, then undo the drag in one
 step, and read back from the session what it holds.
+
+The demo is made through the control API too, and the session would let Undo take that setup back, track by track.
+So the desk keeps the project in a file held in memory: once the demo is made the session saves it and opens it
+again, and Undo reaches only what was done after that. With a file open the session journals each edit and refuses
+edits once 4,096 are journaled, so the mixer saves after each change. A press on a fader's lane moves the fader;
+a press on the meters beside it does nothing.
 
 ## Findings
 
@@ -155,7 +161,7 @@ window manager were not tried: none ran, and the probe gave the shell's window t
 ## Reproduce
 
 ```sh
-cargo test --workspace             # 17 tests; the Iced tests also write target/shots/iced-strips-tiny-skia.png
+cargo test --workspace             # 20 tests; the Iced tests also write target/shots/iced-strips-tiny-skia.png
 cargo build --release --workspace
 tools/editor.sh iced animate       # the editor-window test: iced or egui, with or without animate; needs Xvfb
 cargo run -p xyn-spike-mixer-iced  # XYN_SPIKE_ANIMATE=1 moves the meters; XYN_SPIKE_UNCACHED=1 turns the caches off
