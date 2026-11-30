@@ -5,12 +5,19 @@ set -eu
 kit=$1
 here=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
-display=:78
-Xvfb $display -screen 0 1280x800x24 -nolisten tcp >"$work/x.log" 2>&1 &
+# Xvfb picks a free display itself and writes its number when it is ready, so that the test never sends its
+# presses and keys to a display that was already there.
+Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3>"$work/display" >"$work/x.log" 2>&1 &
 server=$!
-trap 'kill $shell $server 2>/dev/null || true; rm -rf "$work"' EXIT
 shell=
-until [ -e /tmp/.X11-unix/X78 ]; do sleep 0.1; done
+trap 'kill $shell $server 2>/dev/null || true; rm -rf "$work"' EXIT
+tries=0
+until [ -s "$work/display" ]; do
+    tries=$((tries + 1))
+    if ! kill -0 $server 2>/dev/null || [ $tries -gt 100 ]; then echo "Xvfb did not start"; cat "$work/x.log"; exit 2; fi
+    sleep 0.1
+done
+display=:$(head -n 1 "$work/display")
 unset WAYLAND_DISPLAY XYN_SPIKE_ANIMATE
 if [ "${2:-}" = animate ]; then export XYN_SPIKE_ANIMATE=1; fi
 DISPLAY=$display XYN_SPIKE_EDITOR=1 "$here/target/release/xyn-spike-mixer-$kit" >"$work/out" 2>"$work/log" &
