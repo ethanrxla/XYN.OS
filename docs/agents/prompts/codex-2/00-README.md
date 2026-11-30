@@ -13,8 +13,10 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 | A | xhigh | 15, 16 | done |
 | B to B4 | high | 16a to 16g, 17, 18, 19 | done |
 | C | medium | 20, 21 | done |
-| D | xhigh | 22, 23 | next |
-| E | high | 24, 25, 26, 27 | not started |
+| D | xhigh | 22, 23 | done |
+| E | high | 24, 25, 26, 27 | done |
+| E2 | high | 27a | running |
+| E3 | high | 27b | next |
 | F | medium | 28, 29, 30 | not started |
 
 Chain 2 in one line each:
@@ -25,6 +27,8 @@ Chain 2 in one line each:
 - 25: piano-roll note edits with stable note IDs, 4096 notes per pattern, linked and independent pattern duplicates.
 - 26: session view model: scenes, slots and quantized launch plans (model and mock only).
 - 27: `.xyn` project bundle, named snapshots restored as a copy, missing-plugin placeholders, asset audit.
+- 27a: Devin review fixes for #54 to #58, red and security items first.
+- 27b: move the #56 fixture under `crates/` (Nix build break), then two MCP fixes on #54.
 - 28: one action registry for labels, help, completion, TUI keys and MCP descriptions.
 - 29: loop region, markers and meter-aware bar placement.
 - 30: TUI step grid, note list and a transport bar driven by acknowledged events.
@@ -40,7 +44,7 @@ Each prompt is stacked on the one before it in this order. 22 starts from `origi
 
 ## Checks for every prompt
 
-`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --locked`. Give real output and counts. Every new route or behaviour gets tests against the mock engine and goes into `contracts/control-api.md`. Every model change bumps the project schema version with a migration test from the previous version. State the Big-O of new operations in doc comments. No allocation, locks or syscalls on the audio side. New dependencies: permissive licence compatible with AGPL-3.0-or-later, checked at the locked version.
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --locked`. Give real output and counts. Every new route or behaviour gets tests against the mock engine and goes into `contracts/control-api.md`. Every model change bumps the project schema version with a migration test from the previous version. State the Big-O of new operations in doc comments. No allocation, locks or syscalls on the audio side. New dependencies: permissive licence compatible with AGPL-3.0-or-later, checked at the locked version. Rust tests and code read fixtures only from under `crates/`: the Nix build sees nothing else, so a passing plain cargo run doesn't prove it builds.
 
 ## Blockers and workarounds
 
