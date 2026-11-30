@@ -1,4 +1,4 @@
-# Xyn.OS logo files
+# Xyn.OS logo and picture files
 
 Everything in this folder except `src/` is written by `design/tools/build_brand.py`. Do not edit the SVG files by hand; change the script or the source paths and run it again. The files hold only paths and straight gradients, and the script refuses to write anything else. The reasoning is in [docs/design/07-brand.md](../../docs/design/07-brand.md).
 
@@ -12,19 +12,32 @@ Everything in this folder except `src/` is written by `design/tools/build_brand.
 | `xyn-icon.svg` | Square icon: the crossing of the X on a dark tile with the amber dot. Launcher button, task switcher, file icon. Three paths, with no clip path and no `rect`, so every SVG reader draws the same thing |
 | `xyn-os-construction.svg` | The lettering with its guide lines. Documentation only |
 | `src/xyn-os.paths.json` | The X-y stroke and the n, traced from the founder's source artwork, with the measured shading. Input to the build script |
+| `hand-coins.svg` | The founder's hand-and-coins drawing, traced, in the five colours of his picture |
+| `hand-coins-on-dark.svg` | The same drawing in the colours proposed for Xyn.OS: slate hand, bronze coins, silver lines, gold lines on the coins. A proposal until the founder chooses |
+| `hand-coins-white.svg` | The same drawing, lines only, in white |
+| `hand-coins-guide.svg` | The edges of the three coins as thin rings with their centres marked. A guide for placing the coins, not a picture |
+| `src/hand-coins.paths.json` | The five traced layers of the drawing (`cuff`, `hand`, `coin`, `line`, `line-coin`, in painting order) and the three coins as circles. Coordinates are pixels of the founder's 664 x 800 picture. Input to the build script |
 
 ## Whose it is
 
 The X-y stroke and the n are the founder's own artwork, taken from his XynPrize logo. The layered source file stays with him and is **not** in this repository; `src/xyn-os.paths.json` holds only the two traced outlines and the measured shading.
 
-[ADR 018](../../docs/adr/018-license.md) licenses the code, Nix modules, scripts and docs in this repository. It does not mention logos. **Whether these logo files carry that licence or are reserved as the project's mark has not been decided.** Until the founder decides, do not reuse the logo for another product.
+The hand and coins is the founder's picture, which he says his team made. The picture itself stays with him and is **not** in this repository; `src/hand-coins.paths.json` holds only the traced layers. How it was traced and checked is in [docs/design/09-hand-and-coins.md](../../docs/design/09-hand-and-coins.md).
 
-## Rules
+[ADR 018](../../docs/adr/018-license.md) licenses the code, Nix modules, scripts and docs in this repository. It does not mention logos or pictures. **Whether these files carry that licence or are reserved as the project's mark has not been decided.** Until the founder decides, do not reuse the logo or the picture for another product.
+
+## Rules for the logo
 
 - Keep clear space the height of the n on every side.
 - Do not stretch, slant, outline or recolour it. The dot is the only part that takes colour, and its colour is `color.accent.base`.
 - No glow or shadow on the still logo. Movement and light belong to the boot animation.
 - Below 160 px wide, use `xyn-icon.svg` or `xyn-mark*.svg` instead of the full logo.
+
+## Rules for the hand and coins
+
+- The files are the founder's drawing shape for shape. Do not redraw, smooth or simplify them by hand.
+- Recolour by layer only, in `build_brand.py`. The colours of `hand-coins-on-dark.svg` are a proposal he has not yet accepted.
+- Under about 160 px tall the hatching closes up and the picture reads as a shape.
 
 ## Rebuild
 
@@ -34,8 +47,11 @@ python3 design/tools/build_brand.py --check  # fails if a committed file is stal
 node design/preview/shot.js brand            # redraws design/preview/brand.png
 ```
 
-Retracing is needed only if the source artwork changes. It needs the founder's file and a few Python packages named at the top of the script:
+Retracing is needed only if the source artwork changes. It needs the founder's file and a few Python packages named at the top of each script:
 
 ```sh
 python3 design/tools/trace_brand_source.py /path/to/xnyprize_logo_designs.psd
+python3 design/tools/trace_hand_source.py /path/to/hand_coins.png --report
+python3 design/tools/check_hand_trace.py /path/to/hand_coins.png   # after a new trace and build
+node design/preview/shot.js hand                                    # redraws design/preview/hand.png
 ```

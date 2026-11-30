@@ -88,7 +88,7 @@ node design/preview/shot.js brand            # redraws the brand sheet
 
 ## Evidence
 
-- `python3 design/tools/build_brand.py --check` passes: ten files current.
+- `python3 design/tools/build_brand.py --check` passes: fourteen files current, ten of the logo and the four hand-and-coins files of [09](09-hand-and-coins.md).
 - Tracing compared with the source pixels, on the 3353 px wide artwork: the traced stroke and the original share 99.64% of their combined area, with a worst miss of 1 px (67 curve segments); for the n it is 99.65% and 1 px (15 segments). The stroke's shading is one straight gradient at 77.5 degrees, fitted with a residual of 1.3 grey levels out of 255.
 - `design/preview/brand.png` is rendered with headless Chromium from the committed files.
 - Second renderer: every file was drawn 800 px wide in Chromium and in CairoSVG and the two pictures compared pixel by pixel on black, white and grey. For the nine logo files at most 0.03% of pixels differ by more than a quarter of full brightness, all of them single pixels along edges, and the total ink agrees to 0.03%. The construction sheet differs more (0.8%) because the two set its text labels in different fonts.
