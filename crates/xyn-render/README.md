@@ -199,11 +199,15 @@ Successful reports carry an `ownership` marker with
 Replacement requires matching markers and hashes for every existing
 file, and every WAV in a bundle must carry the stem kind. This
 preserves unmarked legacy pairs, unrelated files, edited WAVs and a
-separate single export saved inside a bundle. A single export that
-replaces a WAV also records its `previousWavSha256`. A run killed
-between the report and WAV renames leaves the new report beside that
-WAV, or a first report alone; the next run accepts either state as
-its own and completes the pair. Only input collisions stop a render
+separate single export saved inside a bundle. A bundle written before
+stem markers is refused the same way, with an error that asks for a new
+directory. A single export that replaces a WAV records its
+`previousWavSha256` while the replacement is in flight and drops it
+once the new WAV is in place. A run killed between the report and WAV
+renames leaves the new report beside that WAV, or a first report
+alone; the next run accepts either state as its own and completes the
+pair. A copy of an earlier WAV restored after a completed export is
+not the run's to replace. Only input collisions stop a render
 before it starts. A clipping rejection writes its sidecar even beside
 an unmarked legacy pair, which it leaves untouched. The rejection sidecar retains its
 separate `xyn-render.rejected` marker. Ordinary one-WAV exports keep

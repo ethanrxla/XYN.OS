@@ -24,9 +24,10 @@ pub(super) struct Ownership {
     schema_version: u32,
     kind: String,
     wav_sha256: String,
-    /// Hash of the WAV this report replaces. A run killed between the
-    /// report and WAV renames leaves the new report beside that WAV; the
-    /// next run recognises the pair as its own and finishes the job.
+    /// Hash of the WAV this report replaces, kept only while the
+    /// replacement is in flight. A run killed between the report and WAV
+    /// renames leaves the new report beside that WAV; the next run
+    /// recognises the pair as its own and finishes the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous_wav_sha256: Option<String>,
 }
@@ -41,6 +42,12 @@ impl Ownership {
             wav_sha256: xyn_media::hash_file(path)?.to_string(),
             previous_wav_sha256: previous,
         })
+    }
+
+    /// Forget the replaced WAV once the new one is in place, so a copy of
+    /// it restored later is not mistaken for an interrupted replacement.
+    pub(super) fn settle(&mut self) {
+        self.previous_wav_sha256 = None;
     }
 
     /// Marker for a member of a stem bundle. Its own kind keeps a separate
@@ -212,6 +219,18 @@ pub(super) fn pair_exists(wav: &Path, report: &Path) -> Result<Existing> {
 fn stem_exists(wav: &Path, report: &Path) -> Result<()> {
     if !present(report)? {
         return Err(conflict(wav));
+    }
+    // Bundles from before stem markers used the single-export kind, which a
+    // separate export saved in the bundle also carries, so neither can be
+    // shown to belong to the bundle. Say so rather than a bare conflict.
+    if marked(report, OUTPUT_KIND).is_ok() {
+        return Err(format!(
+            "render output path conflict: {} is marked as a single-WAV export, not a stem \
+             (a bundle from an older xyn-render, or a separate export saved in it); \
+             export the stems to a new directory",
+            wav.display()
+        )
+        .into());
     }
     if wav_hash(wav)? != marked(report, STEM_KIND)?.wav_sha256 {
         return Err(conflict(wav));

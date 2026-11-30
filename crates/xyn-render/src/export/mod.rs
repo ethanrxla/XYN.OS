@@ -251,6 +251,13 @@ fn run_with_staging_limit(options: Options, stage_bytes: usize) -> Result<()> {
         &report_path,
         &existing,
     )?;
+    if existing.wav.is_some()
+        && let Some(ownership) = &mut report.ownership
+    {
+        // The swap is done: drop the replaced WAV's hash from the report.
+        ownership.settle();
+        publication::write_report(parent, &report)?.persist(&report_path)?;
+    }
     publication::clear_rejection(&rejected_path)?;
     directory.sync_all()?;
     Ok(())

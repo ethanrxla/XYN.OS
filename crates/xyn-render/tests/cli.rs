@@ -784,6 +784,27 @@ fn stem_replacement_refuses_a_separate_export_saved_inside_the_bundle() {
     assert_eq!(member["ownership"]["kind"], "xyn-render.stem");
 }
 
+#[test]
+fn a_bundle_from_before_stem_markers_is_kept_and_named() {
+    let mut fixture = stem_fixture();
+    fixture.output = fixture.temp.path().join("bundle");
+    ok(fixture.command(&["--format", "32", "--stems", "a,bus/b"]));
+    for entry in fs::read_dir(&fixture.output).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            report["ownership"]["kind"] = json!("xyn-render.output");
+            fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
+        }
+    }
+    let before = directory_bytes(&fixture.output);
+    fails(
+        fixture.command(&["--format", "32", "--stems", "a,bus/b"]),
+        "export the stems to a new directory",
+    );
+    assert_eq!(directory_bytes(&fixture.output), before);
+}
+
 /// Rewrite the destination as a run killed between the report and WAV
 /// renames leaves it: a new report beside the WAV it replaces.
 fn interrupt_after_report_rename(fixture: &Fixture, previous: Option<String>) {
@@ -801,6 +822,25 @@ fn interrupt_after_report_rename(fixture: &Fixture, previous: Option<String>) {
         }
     }
     fs::write(fixture.report_path(), serde_json::to_vec(&report).unwrap()).unwrap();
+}
+
+#[test]
+fn a_restored_earlier_wav_is_not_replaced_after_a_completed_export() {
+    let fixture = Fixture::new(480, 0.125);
+    ok(fixture.command(&[]));
+    let first = fs::read(&fixture.output).unwrap();
+    let mut quieter = fixture.document();
+    quieter["tracks"][0]["gain"] = json!(0.5);
+    fixture.set_document(quieter);
+    ok(fixture.command(&[]));
+    assert!(
+        fixture.report()["ownership"]
+            .get("previousWavSha256")
+            .is_none()
+    );
+    fs::write(&fixture.output, &first).unwrap();
+    fails(fixture.command(&[]), "path conflict");
+    assert_eq!(fs::read(&fixture.output).unwrap(), first);
 }
 
 #[test]
