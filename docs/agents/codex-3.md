@@ -514,3 +514,34 @@ Architect review is pending.
 
 To roll back, revert `ce8138c` on `codex/c3-lab-measure`, merge the revert
 forward and revert this contract and notes update on the stack tip.
+
+## Prompt 24 — done (Block T, S1)
+
+Implementation `74f1657` on `codex/c3-pid-namespace`, based on
+`origin/main` at `7b962f8`. The scanner and validator share a launcher
+that enters an unprivileged user namespace and creates a PID namespace
+with a trusted PID 1. The supervisor remains in the host PID namespace.
+The reaper tracks the worker's real wait status and keeps cleanup and
+exec errors on the private launcher protocol. Use the matching launcher
+binary when deploying. Namespace creation failures are reported separately
+in `sandbox::Report::process_isolation`. At this stage, unavailable
+namespaces allow the existing confinement path. Prompt 25 sets the
+deployment requirement.
+
+The real namespace test verified cleanup of a long-lived worker descendant
+and that the worker could not reach the supervisor with signal 0. A
+test-only inherited kernel filter denied namespace creation and verified
+`Unavailable { errno: EPERM }` independently of the applied seccomp filter.
+The 29 scanner supervisor tests passed.
+
+Rust 1.99.1 under umask 022. `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`, and
+`cargo test --workspace --locked` passed with 469 passed, 0 failed and six
+existing FFmpeg-dependent tests ignored. The existing Landlock test
+reported filesystem enforcement unavailable in Cloud. Nix was unavailable
+and `scripts/check` stopped at `nix: command not found`. Claude owns the
+target VM checks and draft PR. Architect review remains pending.
+
+The only dependency change enables the existing `nix` 0.30.1 crate's
+`sched` feature (MIT). Cargo.lock is unchanged. Roll back by reverting
+`74f1657` and this handoff update, then carrying the revert forward.
