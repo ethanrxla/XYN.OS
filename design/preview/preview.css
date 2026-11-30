@@ -37,7 +37,7 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 /* Buttons, fields, dropdowns. A button is raised: light top edge, dark lip. A field is sunk. */
 .btn { height: var(--xyn-size-control-default); min-width: var(--xyn-size-control-default); padding: 0 8px 1px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; background: var(--xyn-color-bg-control); border: 1px solid var(--xyn-color-border-strong); border-radius: var(--xyn-radius-control); box-shadow: inset 0 1px 0 var(--xyn-color-bevel-light), inset 0 calc(-1 * var(--xyn-size-bevel-lip)) 0 var(--xyn-color-bevel-dark); color: var(--xyn-color-text-primary); font: 600 12px var(--xyn-font-family-label); letter-spacing: .01em; white-space: nowrap; }
 .btn.sq { padding: 0; width: var(--xyn-size-control-default); }
-.btn.compact { height: 16px; min-width: 16px; width: 16px; padding: 0; font-size: 9px; border-radius: 3px; box-shadow: inset 0 1px 0 var(--xyn-color-bevel-light), inset 0 -1px 0 var(--xyn-color-bevel-dark); }
+.btn.compact { height: var(--xyn-size-mixer-strip-key-wide); min-width: var(--xyn-size-mixer-strip-key-wide); width: var(--xyn-size-mixer-strip-key-wide); padding: 0; font-size: 9px; border-radius: 3px; box-shadow: inset 0 1px 0 var(--xyn-color-bevel-light), inset 0 -1px 0 var(--xyn-color-bevel-dark); }
 .btn.primary { background: var(--xyn-color-accent-base); color: var(--xyn-color-text-on-accent); box-shadow: inset 0 1px 0 #ffffff66, inset 0 -2px 0 #00000033; }
 .btn.hover { background: var(--xyn-color-bg-hover); }
 .btn.pressed { transform: translateY(var(--xyn-size-bevel-press)); background: var(--xyn-color-bg-raised); box-shadow: inset 0 2px 3px #00000080; }
@@ -186,7 +186,7 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 .strip.wide .knobrow .cell { width: 16px; flex: none; display: flex; justify-content: center; }
 .strip.wide .knobrow .pan { margin: 0 9px 0 10px; }
 .strip.wide .keyrow { width: calc(100% - 7px); margin-right: 1px; height: 16px; justify-content: flex-start; gap: 2px; }
-.strip.wide .keyrow .btn, .strip.wide .nokey { width: 16px; min-width: 16px; height: 16px; }
+.strip.wide .keyrow .btn, .strip.wide .nokey { width: var(--xyn-size-mixer-strip-key-wide); min-width: var(--xyn-size-mixer-strip-key-wide); height: var(--xyn-size-mixer-strip-key-wide); }
 .strip.wide .zone { width: 40px; }
 .strip.wide .iof { width: calc(100% - 7px); margin-right: 1px; flex: none; }
 .strip.wide .nm { height: 18px; flex: none; margin-bottom: -4px; text-align: center; font: 600 12px/17px var(--xyn-font-family-label); color: var(--xyn-color-text-on-accent); white-space: nowrap; overflow: hidden; }
@@ -210,7 +210,11 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 .phead { height: 15px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 6px; background: var(--xyn-color-bg-base); border-bottom: 1px solid var(--xyn-color-border-subtle); }
 .peq { flex: 1; min-height: 56px; position: relative; margin: 6px; background: var(--xyn-color-bg-well); border: 1px solid var(--xyn-color-border-strong); border-radius: 3px; box-shadow: inset 0 1px 3px #00000099; overflow: hidden; }
 .peq svg { display: block; width: 100%; height: 100%; }
-.peq i { position: absolute; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; }
+/* A band's handle on the curve, in the band's colour. Rendered, it is a bead from ../assets/skin/eq_handles@3x.png. */
+.peq i { position: absolute; width: var(--xyn-size-eq-handle); height: var(--xyn-size-eq-handle); margin: calc(var(--xyn-size-eq-handle) / -2) 0 0 calc(var(--xyn-size-eq-handle) / -2); border-radius: 50%; background: var(--xyn-color-accent-base); --at: 0; }
+.peq i.select { background: var(--xyn-color-select-base); --at: 1; } .peq i.info { background: var(--xyn-color-state-info); --at: 2; } .peq i.off { background: var(--xyn-color-text-muted); --at: 3; }
+.skin .peq i, .skin .peq i.select, .skin .peq i.info, .skin .peq i.off { background: none; }
+.skin .peq i::before { content: ""; position: absolute; inset: -3px; background: url(../assets/skin/eq_handles@3x.png) calc(var(--at) * 33.333%) 0 / 400% 100% no-repeat; }
 .peq + .prow { border-top: 1px solid var(--xyn-color-border-subtle); padding-top: 0; }
 /* The stereo line: invert phase, swap left and right, then how far apart the two sides are and the knob that sets it. */
 .prow.st > .micro { width: 42px; flex: none; }
@@ -238,7 +242,8 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
    ends in amber. check.js fails if the meter does not fill the tag or the colours are not where the scale puts them. */
 .trk .lvl .meter { width: 3px; }
 .trk.mini .lvl { top: 3px; bottom: 3px; }
-.trk .btn.compact { height: 14px; }
+/* Arm and monitor in a row's tag are the strip's own keys, 14 square, so they fit the 14 px line under the name. */
+.trk .btn.compact { width: var(--xyn-size-mixer-strip-key); min-width: var(--xyn-size-mixer-strip-key); height: var(--xyn-size-mixer-strip-key); }
 .trk .mon { color: var(--xyn-color-text-secondary); }
 .trk .mon.on { background: var(--xyn-color-accent-base); color: var(--xyn-color-text-on-accent); }
 .trk.off .tag { filter: saturate(.3) brightness(.85); } .trk.off .nm { color: var(--xyn-color-text-muted); text-shadow: none; }
@@ -286,3 +291,15 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 /* I/O field: sunk, like every display. */
 .iof { padding: 0 3px 0 4px; background: var(--xyn-color-bg-well); box-shadow: inset 0 1px 2px #00000080; font: 500 10px/1 var(--xyn-font-family-ui); letter-spacing: 0; color: var(--xyn-color-text-secondary); }
 .iof::after { content: "▾"; margin-left: auto; padding-left: 2px; font-size: 8px; color: var(--xyn-color-text-muted); }
+
+/* Rendered small keys (../assets/skin/strip_keys@3x.png): arm, monitor, effects, phase, swap and receive. Ten cells
+   of 22 square: up, down, on, armed and off at 14, then the same five at 16. A key of 16 has 3 px of its cell on
+   every side and a key of 14 has 4. The mark on a key is drawn over the sprite. */
+.skin .btn.compact, .skin .btn.compact.on, .skin .btn.compact.off, .skin .btn.compact.pressed, .skin .rcv .key, .skin .rcv .key.on { position: relative; z-index: 0; background: none; border: 0; box-shadow: none; transform: none; }
+.skin .btn.compact, .skin .rcv .key { --at: 0; --row: 5; --out: -3px; }
+.skin .btn.compact::before, .skin .rcv .key::before { content: ""; position: absolute; z-index: -1; inset: var(--out); background: url(../assets/skin/strip_keys@3x.png) calc((var(--row) + var(--at)) * 11.1111%) 0 / 1000% 100% no-repeat; }
+.skin .strip:not(.wide) .keyrow .btn.compact, .skin .trk .btn.compact, .skin .rcv .key { --row: 0; --out: -4px; }
+.skin .btn.compact.pressed { --at: 1; }
+.skin .btn.compact.tog.on, .skin .btn.compact.mon.on, .skin .rcv .key.on { --at: 2; }
+.skin .btn.compact.rec.on { --at: 3; }
+.skin .btn.compact.fxk.off, .skin .rcv .key:not(.on) { --at: 4; }

@@ -7,8 +7,10 @@
 // amber where its scale says, however high its bar stands. A strip's four extras (invert phase, swap left and right,
 // separation, the effects key) have to say the same thing on the strip, on the wide strip and in the panel, a track
 // with its effects off has to show its plug-ins held wherever they are listed, and every strip has to have its parts
-// in the same places, on whole pixels, on every page. Exits 1 if anything fails.
+// in the same places, on whole pixels, on every page. A small key or an EQ handle that is drawn from a sprite sheet
+// has to paint the cell of that sheet which its state and its size name. Exits 1 if anything fails.
 const { chromium } = require("playwright");
+const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
 
@@ -139,6 +141,23 @@ function meters() {
   });
 }
 
+// Runs in the page. Every small key and EQ handle that is drawn from a sprite sheet: its size, the state its classes
+// give it, and what the browser was told to paint there, read from the computed style of the layer that carries the
+// sprite. `wide` and `tall` are the box the sheet's cell is painted into, and `at` is how far along the sheet it is.
+function sprites() {
+  const painted = (el) => {
+    const s = getComputedStyle(el, "::before"), r = el.getBoundingClientRect(), out = [s.left, s.top, s.right, s.bottom].map(parseFloat);
+    return { sheet: (s.backgroundImage.match(/([a-z_]+)@3x\.png/) || [])[1] || "", size: r.width, square: r.width === r.height,
+      wide: r.width - out[0] - out[2], tall: r.height - out[1] - out[3], even: out.every((v) => v === out[0]),
+      cells: parseFloat(s.backgroundSize) / 100, at: parseFloat((s.backgroundPositionX.match(/-?[\d.]+(?=%)/) || ["NaN"])[0]) };
+  };
+  const state = (el) => el.matches(".rcv .key") ? (el.classList.contains("on") ? "on" : "off") : el.classList.contains("pressed") ? "down"
+    : el.matches(".fxk.off") ? "off" : el.matches(".rec.on") ? "armed" : el.matches(".tog.on, .mon.on") ? "on" : "up";
+  const band = (el) => ["select", "info", "off"].find((name) => el.classList.contains(name)) || "accent";
+  return { keys: [...document.querySelectorAll(".skin .btn.compact, .skin .rcv .key")].map((el) => ({ state: state(el), ...painted(el) })),
+    handles: [...document.querySelectorAll(".skin .peq i")].map((el) => ({ state: band(el), ...painted(el) })) };
+}
+
 (async () => {
   const browser = await chromium.launch();
   const load = async (file, width, height) => {
@@ -259,6 +278,27 @@ function meters() {
   const loose = bars.filter((m) => m.room !== null && m.tall !== m.room);
   check("every playlist meter fills its tag", bars.some((m) => m.room !== null) && loose.length === 0,
     `${bars.filter((m) => m.room !== null).length} meters` + (loose.length ? `; ${loose.length} do not, the first of them ${loose[0].tall} px in ${loose[0].room}` : ""));
+
+  // A small key and an EQ handle are sprites. What each sheet holds is in the file beside it: the states in the order
+  // of its cells, the size of a cell, and for the keys the two sizes, one row of cells after the other. A key has to
+  // paint the one cell that its state and its size name, at the cell's own size and centred on the key, or it shows
+  // another state's cap or a cap stretched from the other size.
+  const sheetOf = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, "..", "assets", "skin", name + "@3x.json"), "utf8"));
+  const keySheet = sheetOf("strip_keys"), handleSheet = sheetOf("eq_handles");
+  const painted = await Promise.all([frame, page, close, sheet].map((p) => p.evaluate(sprites)));
+  const cellOf = (s) => s.at / 100 * (s.cells - 1);
+  const fits = (s, name, cell, count, index) => s.sheet === name && s.square && s.even && s.wide === cell && s.tall === cell && s.cells === count && index >= 0 && Math.abs(cellOf(s) - index) < 0.01;
+  const keyIndex = (k) => keySheet.sizes.indexOf(k.size) < 0 || keySheet.states.indexOf(k.state) < 0 ? -1 : keySheet.sizes.indexOf(k.size) * keySheet.states.length + keySheet.states.indexOf(k.state);
+  const keys = painted.flatMap((p, i) => p.keys.map((k) => ({ ...k, on: names[i] })));
+  const badKeys = keys.filter((k) => !fits(k, "strip_keys", keySheet.cell, keySheet.sizes.length * keySheet.states.length, keyIndex(k)));
+  const tally = keySheet.sizes.map((size) => `at ${size}: ` + keySheet.states.map((st) => `${keys.filter((k) => k.size === size && k.state === st).length} ${st}`).join(", ")).join("; ");
+  const say = (s) => `on ${s.on} a ${s.state} one of ${s.size} px paints cell ${Number.isFinite(cellOf(s)) ? +cellOf(s).toFixed(2) : "?"} of ${s.cells} from "${s.sheet}" into ${s.wide} x ${s.tall}`;
+  check("every small key paints the cell of its state and its size", keys.length > 0 && badKeys.length === 0,
+    `${keys.length} keys, ${tally}` + (badKeys.length ? `; ${badKeys.length} do not, the first of them: ${say(badKeys[0])}` : ""));
+  const handles = painted.flatMap((p, i) => p.handles.map((h) => ({ ...h, on: names[i] })));
+  const badHandles = handles.filter((h) => !(h.size === handleSheet.diameter && fits(h, "eq_handles", handleSheet.cell, handleSheet.states.length, handleSheet.states.indexOf(h.state))));
+  check("every EQ handle paints the cell of its band", handles.length > 0 && badHandles.length === 0,
+    `${handles.length} handles: ` + handleSheet.states.map((st) => `${handles.filter((h) => h.state === st).length} ${st}`).join(", ") + (badHandles.length ? `; ${badHandles.length} do not, the first of them: ${say(badHandles[0])}` : ""));
 
   await browser.close();
   console.log(failed ? `${failed} check(s) failed` : "all checks passed");

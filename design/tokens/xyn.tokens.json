@@ -569,6 +569,10 @@
       "key": {
         "$value": "14px",
         "$description": "A square key on a slim strip: invert phase, swap left and right, arm, effects, and the receive key. Two share a row, so each has an 18 px target, the one exception to size.hitMin besides the light. On a wide strip the keys are 16."
+      },
+      "keyWide": {
+        "$value": "16px",
+        "$description": "The same key on a wide strip and in the track panel."
       }
     },
     "mixer": {
@@ -636,6 +640,10 @@
     "led": {
       "$value": "8px",
       "$description": "Mute LED on channel rack rows, playlist tracks and mixer strips. Lit means on."
+    },
+    "eqHandle": {
+      "$value": "6px",
+      "$description": "A band's handle on an EQ curve."
     },
     "bevel": {
       "$description": "How buttons get their height.",

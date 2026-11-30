@@ -141,6 +141,7 @@
   --xyn-size-mixer-strip-band: 3px;
   --xyn-size-mixer-strip-number: 15px;
   --xyn-size-mixer-strip-key: 14px;
+  --xyn-size-mixer-strip-key-wide: 16px;
   --xyn-size-mixer-dock-gap: 4px;
   --xyn-size-mixer-panel: 196px;
   --xyn-size-fader-travel: 120px;
@@ -158,6 +159,7 @@
   --xyn-size-piano-roll-row: 16px;
   --xyn-size-piano-roll-velocity-lane: 96px;
   --xyn-size-led: 8px;
+  --xyn-size-eq-handle: 6px;
   --xyn-size-bevel-lip: 2px;
   --xyn-size-bevel-press: 1px;
   --xyn-size-transport-button: 28px;
