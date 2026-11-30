@@ -129,7 +129,7 @@ New channels take the next colour in this order. The `Dim` colour is the face of
 | Playlist track header: tag / inserts / sends / I/O | 140 / 160 / 80 / 76 wide |
 | Insert slot, send and I/O field | 16 high |
 | Playlist track row mini / small / medium / large | 20 / 36 / 56 / 96 high |
-| Mixer strip slim / wide | 36 / 76 wide |
+| Mixer strip slim / wide | 36 / 84 wide |
 | Mixer folder band / number row / gap between docks / track panel | 3 high / 15 high / 4 wide / 196 wide |
 | Fader travel / cap | 120 / 18 × 28 |
 | Meter bar | 4 wide, 1 gap between L and R |

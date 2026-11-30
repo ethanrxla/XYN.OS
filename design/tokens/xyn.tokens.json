@@ -555,8 +555,8 @@
         "$description": "Default strip: number, name, light, pan, fader and meters, level, arm, output, receive."
       },
       "wide": {
-        "$value": "76px",
-        "$description": "Console view: the track's inserts and sends are on the strip."
+        "$value": "84px",
+        "$description": "Console view: the track's inserts and sends are on the strip, as keys the same size as a playlist slot."
       },
       "band": {
         "$value": "3px",

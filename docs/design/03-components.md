@@ -92,7 +92,7 @@ A grey tool window. The strips are the playlist's tracks in the playlist's order
 - **Record arm:** a small raised button with a dark red dot; armed, the whole button is red. Audio and instrument tracks only.
 - **Output key:** a small sunk display with the number of the strip this one plays to.
 - **Receive key:** a sunk socket on a bus, a return and the master; a raised amber key where the selected track plays in; with a 16 px level knob beside it where it does so through a send.
-- **Wide** (76 wide) is the console view for tracking and mixdown: four insert slots and two sends on the strip, as the same keys the playlist uses, and a name plate in the track colour at the foot. Same light, same fader.
+- **Wide** (84 wide) is the console view for tracking and mixdown: four insert slots and two sends on the strip, as the same keys the playlist uses at the same size, and a name plate in the track colour at the foot. Same light, same fader.
 
 ## Fader and meter
 

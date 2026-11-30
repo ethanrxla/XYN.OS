@@ -10,7 +10,7 @@ p.note { font: 400 12px/1.5 var(--xyn-font-family-ui); color: var(--xyn-color-te
 .frame { border: 1px solid var(--xyn-color-border-strong); border-radius: var(--xyn-radius-panel); overflow: hidden; background: var(--xyn-color-bg-base); width: max-content; }
 .heading { height: 22px; display: flex; background: var(--xyn-color-bg-raised); border-bottom: 1px solid var(--xyn-color-border-strong); }
 .heading span { display: flex; align-items: center; padding-left: 6px; border-right: 1px solid var(--xyn-color-border-strong); color: var(--xyn-color-text-secondary); } .heading span:last-child { border-right: 0; }
-.cap { font: 400 11px var(--xyn-font-family-ui); color: var(--xyn-color-text-muted); margin-top: 6px; }
+.fig { font: 400 11px var(--xyn-font-family-ui); color: var(--xyn-color-text-muted); margin-top: 6px; }
 .keys { display: grid; grid-template-columns: max-content 1fr; gap: 5px 12px; align-items: center; font: 400 12px/1.4 var(--xyn-font-family-ui); color: var(--xyn-color-text-secondary); }
 .keys b { color: var(--xyn-color-text-primary); font-weight: 600; }
 .keys .slot, .keys .send, .keys .iof { width: 76px; }
@@ -30,16 +30,16 @@ p.note { font: 400 12px/1.5 var(--xyn-font-family-ui); color: var(--xyn-color-te
   <span class="send" style="--c:var(--xyn-color-track-violet)"><i></i><b>Reverb</b><u>-12</u></span><span><b>Send.</b> The return's colour and name, and the level in dB. Drag the number to set it.</span>
   <span class="iof">In 1</span><span><b>I/O.</b> Where the sound comes from, over where it goes: an instrument or an input, then a bus or the master.</span>
 </div></div>
-<div class="cap">B1 Drums is a bus and the folder of the six tracks that feed it. Perc (6) is muted. 808 (7) is selected. Hat (3) has a bypassed EQ. Vox (10) is armed and monitoring its input.</div>
+<div class="fig">B1 Drums is a bus and the folder of the six tracks that feed it. Perc (6) is muted. 808 (7) is selected. Hat (3) has a bypassed EQ. Vox (10) is armed and monitoring its input.</div>
 
 <h2>ONE TRACK, EVERY VIEW — track 7, the 808. Its four plug-ins are one list, shown in three places</h2>
 <div class="three">
-  <div><div class="frame" id="v1"></div><div class="cap">Playlist row: where its clips are, with its plug-ins beside them</div>
-    <div class="hw" style="padding:6px 0;margin-top:14px" id="v2"></div><div class="cap">Channel rack row: where its pattern is</div>
+  <div><div class="frame" id="v1"></div><div class="fig">Playlist row: where its clips are, with its plug-ins beside them</div>
+    <div class="hw" style="padding:6px 0;margin-top:14px" id="v2"></div><div class="fig">Channel rack row: where its pattern is</div>
     <p class="note" style="max-width:470px;margin-top:16px">The number, the name, the colour and the light are the same object in every view: mute the 808 in one and it is muted in all of them. The order is the same too, so the seventh row of the playlist is the strip numbered 7. Reorder the plug-ins in any of the three lists and the other two follow.</p></div>
-  <div><div class="hw" style="display:flex" id="v3"></div><div class="cap">Mixer, slim strips</div></div>
-  <div><div class="hw" style="display:flex" id="v4"></div><div class="cap">Mixer, wide strip</div></div>
-  <div><div class="hw" style="height:344px;display:flex" id="v5"></div><div class="cap">Mixer, the track's panel</div></div>
+  <div><div class="hw" style="display:flex" id="v3"></div><div class="fig">Mixer, slim strips</div></div>
+  <div><div class="hw" style="display:flex" id="v4"></div><div class="fig">Mixer, wide strip</div></div>
+  <div><div class="hw" style="height:346px;display:flex" id="v5"></div><div class="fig">Mixer, the track's panel</div></div>
 </div>
 
 <h2>ROW HEIGHTS — two slots across; a taller row shows more of the chain</h2>

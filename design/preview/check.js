@@ -2,7 +2,8 @@
 // It reads the rendered pages, not the data they were built from. A track has to carry the same number, name,
 // colour, light, selection and arm state in the playlist, the channel rack and the mixer, in the same order;
 // the selected track's plug-ins and sends have to be the same list wherever they are shown; and the floating
-// windows must not hide a track row or run off the 1920 x 1080 frame. Exits 1 if anything fails.
+// windows must not hide a track row or run off the 1920 x 1080 frame. The tracks close-up and the component sheet
+// are read too, because the wide strip is only drawn there. Exits 1 if anything fails.
 const { chromium } = require("playwright");
 const path = require("path");
 const { pathToFileURL } = require("url");
@@ -38,6 +39,27 @@ function read(rootSelector) {
     bars: { transport: fits("transport"), menu: fits("menu"), playlistBar: !document.querySelector("#playlist .bar") || document.querySelector("#playlist .bar").scrollWidth <= document.querySelector("#playlist .bar").clientWidth } };
 }
 
+// Runs in the page. Every slot, send, panel line or strip name that does not fit its box.
+function cutNames() {
+  const text = (el) => el.textContent.trim();
+  const wide = [...document.querySelectorAll(".slot b, .send b, .prow .nm, .strip.wide .nm")].filter((el) => el.scrollWidth > el.clientWidth);
+  const tall = [...document.querySelectorAll(".strip .plate")].filter((el) => el.scrollHeight > el.clientHeight + 1);
+  return [...wide, ...tall].map(text);
+}
+
+// Runs in the page. The sizes a slim strip, a wide strip and the track panel are drawn at here.
+function partSizes() {
+  const sizes = (sel) => [...new Set([...document.querySelectorAll(sel)].map((el) => { const r = el.getBoundingClientRect(); return `${r.width}x${r.height}`; }))];
+  return { slim: sizes(".strip:not(.wide):not(.add)"), wide: sizes(".strip.wide"), panel: sizes(".panel") };
+}
+
+// Runs in the page. The plug-ins of track 7 as the tracks close-up lists them: playlist row, wide strip, panel.
+function oneTrack() {
+  const names = (sel) => [...document.querySelectorAll(sel)].map((el) => el.textContent.trim());
+  return { row: names("#v1 .ins .slot b"), wide: names("#v4 .chain.ins .slot b"),
+    panel: [...document.querySelectorAll("#v5 .prow")].filter((l) => l.querySelector(".led")).map((l) => l.querySelector(".nm").textContent.trim()) };
+}
+
 (async () => {
   const browser = await chromium.launch();
   const load = async (file, width, height) => {
@@ -51,7 +73,8 @@ function read(rootSelector) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const key = (t) => [t.num, t.name, t.hue, t.on, t.sel];
 
-  const layout = await (await load("layout", 1920, 1080)).evaluate(read, "#mixer");
+  const frame = await load("layout", 1920, 1080);
+  const layout = await frame.evaluate(read, "#mixer");
   const { rows, strips, chans, panel } = layout;
   check("playlist rows have distinct numbers", new Set(rows.map((r) => r.num)).size === rows.length, `${rows.length} rows`);
   check("exactly one track is selected", rows.filter((r) => r.sel).length === 1);
@@ -86,6 +109,17 @@ function read(rootSelector) {
   check("Vox selected: only the sends have a level knob", same(second.strips.filter((s) => s.knob).map((s) => s.num), ["R1", "R2"]));
   check("Vox selected: the panel lists the sends of its playlist row", same(second.panel.sends, vox.sends), second.panel.sends.join(", "));
   check("Vox selected: the panel lists the inserts of its playlist row", same(second.panel.fx, vox.fx), second.panel.fx.join(", "));
+
+  // The tracks close-up and the component sheet: the only pages that draw the wide strip.
+  const close = await load("tracks", 1180, 600), sheet = await load("components", 1280, 900);
+  const one = await close.evaluate(oneTrack);
+  check("track 7 close-up: playlist row, wide strip and panel list the same plug-ins", one.row.length > 0 && same(one.row, one.wide) && same(one.row, one.panel), one.row.join(", "));
+  const cutElsewhere = [...await close.evaluate(cutNames), ...await sheet.evaluate(cutNames)];
+  check("no name is cut on the tracks close-up or the component sheet", cutElsewhere.length === 0, cutElsewhere.join(", "));
+  // A page's own styles must not reach into a part: the same part is the same size on every page that draws it.
+  const drawn = await Promise.all([frame, page, close, sheet].map((p) => p.evaluate(partSizes)));
+  const each = (part) => [...new Set(drawn.flatMap((d) => d[part]))];
+  check("a strip, a wide strip and the track panel are one size on every page", ["slim", "wide", "panel"].every((part) => each(part).length === 1), ["slim", "wide", "panel"].map((part) => each(part).join(" and ")).join(", "));
 
   await browser.close();
   console.log(failed ? `${failed} check(s) failed` : "all checks passed");

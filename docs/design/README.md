@@ -34,7 +34,7 @@ The look in one sentence: **the workflow and feel of FL Studio 12 for a trap pro
 | `design/kde/XynDark.colors` | Generated KDE Plasma colour scheme |
 | `design/tools/build_tokens.py` | Generator and contrast checker. `--check` fails on stale output or a broken contrast rule |
 | `design/preview/*.html`, `*.png` | Static mockups drawn from the tokens and the sprites: `layout`, `rack`, `mixer`, `tracks`, `pianoroll`, `components`, `skin`, and the logo sheet `brand`. `node design/preview/shot.js` re-renders the PNGs |
-| `design/preview/check.js` | Opens the rendered mockups and fails if the playlist, the rack and the mixer disagree about a track, if a name is cut off, or if a floating window hides a track row |
+| `design/preview/check.js` | Opens the rendered mockups and fails if the playlist, the rack and the mixer disagree about a track, if a name is cut off, if a part is a different size on one page, or if a floating window hides a track row |
 | `design/preview/fonts/` | Barlow Semi Condensed (SIL OFL 1.1) for the previews, with its licence |
 | `design/blender/*.py` | Blender scripts: step buttons, fader cap, knob body, lights, piano keys, transport buttons, knob filmstrip, wallpaper |
 | `design/assets/skin/` | The rendered sprites and a JSON description of each. Committed, so the OS build never needs Blender |
@@ -59,7 +59,7 @@ This is a per-user setting that a rebuild does not manage. It has **not** been a
 ## Evidence for this draft
 
 - `python3 design/tools/build_tokens.py --check`: all 48 contrast rules, 11 darker-than checks and 24 track-colour label checks pass, and the generated files are current.
-- `node design/preview/check.js`: all 20 checks pass. What they cover, and how the check was shown to be able to fail, is in [08](08-tracks.md#evidence).
+- `node design/preview/check.js`: all 23 checks pass. What they cover, and how the check was shown to be able to fail, is in [08](08-tracks.md#evidence).
 - The eight PNGs in `design/preview/` were rendered with headless Chromium from the committed HTML. The top bar of `layout.html` was measured in the browser and fits 1920 px with about 10 px to spare.
 - All eight Blender scripts ran to completion on Blender 5.3 (the `bpy` Python module) with **CPU** rendering. The six files in `design/assets/skin/` are their direct output at 3x and 192 samples, re-rendered for draft 4 with the deeper lighting described in [05](05-asset-pipeline.md#how-the-sprites-are-lit). `knob_filmstrip.py` and `wallpaper.py` were re-run at small sizes only, to confirm they still work with the shared helpers.
 - `python3 design/tools/build_brand.py --check` passes. How closely the traced logo matches the founder's artwork is measured in [07](07-brand.md#evidence).
