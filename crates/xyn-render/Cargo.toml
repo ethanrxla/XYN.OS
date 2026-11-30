@@ -27,3 +27,7 @@ workspace = true
 [[bench]]
 name = "processing"
 harness = false
+
+[[bench]]
+name = "chain4"
+harness = false

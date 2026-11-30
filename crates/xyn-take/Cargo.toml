@@ -17,7 +17,12 @@ tempfile = "3"
 xyn-media = { path = "../xyn-media" }
 
 [dev-dependencies]
+criterion = { version = "0.8", default-features = false }
 allocation-counter = "0.8"
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "chain4"
+harness = false
