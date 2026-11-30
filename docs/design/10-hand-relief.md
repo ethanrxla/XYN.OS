@@ -87,7 +87,7 @@ Every edge is rounded by 0.7 px in the shading only (Blender's Bevel node). A ri
 
 The blue light is kept low and to one side because blue light on gold turns green.
 
-The boot sequence ([11](11-boot-sequence.md)) uses these finishes and these lights as they are. It moves two of the lights round and back, and twice in a loop makes the amber one up to 35% stronger.
+The boot sequence ([11](11-boot-sequence.md)) uses these finishes and these lights as they are. For the swing of the hand it turns all five of them with the camera about the wrist, which is the picture of the hand turning under lights that stand still, and twice in a loop it makes the amber one up to 35% stronger.
 
 **Cameras.** Both have a shallow depth of field, the way a lens close to a small object does. The still is sharp at the middle coin, and the cuff and the fingertips go soft. The close-up is sharp between the middle coin and the front coin.
 
@@ -168,5 +168,5 @@ Other evidence:
 
 1. **The look is the founder's to accept.** The camera, the lights, the finishes and how deep the relief stands are a first proposal. Each is a few numbers at the top of the script.
 2. **A coin that lifts or turns.** The relief shows only what the drawing shows. A coin that lifts off the hand or flips uncovers what the drawing hides (the hand under the coins and the covered parts of the two back coins) and shows a back that was never drawn. Those are new artwork for him to approve ([09](09-hand-and-coins.md#still-open), point 2). The same goes for pulling the camera back past the edges of his picture.
-3. **Its use on the boot screen.** [11](11-boot-sequence.md) is a first preview of the animation: the camera and the lights move and the relief does not. Nothing is wired into the OS. How the sequence would be played at boot (Plymouth, the login screen, the Plasma splash) is planned there and needs the VM.
+3. **Its use on the boot screen.** [11](11-boot-sequence.md) is a preview of the animation. The relief stands up and its hand swings from the wrist. Both are made by moving the camera and the lights, and no part of the relief moves against another. Nothing is wired into the OS. How the sequence would be played at boot (Plymouth, the login screen, the Plasma splash) is planned there and needs the VM.
 4. **The logo in 3D.** Not built. Blender imports the logo's SVG files directly ([07](07-brand.md)).
