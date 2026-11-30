@@ -45,3 +45,21 @@ fn grid_and_zero_snap_produce_contiguous_nonempty_slices() {
     assert!(snap_slices(&samples, 1, &[4, 2], 3).is_err());
     assert!(grid_starts(100, 48_000, 0.0, 2).is_err());
 }
+
+#[test]
+fn a_click_that_peaks_in_the_last_complete_window_is_found() {
+    let mut samples = vec![0.0; 4096];
+    samples[3730] = 1.0;
+    let onsets = detect_onsets(&samples, 1, OnsetSettings::default()).unwrap();
+    assert_eq!(onsets.len(), 1, "{onsets:?}");
+    assert_eq!(onsets[0].frame, 3730);
+}
+
+#[test]
+fn a_snap_lands_on_an_exact_zero_between_negative_samples() {
+    let samples = [-0.5, -0.5, 0.0, -0.5, -0.5];
+    assert_eq!(snap_slices(&samples, 1, &[4], 3).unwrap(), [0..2, 2..5]);
+    // A crossing between nonzero samples still counts.
+    let samples = [0.5, 0.5, -0.5, -0.5, -0.5];
+    assert_eq!(snap_slices(&samples, 1, &[4], 3).unwrap(), [0..2, 2..5]);
+}
