@@ -1,4 +1,6 @@
-use xyn_plugin_lab::measure::{Bypass, Error, FixtureKind, NullDb, Settings, Tail, measure};
+use xyn_plugin_lab::measure::{
+    Bypass, Error, FixtureKind, LatencyOutcome, NullDb, Settings, Tail, measure,
+};
 
 fn settings() -> Settings {
     Settings {
@@ -17,6 +19,10 @@ fn settings() -> Settings {
     }
 }
 
+fn waveform() -> [f32; 48] {
+    std::array::from_fn(|n| ((n * n * 13 % 53) as i32 - 26) as f32 / 26.0)
+}
+
 #[test]
 fn impulse_latency_and_mismatch() {
     let mut input = [0.0; 32];
@@ -32,9 +38,7 @@ fn impulse_latency_and_mismatch() {
 
 #[test]
 fn correlation_finds_shifted_waveform() {
-    let input: Vec<_> = (0..48)
-        .map(|n| ((n * n * 13 % 53) - 26) as f32 / 26.0)
-        .collect();
+    let input = waveform();
     let mut output = [0.0; 68];
     output[7..55].copy_from_slice(&input);
     let options = Settings {
@@ -136,16 +140,27 @@ fn bypass_null_respects_gain_and_seed_and_exports_units() {
 #[test]
 fn correlation_recovers_shift_with_silent_first_frame_across_full_lag_range() {
     let input = [0.0, 1.0, -0.5, 0.25, -1.0, 0.75, 1.0, 0.0];
-    let mut output = [0.0; 18];
+    let mut output = [0.0; 25];
     output[5..13].copy_from_slice(&input);
     let options = Settings {
         kind: FixtureKind::Other,
+        reported_latency_frames: 5,
+        latency_tolerance_frames: 0,
         max_lag_frames: 17,
         input_end_frame: input.len(),
         ..settings()
     };
     let report = measure(&input, &output, options, None).unwrap();
     assert_eq!(report.latency.measured_frames, Some(5));
+    assert_eq!(report.latency.mismatch, Some(false));
+
+    let short = measure(&input, &output[..18], options, None).unwrap();
+    assert_eq!(
+        short.latency.outcome,
+        LatencyOutcome::InsufficientCaptureCoverage
+    );
+    assert_eq!(short.latency.measured_frames, None);
+    assert_eq!(short.latency.mismatch, None);
 }
 
 #[test]
@@ -160,6 +175,7 @@ fn correlation_without_shared_channel_signal_does_not_report_a_lag() {
         ..settings()
     };
     let report = measure(&input, &output, options, None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::NoMatch);
     assert_eq!(report.latency.measured_frames, None);
     assert_eq!(report.latency.mismatch, None);
 }
@@ -178,5 +194,76 @@ fn correlation_keeps_a_short_tail_from_outscoring_the_full_reference() {
     };
     let report = measure(&input, &output, options, None).unwrap();
     assert_eq!(report.latency.measured_frames, Some(1));
+    assert_eq!(report.latency.mismatch, Some(false));
+}
+
+fn equal_length_options() -> Settings {
+    Settings {
+        kind: FixtureKind::Other,
+        reported_latency_frames: 7,
+        latency_tolerance_frames: 0,
+        input_end_frame: 48,
+        ..settings()
+    }
+}
+
+#[test]
+fn correlation_finds_seven_frame_pure_delay_in_equal_length_capture() {
+    let input = waveform();
+    let mut output = [0.0; 48];
+    output[7..].copy_from_slice(&input[..41]);
+    let report = measure(&input, &output, equal_length_options(), None).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::Measured(7));
+    assert_eq!(report.latency.measured_frames, Some(7));
+    assert_eq!(report.latency.mismatch, Some(false));
+}
+
+#[test]
+fn correlation_reports_insufficient_capture_coverage() {
+    let input = waveform();
+    let mut output = [0.0; 48];
+    output[7..].copy_from_slice(&input[..41]);
+
+    let wide_search = Settings {
+        max_lag_frames: 44,
+        ..equal_length_options()
+    };
+    let lacks_energy = measure(&input, &output, wide_search, None).unwrap();
+    assert_eq!(
+        lacks_energy.latency.outcome,
+        LatencyOutcome::InsufficientCaptureCoverage
+    );
+    assert_eq!(lacks_energy.latency.measured_frames, None);
+    assert_eq!(lacks_energy.latency.mismatch, None);
+
+    let too_short = measure(&input, &output[..8], equal_length_options(), None).unwrap();
+    assert_eq!(
+        too_short.latency.outcome,
+        LatencyOutcome::InsufficientCaptureCoverage
+    );
+    assert_eq!(too_short.latency.measured_frames, None);
+    assert_eq!(too_short.latency.mismatch, None);
+    assert_eq!(too_short.tail, Tail::Truncated { observed_frames: 0 });
+    let json: serde_json::Value = serde_json::from_str(&too_short.json().unwrap()).unwrap();
+    assert_eq!(
+        json["latency"]["outcome"]["status"],
+        "insufficient_capture_coverage"
+    );
+    assert!(
+        too_short
+            .csv()
+            .contains("latency_outcome,insufficient_capture_coverage,status")
+    );
+}
+
+#[test]
+fn correlation_finds_delay_after_gain_and_saturation() {
+    let input = waveform();
+    let mut output = [0.0; 48];
+    for (sample, &source) in output[7..].iter_mut().zip(&input) {
+        *sample = (1.2 * source).tanh();
+    }
+    let report = measure(&input, &output, equal_length_options(), None).unwrap();
+    assert_eq!(report.latency.measured_frames, Some(7));
     assert_eq!(report.latency.mismatch, Some(false));
 }
