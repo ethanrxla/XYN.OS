@@ -190,3 +190,42 @@ retain pre-migration checkpoints with their journals and asset directories.
 Older builds require a schema 10 or earlier backup for the bundle changes.
 Pending: Claude runs `scripts/check` and reviews the stack. Native playback
 and VM behavior remain unverified. Stopped at the end of block E2.
+
+### Chain 27b done
+
+- Item 0, `codex/c2-note-edits` at `31953fb`. Moved the legacy budget fixture
+  into `crates/xyn-control/tests/fixtures/` and updated the scene include in
+  the forward merge `3055e83`. The original journal test failed to compile
+  from an export of the exact `rust.nix` source fileset. The schema 7 journal
+  test passed in that fileset on note edits, scenes and bundle. The schema 8
+  checkpoint test passed on both branches that use it. The fixture audit
+  found no remaining Rust reads of repository fixtures outside `crates/`
+  across the 25 local and remote-tracking Codex 2 refs.
+- Item 1, `codex/c2-events` at `814b627`. A failed notification write wakes
+  the stdio reader and closes request admission. The subprocess regression
+  reproduced a later undo reaching the mock native listener before the fix.
+  It now verifies idle stdin wakes and no late edit reaches the listener.
+- Item 2, `codex/c2-events` at `2d4dfaf`. A rejected replacement keeps the
+  original subscription. A replacement at capacity releases the old slot
+  and retries. If the retry fails, the tool returns the native error code
+  or `IO_ERROR` with a message that the old feed was closed. Both the
+  rejection regression and the 16-subscriber replacement test pass.
+- Item 3, `codex/c2-scenes` at `0e079cb`. Capture computes its source offset
+  from the time elapsed since launch. The 44.1 kHz fixture reproduced an
+  offset of 151 where 150 was expected. The fixed test covers full clips,
+  one-sample clips and a later capture start. Arrangement rounding remains
+  inward at both ends.
+
+Rust 1.99.1 passed `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked --offline -- -D warnings`,
+`cargo test --workspace --locked --offline` and
+`cargo build --workspace --locked --offline` on events (162 tests),
+agent scopes (171), note edits (179), scenes (188) and bundle (196).
+Each workspace run skipped one opt-in ffmpeg fixture. The ffmpeg fixture
+and Linux pseudo-terminal restoration check passed separately on bundle.
+No dependency, licence or schema changes.
+
+Nix is unavailable here. Claude's `scripts/check` and VM verification
+remain pending. Roll back the behavior fixes with Git reverts and keep
+the fixture under `crates/` for the Nix source fileset.
+Stopped at the end of block E3, before block F.
