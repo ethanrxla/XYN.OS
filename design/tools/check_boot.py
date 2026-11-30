@@ -32,7 +32,9 @@ It asks seven questions:
      sixteenth lights as the logo's dot does.
   7. Does the builder put the clip and the storyboard in place together, or neither? build_boot.py's own way of
      doing that is run on small files in a folder of its own. Where one of the two cannot be put in its place,
-     both places must hold what they held before.
+     both places must hold what they held before. And whatever else lies in the folder must be left as it is,
+     also when it has a name the builder once gave its own spare files: the builder may write over, move and
+     remove only what it made itself.
 
 Exits 1 if the render fails or an answer is no.
 """
@@ -139,28 +141,39 @@ def put_in_place():
     """Run the builder's way of putting the storyboard and the clip in place, on small files in a folder of its own.
     Returns how many cases were run and what did not hold."""
     old, new = (b"the earlier storyboard", b"the earlier clip"), (b"a new storyboard", b"a new clip")
-    cases = (   # what the two places hold before, what is written for them, whether it has to stop
-        ("both are written over earlier ones", old, new, False),
-        ("both are written into an empty folder", (None, None), new, False),
-        ("the clip was not written", old, (new[0], None), True),
-        ("the clip was not written and there was no storyboard before", (None, old[1]), (new[0], None), True),
-        ("the clip's place is a folder", (old[0], "a folder"), new, True),
+    # Files that are not the build's: a cut and a storyboard someone saved under the names an earlier builder gave
+    # its spare files, and a folder like the ones the builder works in, left with a clip in it.
+    theirs = {"boot_preview.kept.mp4": b"a cut saved by hand", "boot_preview.part.mp4": b"another cut",
+              "boot_storyboard.kept.jpg": b"a storyboard saved by hand", "boot_storyboard.part.jpg": b"another storyboard",
+              "boot_preview.build-left": "a folder", "boot_preview.build-left/boot_preview.mp4": b"a clip left in a folder"}
+    cases = (   # what the two places hold before, what is written for them, whether it has to stop, what else lies there
+        ("both are written over earlier ones", old, new, False, {}),
+        ("both are written into an empty folder", (None, None), new, False, {}),
+        ("the clip was not written", old, (new[0], None), True, {}),
+        ("the clip was not written and there was no storyboard before", (None, old[1]), (new[0], None), True, {}),
+        ("the clip's place is a folder", (old[0], "a folder"), new, True, {}),
+        ("the writing of the clip breaks off half way", old, (new[0], "breaks off"), True, {}),
+        ("both are written where files that are not the build's lie beside them", old, new, False, theirs),
+        ("the clip was not written where files that are not the build's lie beside them", old, (new[0], None), True, theirs),
     )
     wrong = []
     with tempfile.TemporaryDirectory() as temp:
-        for number, (case, before, written, stops) in enumerate(cases):
+        for number, (case, before, written, stops, others) in enumerate(cases):
             folder = Path(temp) / str(number)
             folder.mkdir()
             places = [folder / "boot_storyboard.jpg", folder / "boot_preview.mp4"]
-            for place, was in zip(places, before):
+            for name, was in list(zip((place.name for place in places), before)) + list(others.items()):
                 if was == "a folder":
-                    place.mkdir()
+                    (folder / name).mkdir()
                 elif was is not None:
-                    place.write_bytes(was)
+                    (folder / name).write_bytes(was)
             stopped = False
             try:
                 with build_boot.in_place_of(*places) as parts:
                     for part, content in zip(parts, written):
+                        if content == "breaks off":
+                            part.write_bytes(b"half a clip")
+                            sys.exit("the writing broke off")
                         if content is not None:
                             part.write_bytes(content)
             except SystemExit:
@@ -169,12 +182,16 @@ def put_in_place():
                 wrong.append(f"{case}: it broke off with {type(error).__name__}")
                 continue
             want = dict(zip((place.name for place in places), before if stops else written))
-            have = {entry.name: "a folder" if entry.is_dir() else entry.read_bytes() for entry in folder.iterdir()}
+            want = {name: held for name, held in {**want, **others}.items() if held is not None}
+            have = {entry.relative_to(folder).as_posix(): "a folder" if entry.is_dir() else entry.read_bytes() for entry in folder.rglob("*")}
             if stopped != stops:
                 wrong.append(f"{case}: it {'stopped' if stopped else 'did not stop'}")
-            elif have != {name: held for name, held in want.items() if held is not None}:
-                wrong.append(f"{case}: the folder then holds {', '.join(sorted(have)) or 'nothing'}"
-                             + ("" if set(have) != set(want) else ", and not with what they held before" if stops else ", and not with what was written"))
+            elif set(have) != set(want):
+                wrong.append(f"{case}: the folder then holds {', '.join(sorted(have)) or 'nothing'}")
+            elif any(have[name] != held for name, held in others.items()):
+                wrong.append(f"{case}: a file that was not the build's has changed")
+            elif have != want:
+                wrong.append(f"{case}: the two places do not hold what " + ("they held before" if stops else "was written"))
     return len(cases), wrong
 
 
@@ -366,8 +383,9 @@ def main():
         # 7. The builder's two files.
         cases, wrong = put_in_place()
         check("the builder puts the storyboard and the clip in place together or not at all", not wrong, "; ".join(wrong) or
-              f"in {cases} cases on files of its own: where both were written both are in place and nothing else is left, "
-              "and where one could not be put in its place both places hold what they held before")
+              f"in {cases} cases on files of its own: where both were written both are in place and nothing of the build's is "
+              "left beside them, where one could not be put in its place both places hold what they held before, and "
+              "files that were not the build's are as they were, whatever their names")
         done()
 
 

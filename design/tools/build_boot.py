@@ -27,10 +27,12 @@ Writes boot_preview.mp4 (needs ffmpeg) and boot_storyboard.jpg into the folder o
 --storyboard. Needs Pillow, numpy and CairoSVG.
 
 A build that stops leaves the clip and the storyboard of an earlier build as they were. The two places and every 3D
-frame the build is made from are looked at before anything is written. The two files are then written beside their
-places, as boot_preview.part.mp4 and boot_storyboard.part.jpg, and put there when both are whole: both, or neither.
-The file a place held is kept beside it, as boot_preview.kept.mp4, until both are in place, and is moved back if one
-of them cannot be put there.
+frame the build is made from are looked at before anything is written. Each of the two files is then written in a
+folder the build makes for it beside its place, such as boot_preview.build-k3x9a2qf, and both are put in their places
+when both are whole: both, or neither. The file a place held waits in that folder until both are in place, and is
+moved back if one of them cannot be put there. The folders are new, and the build removes them at the end. So it
+writes over, moves and removes only what it made itself: no other file beside the two places is touched, whatever
+its name.
 """
 import argparse
 import contextlib
@@ -41,6 +43,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import cairosvg
@@ -327,10 +330,14 @@ class Sequence:
         return tiles
 
 
-def beside(path, word):
-    """The file beside `path` with `word` before its ending, as boot_preview.part.mp4. The ending stays: ffmpeg and
-    Pillow tell the format by it."""
-    return path.with_name(f"{path.stem}.{word}{path.suffix}")
+def own_folder(path):
+    """A new folder beside `path` for the build to work in, such as boot_preview.build-k3x9a2qf. The build has just
+    made it, so nothing in it was there before: whatever the build writes over, moves or removes in it is its own."""
+    try:
+        return Path(tempfile.mkdtemp(prefix=f"{path.stem}.build-", dir=path.parent))
+    except OSError as error:
+        sys.exit(f"No folder to work in could be made in {path.parent} ({error.strerror or error}), so {path.name} "
+                 "cannot be written there. Nothing was written.")
 
 
 def check_places(paths):
@@ -344,19 +351,18 @@ def check_places(paths):
         sys.exit(f"The clip and the storyboard cannot both be {paths[0]}. Nothing was written.")
 
 
-def put_in_place(parts, paths):
+def put_in_place(parts, waits, paths):
     """Give each of `parts` its place in `paths`: all of them, or none.
 
-    The file a place holds is moved aside, to boot_preview.kept.mp4, as its part takes the place, and is removed
-    when every part has its place. If one cannot take its place, what was moved aside is moved back and the build
-    stops, so every place is as it was before the build."""
+    The file a place holds is moved aside, to the name in `waits` that is for it, as its part takes the place, and
+    is removed when every part has its place. If one cannot take its place, what was moved aside is moved back and
+    the build stops, so every place is as it was before the build. The names in `waits` are in folders the build
+    has just made (see in_place_of), so no file is there before the build moves one there."""
     check_places(paths)
     aside, path = [], None      # aside: (kept, place), noted before the file is moved so that the move can be undone
     try:
-        for part, path in zip(parts, paths):
-            kept = beside(path, "kept") if os.path.lexists(path) else None
-            if kept:
-                kept.unlink(missing_ok=True)        # one that a build left when it was killed just here
+        for part, wait, path in zip(parts, waits, paths):
+            kept = wait if os.path.lexists(path) else None
             aside.append((kept, path))
             if kept:
                 path.replace(kept)
@@ -385,16 +391,31 @@ def put_in_place(parts, paths):
 
 @contextlib.contextmanager
 def in_place_of(*paths):
-    """A file to write to beside each of `paths`. When the writing is done they take the places of `paths`, all of
-    them or none. If the writing stops they are removed, so no place is ever left half written."""
-    parts = [beside(path, "part") for path in paths]
+    """A file to write to for each of `paths`, in a folder of the build's own beside that place. When the writing
+    is done they take the places of `paths`, all of them or none. If the writing stops they are removed, so no
+    place is ever left half written.
+
+    The build makes its folders new and removes them at the end, with what it wrote in them. It writes over, moves
+    and removes nothing else: a file that lies beside a place, whatever it is called, is not the build's. A folder
+    is left only if it still holds an earlier file that could not be moved back to its place."""
+    check_places(paths)
+    folders = []
     try:
+        for path in paths:
+            folders.append(own_folder(path))
+        parts = [folder / path.name for folder, path in zip(folders, paths)]
+        waits = [folder / f"earlier-{path.name}" for folder, path in zip(folders, paths)]     # never the name of a part
         yield parts
-        put_in_place(parts, paths)
+        put_in_place(parts, waits, paths)
     finally:
-        for part in parts:
+        for folder, path in zip(folders, paths):
             with contextlib.suppress(OSError):
-                part.unlink(missing_ok=True)
+                (folder / path.name).unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                folder.rmdir()      # this fails, and the folder stays, if an earlier file is still waiting in it
+            with contextlib.suppress(OSError):
+                if folder.is_dir():
+                    print(f"{folder} was left where it is: it still holds {', '.join(sorted(entry.name for entry in folder.iterdir()))}.", file=sys.stderr)
 
 
 def write_clip(sequence, path, ffmpeg):
