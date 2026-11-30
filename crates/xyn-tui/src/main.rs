@@ -353,7 +353,7 @@ fn track_row(track: &Track, marker: &str, width: u16) -> String {
         .filter_map(UnicodeWidthChar::width)
         .sum::<usize>();
     if width < state_width + 4 {
-        return clip_cells(&state, width);
+        return clip_cells(&format!("{marker} {}  {state}", track.name), width);
     }
     let name = clip_cells(&track.name, width - state_width - 4);
     format!("{marker} {name}  {state}")
@@ -425,6 +425,25 @@ mod tests {
             text: slot.to_string(),
         };
         assert!(matches!(prompt.submit().unwrap(), Action::Remove(12)));
+    }
+
+    #[test]
+    fn narrow_track_rows_keep_selection_and_name() {
+        let mut kick = track("Kick");
+        kick.gain_db = 0.0;
+        kick.muted = false;
+        kick.armed = false;
+        let mut snare = track("Snare");
+        snare.gain_db = 0.0;
+        snare.muted = false;
+        snare.armed = false;
+        let selected = track_row(&kick, ">", 12);
+        let other = track_row(&snare, " ", 12);
+        assert!(selected.starts_with("> Kick"));
+        assert!(other.starts_with("  Snare"));
+        assert_ne!(selected, other);
+        assert!(selected.width() <= 12 && other.width() <= 12);
+        assert_eq!(track_row(&kick, ">", 1), ">");
     }
 
     #[test]
