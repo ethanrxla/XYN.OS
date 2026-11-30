@@ -485,6 +485,76 @@ fn correlation_uses_the_edges_of_a_periodic_fixture() {
     assert_eq!(report.latency.polarity, Some(LatencyPolarity::Normal));
 }
 
+fn assert_no_latency_for_steady_tone(delay: u32) {
+    let sample_rate_hz = 48_000;
+    let fixture_frames = 5 * sample_rate_hz;
+    let options = Settings {
+        kind: FixtureKind::SteadyTone,
+        max_lag_frames: 63,
+        reported_latency_frames: delay,
+        sample_rate_hz,
+        input_end_frame: fixture_frames as usize,
+        tail_threshold: 0.01,
+        ..settings()
+    };
+    // Match the repository's 1 kHz, -18 dBFS, 5-second mono 24-bit PCM fixture.
+    let amplitude = 10f64.powf(-18.0 / 20.0);
+    let full_scale = f64::from((1 << 23) - 1);
+    let input: Vec<_> = (0..fixture_frames)
+        .map(|frame| {
+            let phase = std::f64::consts::TAU * 1_000.0 * f64::from(frame)
+                / f64::from(options.sample_rate_hz);
+            ((amplitude * phase.sin() * full_scale).round_ties_even() / full_scale) as f32
+        })
+        .collect();
+    let output = render_delay(
+        &input,
+        delay as usize,
+        options.max_lag_frames.max(delay) + 1,
+        identity,
+    );
+    let bypass = Bypass {
+        output: &input,
+        gain_offset_db: 0.0,
+    };
+    let report = measure(&input, &output, options, Some(bypass)).unwrap();
+    assert_eq!(report.latency.outcome, LatencyOutcome::NotApplicable);
+    assert_eq!(report.latency.measured_frames, None);
+    assert_eq!(report.latency.mismatch, None);
+    assert_eq!(report.latency.polarity, None);
+    assert_eq!(report.latency.confidence, None);
+    let json: serde_json::Value = serde_json::from_str(&report.json().unwrap()).unwrap();
+    assert_eq!(json["latency"]["outcome"]["status"], "not_applicable");
+    assert_eq!(json["latency"]["reason"], "periodic fixture");
+    let csv = report.csv();
+    assert!(csv.contains("latency_outcome,not_applicable,status"));
+    assert!(csv.contains("latency_reason,periodic fixture,text"));
+
+    assert_eq!(report.sanity.nan_samples, 0);
+    assert!(report.sanity.dc_offset_per_channel[0].unwrap().abs() < 1e-9);
+    assert_eq!(
+        report.tail,
+        Tail::Settled {
+            frames: delay as usize,
+            seconds: f64::from(delay) / f64::from(options.sample_rate_hz),
+        }
+    );
+    assert_eq!(
+        report.bypass.unwrap().residual_dbfs,
+        NullDb::NegativeInfinity
+    );
+}
+
+#[test]
+fn steady_tone_latency_is_not_applicable_when_delay_exceeds_search_range() {
+    assert_no_latency_for_steady_tone(64);
+}
+
+#[test]
+fn steady_tone_latency_is_not_applicable_when_delay_is_in_search_range() {
+    assert_no_latency_for_steady_tone(11);
+}
+
 #[test]
 fn correlation_reports_an_exact_tie_across_polarities() {
     let input = [1.0, 0.0];
