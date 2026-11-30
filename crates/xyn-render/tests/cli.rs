@@ -702,6 +702,46 @@ fn instrument_fades_automation_and_pre_fader_sends_use_the_render_graph() {
 }
 
 #[test]
+fn a_sampler_fade_out_ends_on_the_last_frame_despite_compensated_latency() {
+    let fixture = Fixture::new(256, 0.125);
+    export_wav(
+        &fixture.source,
+        WavOptions::new(RATE, 1, WavEncoding::Float32),
+        |wav| wav.write(&[0.25; 256]),
+    )
+    .unwrap();
+    let mut plan = json!({
+        "schemaVersion":1, "sampleRate":RATE, "lengthFrames":128,
+        "sources":{"sample":{"path":"source.wav","sha256":hash_file(&fixture.source).unwrap().to_string()}},
+        "tracks":[
+            {"id":"instrument","kind":"instrument",
+             "inserts":[{"kind":"delay","samples":32}],
+             "instrument":{
+                "zones":[{"source":"sample"}],
+                "events":[{"kind":"noteOn","tick":0,"channel":0,"key":60,"velocity":127}],
+                "fadeOut":{"frames":16,"curve":"linear"}
+             }}
+        ]
+    });
+    fixture.set_document(plan.clone());
+    ok(fixture.command(&["--format", "32"]));
+    let samples = render_pcm(&fixture.output);
+    let (frames, _) = samples.as_chunks::<2>();
+    assert_eq!(frames.len(), 128);
+    assert_eq!(frames[31], [0.0; 2]);
+    let sustained = frames[100];
+    assert!(sustained[0] > 0.0);
+    assert_eq!(frames[111], sustained);
+    assert!(frames[120][0] > 0.0 && frames[120][0] < sustained[0]);
+    assert_eq!(frames[127], [0.0; 2]);
+
+    // A fade longer than the audible span is refused.
+    plan["tracks"][0]["instrument"]["fadeOut"]["frames"] = json!(97);
+    fixture.set_document(plan);
+    fails(fixture.command(&["--format", "32"]), "fit the programme");
+}
+
+#[test]
 fn stem_replacement_refuses_a_separate_export_saved_inside_the_bundle() {
     let mut fixture = stem_fixture();
     let bundle = fixture.temp.path().join("bundle");

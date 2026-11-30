@@ -146,7 +146,10 @@ open in source frames. Envelope fields are `attackMs`, `holdMs`,
 `decayMs`, `sustain` and `releaseMs`. Instrument options are
 `voiceCount`, `interpolation` (`cubicHermite` or `linear`),
 `declickMs`, and `fadeIn` and `fadeOut`. The latter use ordinary
-clip fade settings at the programme boundaries.
+clip fade settings at the programme boundaries. With compensated
+latency the audible programme is `lengthFrames` less the master
+latency, so a fade-out reaches silence on the last exported frame and
+both fades must fit that span.
 
 ### Range, tail and stems
 
