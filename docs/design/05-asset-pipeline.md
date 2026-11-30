@@ -48,7 +48,7 @@ node design/preview/shot.js    # redraw the mockups with the new sprites
 | Script | Output | What it is |
 |---|---|---|
 | `step_sprites.py` | `steps@3x.png` | Six cells: unlit, lit and soft for the slate group, then for the bronze group. A rounded cap in a black socket with a small window that is white on the lit cells. 3 px of margin per cell for the shadow |
-| `fader_cap.py` | `fader_cap@3x.png` | One satin metal cap, 18 × 28, two finger ridges and a black index line. 5 px of margin |
+| `fader_cap.py` | `fader_cap@3x.png` | One satin metal cap, 18 × 28, two finger ridges and an index line in `color.cap.index`. 5 px of margin |
 | `knob_body.py` | `knob_body@3x.png` | One black knob body with no pointer, in a 48 px cell. The interface draws pointer and arc on top, so one image serves every value; it is scaled down for the 32 and 24 px knobs |
 | `led_sprites.py` | `leds@3x.png` | Four cells: off, on, solo, record. A domed lens in a dark bezel. 3 px of margin |
 | `key_sprites.py` | `keys@3x.png` | One octave of the piano-roll keyboard, C at the bottom, 72 wide and twelve rows tall. It tiles vertically and its black keys sit exactly on the grid's black rows |

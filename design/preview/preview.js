@@ -135,10 +135,12 @@ function trackHead(t, { cols = "is", size = "small", states = {} } = {}) {
   const f = t.flags || "", rows = SLOT_ROWS[size], mini = size === "mini", up = t.up && trk(t.up);
   const kids = TRACKS.filter((c) => c.up === t.num), lastKid = up && TRACKS.filter((c) => c.up === t.up).pop() === t;
   const source_ = t.kind === "inst" || t.kind === "audio";
+  // The meter fills the tag: the row less its bottom border and the gap above and below it (.trk .lvl).
+  const scale = tok(`size-track-row-${size}`) - 1 - (mini ? 6 : 8);
   const tag = `<div class="tag">${up || kids.length ? `<span class="band"></span>` : ""}
     <div class="r1">${kids.length ? `<span class="fold">▾</span>` : ""}<span class="num">${t.num}</span><span class="lbl nm">${t.name}</span>${mini ? led(f) : ""}</div>
     ${mini ? "" : `<div class="r2">${led(f)}${source_ ? `<span class="btn compact rec${f.includes("r") ? " on" : ""}">●</span><span class="btn compact mon${f.includes("i") || f.includes("r") ? " on" : ""}">${icon("audition", 10)}</span>` : ""}</div>`}
-    <div class="lvl">${meter(t.lv, Math.min(1, t.lv + 0.06), 28)}${meter(t.lv * 0.93, Math.min(1, t.lv + 0.03), 28)}</div></div>`;
+    <div class="lvl">${meter(t.lv, Math.min(1, t.lv + 0.06), scale)}${meter(t.lv * 0.93, Math.min(1, t.lv + 0.03), scale)}</div></div>`;
   const sends = t.sends || [];
   const ins = cols.includes("i") ? `<div class="col ins">${slots(t.fx, rows, { dots: mini, states })}</div>` : "";
   const snd = cols.includes("s") ? `<div class="col snd">${t.kind === "ret" || t.kind === "master" ? "" : sends.slice(0, mini ? 4 : rows).map((x) => send(x, mini)).join("") + (!mini && sends.length < rows ? socket() : "")}</div>` : "";

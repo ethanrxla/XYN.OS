@@ -2,7 +2,7 @@
 
     blender --background --python design/blender/fader_cap.py -- --scale 3 --out design/assets/skin
 
-A console-style cap in satin metal: two finger ridges and a black index line across the middle.
+A console-style cap in satin metal: two finger ridges and an index line across the middle in color.cap.index.
 Drawn at the token size (size.fader.capWidth x capHeight) times --scale, with PAD logical pixels of
 margin for the shadow.
 Writes fader_cap@<scale>x.png and fader_cap@<scale>x.json into --out.
@@ -39,7 +39,7 @@ def main():
         ridge = xyn.rounded_box("ridge", w - 4, ridge_h, 1.6, 1.6, rim=0.9, location=(0, y, 4.2))
         ridge.data.materials.append(metal)
     index = xyn.rounded_box("index", w - 2, 2.0, 0.1, 0.8, location=(0, 0, 4.36))
-    index.data.materials.append(xyn.black("index"))
+    index.data.materials.append(xyn.material("index", xyn.colour("color.cap.index"), roughness=1.0, specular=0.0))
 
     out = xyn.render_to(scene, args.out / f"fader_cap@{args.scale}x.png", alpha_floor=0.05)
     xyn.write_meta(args.out / f"fader_cap@{args.scale}x.json", image=out.name, scale=args.scale,

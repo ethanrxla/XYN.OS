@@ -96,7 +96,7 @@ A grey tool window. The strips are the playlist's tracks in the playlist's order
 
 ## Fader and meter
 
-- **Fader cap:** rendered (`fader_cap@3x.png`), 18 × 28: a satin metal cap with two finger ridges and a black index line across the middle, casting a shadow into the slot. It is the one light-coloured cap in the system, so the fader position reads at a glance.
+- **Fader cap:** rendered (`fader_cap@3x.png`), 18 × 28: a satin metal cap with two finger ridges and an index line across the middle in `color.cap.index`, casting a shadow into the slot. It is the one light-coloured cap in the system, so the fader position reads at a glance.
 - **Slot:** 4 px wide, in a sunk dark panel, with an amber fill from the bottom to the cap. 0 dB at 75% of travel, +6 at the top. Double-click resets; Shift for fine; the level field is editable.
 - **Meter:** two 4 px bars the height of the fader travel, 0 dB full scale at the top and 60 below at the foot. Green below −12, yellow to −3, amber to 0. A 1 px peak line holds 1.5 s; a red clip block latches until clicked. The number under a strip is its fader level; the selected meter in the mixer's left dock carries the scale and shows the selected strip's peak as a number.
 - The output meter in the top bar is the same thing laid on its side, next to a scope.

@@ -203,7 +203,10 @@ body { background: var(--xyn-color-bg-base); color: var(--xyn-color-text-primary
 .trk.bus .band { top: 21px; border-radius: 2px 2px 0 0; }
 .trk.last .band { bottom: 6px; border-radius: 0 0 2px 2px; }
 .trk .lvl { position: absolute; right: 5px; top: 4px; bottom: 4px; display: flex; gap: 1px; }
-.trk .lvl .meter { width: 3px; height: 100% !important; --lo: 80% !important; --hi: 95% !important; }
+/* The meter fills the tag. trackHead in preview.js gives it that height in pixels, because a meter's colours are
+   laid over its scale from the foot in pixels (--lo and --hi): given as a share of the bar instead, a quiet meter
+   ends in amber. check.js fails if the meter does not fill the tag or the colours are not where the scale puts them. */
+.trk .lvl .meter { width: 3px; }
 .trk.mini .lvl { top: 3px; bottom: 3px; }
 .trk .btn.compact { height: 14px; }
 .trk .mon { color: var(--xyn-color-text-secondary); }

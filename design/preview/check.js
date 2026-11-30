@@ -3,7 +3,8 @@
 // colour, light, selection and arm state in the playlist, the channel rack and the mixer, in the same order;
 // the selected track's plug-ins and sends have to be the same list wherever they are shown; and the floating
 // windows must not hide a track row or run off the 1920 x 1080 frame. The tracks close-up and the component sheet
-// are read too, because the wide strip is only drawn there. Exits 1 if anything fails.
+// are read too, because the wide strip is only drawn there. On all four pages a level meter has to turn yellow and
+// amber where its scale says, however high its bar stands. Exits 1 if anything fails.
 const { chromium } = require("playwright");
 const path = require("path");
 const { pathToFileURL } = require("url");
@@ -58,6 +59,21 @@ function oneTrack() {
   const names = (sel) => [...document.querySelectorAll(sel)].map((el) => el.textContent.trim());
   return { row: names("#v1 .ins .slot b"), wide: names("#v4 .chain.ins .slot b"),
     panel: [...document.querySelectorAll("#v5 .prow")].filter((l) => l.querySelector(".led")).map((l) => l.querySelector(".nm").textContent.trim()) };
+}
+
+// Runs in the page. Every level meter: how tall it is, how tall the space in a playlist tag it should fill is, and
+// where its bar turns yellow and then amber, in pixels above the foot. That is read from the colours the browser was
+// given to paint the bar with, so it is what the page draws, not what the page was built from.
+function meters() {
+  return [...document.querySelectorAll(".meter")].map((el) => {
+    const bar = el.querySelector("i"), style = getComputedStyle(bar), image = style.backgroundImage;
+    const tall = el.getBoundingClientRect().height, over = bar.getBoundingClientRect().height, tag = el.closest(".trk .lvl");
+    // The colours are painted over the bar from its foot. If a page paints them some other way this cannot read it.
+    const read = image.startsWith("linear-gradient(to top,") && style.backgroundSize === "auto";
+    const stops = [...image.matchAll(/(rgba?\([^)]*\)) ([\d.]+)(px|%)/g)].map(([, colour, at, unit]) => ({ colour, at: unit === "%" ? at / 100 * over : +at }));
+    const turns = stops.filter((stop, i) => i > 0 && stop.colour !== stops[i - 1].colour).map((stop) => stop.at);
+    return { tall, turns: read ? turns : [], room: tag ? tag.clientHeight : null };
+  });
 }
 
 (async () => {
@@ -120,6 +136,18 @@ function oneTrack() {
   const drawn = await Promise.all([frame, page, close, sheet].map((p) => p.evaluate(partSizes)));
   const each = (part) => [...new Set(drawn.flatMap((d) => d[part]))];
   check("a strip, a wide strip and the track panel are one size on every page", ["slim", "wide", "panel"].every((part) => each(part).length === 1), ["slim", "wide", "panel"].map((part) => each(part).join(" and ")).join(", "));
+
+  // A meter's colours belong to its scale, 60 dB from foot to top: yellow starts 12 dB below the top and amber 3 dB
+  // below, which is 80% and 95% of the meter's height however high its bar stands. Half a pixel of give for rounding.
+  const bars = (await Promise.all([frame, page, close, sheet].map((p) => p.evaluate(meters)))).flat();
+  const near = (a, b) => Math.abs(a - b) <= 0.5;
+  const off = bars.filter((m) => m.turns.length !== 2 || !near(m.turns[0], 0.8 * m.tall) || !near(m.turns[1], 0.95 * m.tall));
+  check("every meter turns yellow at 80% of its scale and amber at 95%", bars.length > 0 && off.length === 0,
+    `${bars.length} meters, ${[...new Set(bars.map((m) => m.tall))].sort((a, b) => a - b).join(", ")} px tall`
+    + (off.length ? `; ${off.length} are off, the first of them ${off[0].tall} px tall and turning at ${off[0].turns.map((at) => at.toFixed(1)).join(" and ") || "nowhere this can read"}` : ""));
+  const loose = bars.filter((m) => m.room !== null && m.tall !== m.room);
+  check("every playlist meter fills its tag", bars.some((m) => m.room !== null) && loose.length === 0,
+    `${bars.filter((m) => m.room !== null).length} meters` + (loose.length ? `; ${loose.length} do not, the first of them ${loose[0].tall} px in ${loose[0].room}` : ""));
 
   await browser.close();
   console.log(failed ? `${failed} check(s) failed` : "all checks passed");
