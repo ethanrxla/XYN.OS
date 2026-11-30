@@ -1,0 +1,686 @@
+//! D06 toolkit spike: the mixer's strips in Iced.
+//!
+//! The strips are one canvas that draws the shared list of shapes (`xyn_spike_shell_core::paint`). The part that
+//! does not move is kept in canvas caches and drawn again only when the mixer changes. The meters are drawn
+//! every frame. The bar over the strips is made of Iced's own widgets.
+//!
+//! Iced draws what a layer holds in a fixed order: its shapes, then its pictures, then its text, whatever order
+//! they were added in, and every frame of a canvas goes into the same layer. A mark that lies on a picture (the
+//! sign on a key, the pointer on a rendered knob) therefore needs a layer above the picture's. So the list is
+//! sorted into layers, each layer is a canvas of its own, and the canvases are stacked, with the meters on top.
+//!
+//! `XYN_SPIKE_ANIMATE=1` moves the meters, sixty times a second. Every sixty frames a line on stderr says how
+//! many have been drawn.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::f32::consts::FRAC_PI_2;
+use std::time::{Duration, Instant};
+
+use iced::widget::canvas::{self, Canvas, Frame, Geometry, LineCap, LineJoin, Path, Stroke, path};
+use iced::widget::text::{LineHeight, Shaping};
+use iced::widget::{Stack, button, column, container, image, row, space, text};
+use iced::{
+    Background, Border, Color, Element, Event, Font, Length, Point, Radians, Rectangle, Renderer,
+    Size, Theme, Vector, alignment, font, mouse, window,
+};
+use xyn_spike_shell_core::mixer::Mixer;
+use xyn_spike_shell_core::paint::{Anchor, Colour, Design, Face, Hit, Layout, Shape, Sheet};
+
+const BAR: f32 = 28.0;
+const FRAME: Duration = Duration::from_micros(16_667);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Message {
+    /// A fader was taken hold of, at this position.
+    Grabbed(usize, f32),
+    Moved(f32),
+    Released,
+    Arm(usize),
+    Select(usize),
+    Undo,
+}
+
+struct Shell {
+    mixer: Mixer,
+    layout: Layout,
+    sprites: HashMap<(Sheet, u32), image::Handle>,
+    /// The part that does not move, cut into layers, and a cache for each layer.
+    layers: Vec<Vec<Shape>>,
+    caches: Vec<canvas::Cache>,
+    /// The strip whose fader is held, and the number of its drag.
+    held: Option<(usize, u64)>,
+    animate: bool,
+    started: Instant,
+    frames: Cell<u64>,
+}
+
+impl std::fmt::Debug for Shell {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("Shell")
+            .field("mixer", &self.mixer)
+            .finish_non_exhaustive()
+    }
+}
+
+fn colour(colour: Colour) -> Color {
+    Color::from_rgba8(colour.r, colour.g, colour.b, f32::from(colour.a) / 255.0)
+}
+
+fn face(face: Face) -> Font {
+    Font {
+        family: font::Family::Name(face.family()),
+        weight: match face.weight() {
+            700 => font::Weight::Bold,
+            600 => font::Weight::Semibold,
+            _ => font::Weight::Normal,
+        },
+        ..Font::DEFAULT
+    }
+}
+
+/// The font files the strips need. A cut that is not on this machine is left out, and says so.
+fn fonts() -> Vec<Vec<u8>> {
+    Face::ALL
+        .into_iter()
+        .filter_map(|face| face.bytes().map_err(|why| eprintln!("{why}")).ok())
+        .collect()
+}
+
+impl Shell {
+    fn new() -> Self {
+        let mixer = Mixer::demo();
+        let layout = Layout::of(&mixer);
+        // Every cell of every sheet, cut once. A canvas draws a whole image, so each cell is an image of its own.
+        let mut sprites = HashMap::new();
+        for sheet in Sheet::ALL {
+            let (wide, high) = sheet.size();
+            let side = match sheet {
+                Sheet::Lights | Sheet::Keys => high,
+                Sheet::FaderCap | Sheet::KnobBody => wide,
+            };
+            for left in (0..wide).step_by(side as usize) {
+                let from = xyn_spike_shell_core::paint::Rect::new(
+                    left as f32,
+                    0.0,
+                    side as f32,
+                    high as f32,
+                );
+                let (cut_wide, cut_high, pixels) = sheet.cut(&from);
+                sprites.insert(
+                    (sheet, left),
+                    image::Handle::from_rgba(cut_wide, cut_high, pixels),
+                );
+            }
+        }
+        let mut shell = Self {
+            mixer,
+            layout,
+            sprites,
+            layers: Vec::new(),
+            caches: Vec::new(),
+            held: None,
+            animate: std::env::var_os("XYN_SPIKE_ANIMATE").is_some(),
+            started: Instant::now(),
+            frames: Cell::new(0),
+        };
+        shell.relayer();
+        shell
+    }
+
+    /// Sorts the still part into layers again, after the mixer changed. A shape goes one layer above whatever
+    /// lies under it that Iced would draw after it: a shape on a picture or on text, a picture on text.
+    fn relayer(&mut self) {
+        let rank = |shape: &Shape| match shape {
+            Shape::Sprite { .. } => 1,
+            Shape::Text { .. } => 2,
+            _ => 0,
+        };
+        let shapes = self.layout.still(&self.mixer);
+        let reaches: Vec<[f32; 4]> = shapes.iter().map(reach).collect();
+        let mut on: Vec<usize> = Vec::with_capacity(shapes.len());
+        for (index, shape) in shapes.iter().enumerate() {
+            let [left, top, right, bottom] = reaches[index];
+            let layer = (0..index)
+                .filter(|&under| {
+                    let [l, t, r, b] = reaches[under];
+                    l < right && left < r && t < bottom && top < b
+                })
+                .map(|under| on[under] + usize::from(rank(&shapes[under]) > rank(shape)))
+                .max()
+                .unwrap_or(0);
+            on.push(layer);
+        }
+        let count = on.iter().max().map_or(0, |top| top + 1);
+        self.layers = vec![Vec::new(); count];
+        for (shape, layer) in shapes.into_iter().zip(on) {
+            self.layers[layer].push(shape);
+        }
+        self.caches.resize_with(count, canvas::Cache::new);
+        for cache in &self.caches {
+            cache.clear();
+        }
+    }
+
+    fn update(&mut self, message: Message) {
+        // What the session refuses stays as it was, and the bar says why (`Mixer::status`).
+        let _ = match message {
+            Message::Grabbed(index, position) => {
+                let drag = self.mixer.begin_drag();
+                self.held = Some((index, drag));
+                self.mixer.set_fader(index, position, Some(drag))
+            }
+            Message::Moved(position) => match self.held {
+                Some((index, drag)) => self.mixer.set_fader(index, position, Some(drag)),
+                None => Ok(()),
+            },
+            Message::Released => {
+                self.held = None;
+                Ok(())
+            }
+            Message::Arm(index) => self.mixer.toggle_arm(index),
+            Message::Select(index) => {
+                self.mixer.select(index);
+                Ok(())
+            }
+            Message::Undo => self.mixer.undo(),
+        };
+        self.relayer();
+    }
+
+    fn strips(&self) -> Element<'_, Message> {
+        let (wide, high) = self.layout.size();
+        let part = |layer: Option<usize>| {
+            Canvas::new(Strips { shell: self, layer })
+                .width(Length::Fixed(wide))
+                .height(Length::Fixed(high))
+        };
+        let mut stacked = Stack::new();
+        for layer in 0..self.layers.len() {
+            stacked = stacked.push(part(Some(layer)));
+        }
+        stacked.push(part(None)).into()
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let design = Design::get();
+        let ground = colour(design.raised);
+        let bar = row![
+            text(self.mixer.title())
+                .font(face(Face::Label600))
+                .size(13)
+                .color(colour(design.text)),
+            space::horizontal(),
+            text(self.mixer.status())
+                .font(face(Face::Label600))
+                .size(12)
+                .color(colour(design.text_secondary)),
+            button(text("Undo").font(face(Face::Label600)).size(12))
+                .padding([2, 8])
+                .on_press(Message::Undo)
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(colour(
+                        if status == button::Status::Pressed {
+                            design.well
+                        } else {
+                            design.control
+                        }
+                    ))),
+                    text_color: colour(design.text),
+                    border: Border {
+                        color: colour(design.border),
+                        width: 1.0,
+                        radius: 3.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+        ]
+        .spacing(8)
+        .align_y(alignment::Vertical::Center);
+        column![
+            container(bar)
+                .padding([0, 8])
+                .height(Length::Fixed(BAR))
+                .width(Length::Fill)
+                .align_y(alignment::Vertical::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(ground)),
+                    ..container::Style::default()
+                }),
+            self.strips(),
+        ]
+        .into()
+    }
+
+    fn paint(&self, frame: &mut Frame, shapes: &[Shape]) {
+        for shape in shapes {
+            match shape {
+                Shape::Fill {
+                    rect,
+                    radius,
+                    colour: ink,
+                } => {
+                    let (corner, size) = (Point::new(rect.x, rect.y), Size::new(rect.w, rect.h));
+                    if *radius == 0.0 {
+                        frame.fill_rectangle(corner, size, colour(*ink));
+                    } else {
+                        frame.fill(
+                            &Path::rounded_rectangle(corner, size, (*radius).into()),
+                            colour(*ink),
+                        );
+                    }
+                }
+                Shape::Sprite { sheet, from, to } => {
+                    if let Some(cell) = self.sprites.get(&(*sheet, from.x as u32)) {
+                        frame.draw_image(
+                            Rectangle::new(Point::new(to.x, to.y), Size::new(to.w, to.h)),
+                            canvas::Image::new(cell.clone()),
+                        );
+                    }
+                }
+                Shape::Text {
+                    text,
+                    face: cut,
+                    size,
+                    colour: ink,
+                    at,
+                    anchor,
+                    up,
+                } => {
+                    let words = canvas::Text {
+                        content: text.clone(),
+                        position: Point::ORIGIN,
+                        max_width: f32::INFINITY,
+                        color: colour(*ink),
+                        size: (*size).into(),
+                        line_height: LineHeight::default(),
+                        font: face(*cut),
+                        align_x: match anchor {
+                            Anchor::Middle => iced::widget::text::Alignment::Center,
+                            Anchor::End => iced::widget::text::Alignment::Right,
+                        },
+                        align_y: alignment::Vertical::Center,
+                        shaping: Shaping::Basic,
+                    };
+                    frame.with_save(|frame| {
+                        frame.translate(Vector::new(at.0, at.1));
+                        if *up {
+                            frame.rotate(Radians(-FRAC_PI_2));
+                        }
+                        frame.fill_text(words);
+                    });
+                }
+                Shape::Line {
+                    points,
+                    width,
+                    colour: ink,
+                } => {
+                    let line = Path::new(|line| {
+                        for (index, &(x, y)) in points.iter().enumerate() {
+                            if index == 0 {
+                                line.move_to(Point::new(x, y));
+                            } else {
+                                line.line_to(Point::new(x, y));
+                            }
+                        }
+                    });
+                    frame.stroke(&line, round(*width, *ink));
+                }
+                Shape::Arc {
+                    centre,
+                    radius,
+                    from,
+                    to,
+                    width,
+                    colour: ink,
+                } => {
+                    let arc = Path::new(|arc| {
+                        arc.arc(path::Arc {
+                            center: Point::new(centre.0, centre.1),
+                            radius: *radius,
+                            start_angle: Radians((from - 90.0).to_radians()),
+                            end_angle: Radians((to - 90.0).to_radians()),
+                        });
+                    });
+                    frame.stroke(&arc, round(*width, *ink));
+                }
+                Shape::Disc {
+                    centre,
+                    radius,
+                    colour: ink,
+                } => frame.fill(
+                    &Path::circle(Point::new(centre.0, centre.1), *radius),
+                    colour(*ink),
+                ),
+                Shape::Triangle {
+                    points,
+                    colour: ink,
+                } => {
+                    let triangle = Path::new(|triangle| {
+                        triangle.move_to(Point::new(points[0].0, points[0].1));
+                        triangle.line_to(Point::new(points[1].0, points[1].1));
+                        triangle.line_to(Point::new(points[2].0, points[2].1));
+                        triangle.close();
+                    });
+                    frame.fill(&triangle, colour(*ink));
+                }
+            }
+        }
+    }
+}
+
+fn round(width: f32, ink: Colour) -> Stroke<'static> {
+    Stroke::default()
+        .with_color(colour(ink))
+        .with_width(width)
+        .with_line_cap(LineCap::Round)
+        .with_line_join(LineJoin::Round)
+}
+
+/// The box a shape covers, for sorting into layers. A picture counts without the clear margin its sheet leaves
+/// around a key, a light or a fader cap, so that a margin reaching over the next strip does not lift that strip.
+fn reach(shape: &Shape) -> [f32; 4] {
+    let around = |points: &[(f32, f32)], by: f32| {
+        let mut reach = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for &(x, y) in points {
+            reach = [
+                reach[0].min(x),
+                reach[1].min(y),
+                reach[2].max(x),
+                reach[3].max(y),
+            ];
+        }
+        [reach[0] - by, reach[1] - by, reach[2] + by, reach[3] + by]
+    };
+    match shape {
+        Shape::Fill { rect, .. } => [rect.x, rect.y, rect.x + rect.w, rect.y + rect.h],
+        Shape::Sprite { sheet, to, .. } => {
+            let margin = match sheet {
+                Sheet::Lights => 3.0,
+                Sheet::Keys => 4.0,
+                Sheet::FaderCap => 5.0,
+                Sheet::KnobBody => 0.0,
+            };
+            [
+                to.x + margin,
+                to.y + margin,
+                to.x + to.w - margin,
+                to.y + to.h - margin,
+            ]
+        }
+        Shape::Text {
+            text,
+            size,
+            at,
+            anchor,
+            up,
+            ..
+        } => {
+            // No letter of these fonts is wider than five eighths of its size.
+            let (long, half) = (text.chars().count() as f32 * size * 0.62, size * 0.7);
+            match (up, anchor) {
+                (true, _) => [at.0 - half, at.1, at.0 + half, at.1 + long],
+                (false, Anchor::Middle) => [
+                    at.0 - long / 2.0,
+                    at.1 - half,
+                    at.0 + long / 2.0,
+                    at.1 + half,
+                ],
+                (false, Anchor::End) => [at.0 - long, at.1 - half, at.0, at.1 + half],
+            }
+        }
+        Shape::Line { points, width, .. } => around(points, *width),
+        Shape::Arc {
+            centre,
+            radius,
+            width,
+            ..
+        } => around(&[*centre], radius + width),
+        Shape::Disc { centre, radius, .. } => around(&[*centre], *radius),
+        Shape::Triangle { points, .. } => around(points, 0.0),
+    }
+}
+
+/// One canvas of the stack: a layer of the still part, or with no layer the meters, which lie on top and take
+/// the pointer. Its own state is whether a fader is held, so that it knows to follow the pointer.
+#[derive(Debug)]
+struct Strips<'a> {
+    shell: &'a Shell,
+    layer: Option<usize>,
+}
+
+impl canvas::Program<Message> for Strips<'_> {
+    type State = bool;
+
+    fn update(
+        &self,
+        held: &mut bool,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        let shell = self.shell;
+        if self.layer.is_some() {
+            return None;
+        }
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let at = cursor.position_in(bounds)?;
+                let message = match shell.layout.hit(&shell.mixer, at.x, at.y)? {
+                    Hit::Fader(index) => {
+                        *held = true;
+                        Message::Grabbed(index, shell.layout.fader_at(at.y))
+                    }
+                    Hit::Arm(index) => Message::Arm(index),
+                    Hit::Select(index) => Message::Select(index),
+                };
+                Some(canvas::Action::publish(message).and_capture())
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if *held => {
+                let at = cursor.position()?;
+                let position = shell.layout.fader_at(at.y - bounds.y);
+                Some(canvas::Action::publish(Message::Moved(position)).and_capture())
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if *held => {
+                *held = false;
+                Some(canvas::Action::publish(Message::Released))
+            }
+            Event::Window(window::Event::RedrawRequested(now)) if shell.animate => {
+                Some(canvas::Action::request_redraw_at(*now + FRAME))
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        _held: &bool,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let shell = self.shell;
+        if let Some(layer) = self.layer {
+            let cache = &shell.caches[layer];
+            return vec![cache.draw(renderer, bounds.size(), |frame| {
+                shell.paint(frame, &shell.layers[layer]);
+            })];
+        }
+        let clock = shell.animate.then(|| shell.started.elapsed().as_secs_f32());
+        let mut moving = Frame::new(renderer, bounds.size());
+        shell.paint(&mut moving, &shell.layout.meters(&shell.mixer, clock));
+        let frames = shell.frames.get() + 1;
+        shell.frames.set(frames);
+        if frames.is_multiple_of(60) {
+            eprintln!(
+                "frames {frames} after {:.2} s",
+                shell.started.elapsed().as_secs_f32()
+            );
+        }
+        vec![moving.into_geometry()]
+    }
+}
+
+fn theme() -> Theme {
+    let design = Design::get();
+    Theme::custom(
+        "Xyn",
+        iced::theme::Palette {
+            background: colour(design.base),
+            text: colour(design.text),
+            primary: colour(design.accent),
+            success: colour(design.play),
+            warning: colour(design.meter_mid),
+            danger: colour(design.record),
+        },
+    )
+}
+
+fn main() -> iced::Result {
+    let (wide, high) = Layout::of(&Mixer::demo()).size();
+    let mut app = iced::application(Shell::new, Shell::update, Shell::view)
+        .title("Xyn mixer, Iced")
+        .theme(|_: &Shell| theme())
+        .window_size(Size::new(wide, high + BAR))
+        .resizable(false);
+    for file in fonts() {
+        app = app.font(file);
+    }
+    app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use iced_test::Simulator;
+
+    use super::*;
+
+    fn settings() -> iced::Settings {
+        iced::Settings {
+            fonts: fonts().into_iter().map(Into::into).collect(),
+            ..iced::Settings::default()
+        }
+    }
+
+    fn press() -> Option<Event> {
+        Some(Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        )))
+    }
+
+    fn release() -> Option<Event> {
+        Some(Event::Mouse(mouse::Event::ButtonReleased(
+            mouse::Button::Left,
+        )))
+    }
+
+    /// Moves the pointer over the strips as a window would, with a press or a release at each stop if one is
+    /// given, and then hands what the canvas published to the shell.
+    fn act(shell: &mut Shell, stops: &[(f32, f32, Option<Event>)]) -> Vec<Message> {
+        let (wide, high) = shell.layout.size();
+        let mut ui = Simulator::with_size(settings(), Size::new(wide, high), shell.strips());
+        for (x, y, event) in stops {
+            let at = Point::new(*x, *y);
+            ui.point_at(at);
+            let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+            let _ = ui.simulate(std::iter::once(moved).chain(event.clone()));
+        }
+        let sent: Vec<Message> = ui.into_messages().collect();
+        for message in &sent {
+            shell.update(*message);
+        }
+        sent
+    }
+
+    #[test]
+    fn a_press_on_a_strip_does_what_the_service_can_do_and_nothing_else() {
+        let mut shell = Shell::new();
+        // The arm key of Kick, the third strip (its column is at 112).
+        assert!(!shell.mixer.strips()[2].held.armed);
+        assert_eq!(
+            act(&mut shell, &[(121.0, 331.0, press())]),
+            [Message::Arm(2)]
+        );
+        assert!(shell.mixer.strips()[2].held.armed);
+        assert!(shell.mixer.reported().expect("the session reports")[2].armed);
+        // Its name selects it.
+        assert_eq!(
+            act(&mut shell, &[(130.0, 40.0, press())]),
+            [Message::Select(2)]
+        );
+        assert_eq!(shell.mixer.selected(), 2);
+        // Its light, its knobs, its phase key and its effects key are pictures: a press publishes nothing.
+        for (x, y) in [
+            (130.0, 82.0),
+            (130.0, 100.0),
+            (130.0, 126.0),
+            (121.0, 145.0),
+            (139.0, 331.0),
+        ] {
+            assert_eq!(act(&mut shell, &[(x, y, press())]), [], "at {x}, {y}");
+        }
+        // Moving the pointer with nothing held publishes nothing either.
+        assert_eq!(
+            act(&mut shell, &[(124.0, 200.0, None), (124.0, 260.0, None)]),
+            []
+        );
+    }
+
+    #[test]
+    fn a_drag_of_a_fader_follows_the_pointer_and_is_one_step_for_undo() {
+        let mut shell = Shell::new();
+        // Kick's fader: taken at the top of its travel, pulled to the middle and past the foot, then let go.
+        let sent = act(
+            &mut shell,
+            &[
+                (124.0, 171.0, press()),
+                (124.0, 231.0, None),
+                (300.0, 400.0, None),
+                (124.0, 231.0, release()),
+            ],
+        );
+        assert_eq!(
+            sent,
+            [
+                Message::Grabbed(2, 1.0),
+                Message::Moved(0.5),
+                Message::Moved(0.0),
+                Message::Moved(0.5),
+                Message::Released
+            ]
+        );
+        assert_eq!(shell.mixer.strips()[2].held.gain_db, -6.0);
+        assert_eq!(
+            shell.mixer.reported().expect("the session reports")[2].gain_db,
+            -6.0
+        );
+        assert_eq!(shell.held, None);
+        // One undo puts it back where the demo had it.
+        shell.update(Message::Undo);
+        let back = shell.mixer.strips()[2].held.gain_db;
+        assert!((back - -0.72).abs() < 1e-4, "{back}");
+    }
+
+    #[test]
+    fn the_strips_are_drawn_and_the_picture_is_kept() {
+        let shell = Shell::new();
+        let (wide, high) = shell.layout.size();
+        let mut ui = Simulator::with_size(settings(), Size::new(wide, high), shell.strips());
+        let shot = ui.snapshot(&theme()).expect("the strips are drawn");
+        // The picture goes beside the build, for the measure against the mockup (tools/measure.py).
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/shots");
+        for old in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if old.file_name().to_string_lossy().starts_with("iced-strips") {
+                std::fs::remove_file(old.path()).expect("the old picture can be removed");
+            }
+        }
+        assert!(
+            shot.matches_image(folder.join("iced-strips"))
+                .expect("the picture is written")
+        );
+        assert!(shell.frames.get() >= 1);
+        // Two layers: the strips, and the marks that lie on their pictures.
+        assert_eq!(shell.layers.len(), 2);
+    }
+}
