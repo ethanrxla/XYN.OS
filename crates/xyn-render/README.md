@@ -104,7 +104,8 @@ files up to 4 KiB under the directory lock. A rejection can replace an
 owned report, and the next successful render clears it, including a
 render accepted with `--allow-clip`. Other files at the rejected report
 path are preserved and cause a path conflict for rejected renders.
-are each published by atomic rename, with the WAV published last.
+The successful report and WAV each use atomic rename, with the WAV
+published last.
 Concurrent CLI publications in one output directory are serialized.
 
 ### Sampler instrument tracks
