@@ -27,6 +27,8 @@ A rendered control costs something: it has to be rendered again when its size or
 
 The 5070 is far more than these jobs need. Each sprite is a few hundred pixels across, and a 4K wallpaper fits easily in 12 GB of video memory. No render time for that card is quoted here because none has been measured on it. On a four-core cloud CPU each of the six sprites took between 1.4 and 7.7 seconds to render at 3x and 192 samples.
 
+The hand and coins in 3D ([10](10-hand-relief.md)) is the first job here that is slow without the card. On the same CPU its still took 192 seconds and its close-up 366, at 1920 × 1080 and 128 samples. An animation is many such pictures: ten seconds at 30 frames a second is 300 of them, which at those times is 16 to 30 hours on that CPU.
+
 ## Where it runs
 
 Render on the **host that owns the GPU** (Windows or Pop!_OS), not inside the VirtualBox guest; the guest has no access to the card. The scripts only read the repo and write PNG and JSON files. They write to `build/design/` (git-ignored) unless told otherwise; pass `--out design/assets/skin` to replace the committed sprites. The sprites are committed so the OS build never needs Blender or a GPU.
@@ -55,6 +57,7 @@ node design/preview/shot.js    # redraw the mockups with the new sprites
 | `button_sprites.py` | `buttons@3x.png` | Four cells of the 28 px transport cap: up, down, playing (green), recording (red). 3 px of margin |
 | `knob_filmstrip.py` | `knob_<size>.png` | A fully rendered knob with its own pointer, 64 frames stacked top to bottom. For plugin faceplates, where the knob is the artwork |
 | `wallpaper.py` | `xyn_wallpaper_<w>x<h>.png` | An original step-sequencer landscape. `--seed` changes the pattern. Dark on purpose so panels read on top of it |
+| `hand_relief.py` | `hand_relief_<view>.png` | The founder's hand-and-coins drawing stood up as a relief, in three views: `still`, `close` and `flat`. See [10](10-hand-relief.md) |
 | `xyn_common.py` | | Shared helpers: token colours and sizes, GPU selection, the rounded-slab mesh, the black socket ring, the sprite-sheet scene and its lights, shadow clean-up |
 
 Each sprite has a JSON file beside it with the cell size, the margin and the order of the states.
@@ -129,7 +132,7 @@ Rules for generated images:
 ## Suggested order of work
 
 1. Accept or change the look (what is [still open](README.md#still-open)).
-2. Run the six sprite scripts on the 5070, confirm the device line says OptiX, and compare the result with the committed sprites. They should match apart from noise.
+2. Run the six sprite scripts on the 5070, confirm the device line says OptiX, and compare the result with the committed sprites. They should match apart from noise. Then run `hand_relief.py` with `--view still` and note the time; the CPU figure to beat is 192 seconds.
 3. Apply `XynDark.colors` in the VM and look at it on real Plasma.
 4. Push the materials and models further, one sprite at a time, starting with the step caps.
 5. When the GUI toolkit spike picks Iced or egui, generate a Rust token module and build the step button, the light, the knob and the fader first, each with its sprite and its vector fallback.

@@ -1,6 +1,6 @@
 # 09 — Hand and coins
 
-**Status:** first draft (2026-11-29). The founder has chosen its colouring; the rest is proposed. The founder's drawing of an open hand holding three coins, traced into curves so it can be scaled, recoloured, built in 3D and animated for the boot screen. This document covers the traced picture, the files it comes in, the colouring the founder chose for Xyn.OS and how the trace was checked. The 3D build and the boot animation are later documents; neither exists yet.
+**Status:** first draft (2026-11-29). The founder has chosen its colouring; the rest is proposed. The founder's drawing of an open hand holding three coins, traced into curves so it can be scaled, recoloured, built in 3D and animated for the boot screen. This document covers the traced picture, the files it comes in, the colouring the founder chose for Xyn.OS and how the trace was checked. The 3D build is [10](10-hand-relief.md). The boot animation is a later document and does not exist yet.
 
 ![Hand and coins sheet](../../design/preview/hand.png)
 
@@ -95,10 +95,8 @@ Measured contrast: lines on the hand 6.6 to 1, on the cuff 9.0 and on the ground
 
 ## What it is for
 
-Planned, not built:
-
-- **3D.** Each layer becomes a part: the hand and cuff as low relief, the lines raised on them, each coin a disc that can lift, turn and catch light. Blender reads the file as it is (see the evidence).
-- **Boot screen.** Lines first, the coins light, the fills come up, and the picture resolves into the logo, whose amber dot lights last.
+- **3D.** Built, as a first draft: [10](10-hand-relief.md). Each layer is a part: the hand and cuff are low relief, the lines are raised on them, and each coin is a disc that leans on the one beneath it and catches light. The coins cannot lift or turn yet (see point 2 under [still open](#still-open)).
+- **Boot screen.** Planned, not built. Lines first, the coins light, the fills come up, and the picture resolves into the logo, whose amber dot lights last.
 
 ## Rebuild
 
@@ -149,11 +147,11 @@ Other evidence:
 - Second renderer: the three picture files were drawn at four times their size in Chromium and in CairoSVG. Brought down to the picture's size the two differ by 0.10 to 0.16 of 255 on average and by 21 at the worst pixel; at four times, at most 0.001% of pixels differ by more than a quarter of full brightness.
 - Blender 5.3 (the `bpy` module) imports `hand-coins.svg` in 1.4 s as five curve objects named after the layers, with 546 closed splines, 23,390 points and each layer's colour as its material.
 - `design/preview/hand.png` is rendered with headless Chromium from the committed files.
-- **Not** tested: Qt's SVG renderer in a Plasma session, Inkscape, or print. The chosen colours have not been seen on a real boot screen. Nothing here is wired into the OS, and the 3D build does not exist yet.
+- **Not** tested: Qt's SVG renderer in a Plasma session, Inkscape, or print. The chosen colours have not been seen on a real boot screen. Nothing here is wired into the OS.
 - The check leaves out the picture's last column and last row (1,463 pixels), because the tool does not read them.
 
 ## Still open
 
 1. **Its licence here.** The founder says the picture is his team's own work. Whether it carries this repository's licence or is reserved as the project's mark is undecided, like the logo's ([07](07-brand.md#still-open)).
-2. **What the picture does not show.** The parts of the two back coins that the coin in front hides, the sleeve past the right edge and the fingertips past the bottom. A 3D scene that lifts a coin or pulls the camera back has to draw those new, and that is new artwork for him to approve.
+2. **What the picture does not show.** The parts of the two back coins that the coin in front hides, the sleeve past the right edge and the fingertips past the bottom. A 3D scene that lifts a coin or pulls the camera back has to draw those new, and that is new artwork for him to approve. The relief in [10](10-hand-relief.md) shows only what the picture shows.
 3. **Small sizes.** Under about 160 px tall the hatching closes up. A simplified drawing for small sizes has not been made and may not be needed.
