@@ -325,7 +325,7 @@ fn scenes_are_saved_and_migrated_separately_from_launch_state() {
     assert_eq!(model["scenes"][SECOND]["name"], "Stop");
     let mut legacy: Value =
         serde_json::from_slice(&std::fs::read(dir.join("session.json")).unwrap()).unwrap();
-    assert_eq!(legacy["schemaVersion"], 11);
+    assert_eq!(legacy["schemaVersion"], 12);
     legacy["schemaVersion"] = 8.into();
     let fields = legacy["project"].as_object_mut().unwrap();
     fields.remove("scenes");
@@ -633,4 +633,128 @@ fn capture_preserves_launched_fade_anchors_in_journal_and_after_trim() {
     );
     drop(reopened);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn timeline_edits_round_trip_and_seek_to_a_marker() {
+    let dir = std::env::temp_dir().join(format!("xyn-markers-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut session =
+        setup(Engine::default()).with_project_store(RootedProjectStore::new(&dir).unwrap());
+    apply(
+        &mut session,
+        "save-legacy",
+        "project.save",
+        json!({"path":"song.json"}),
+    );
+    let checkpoint = dir.join("song.json");
+    let mut legacy: Value = serde_json::from_slice(&std::fs::read(&checkpoint).unwrap()).unwrap();
+    legacy["schemaVersion"] = 11.into();
+    std::fs::write(&checkpoint, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    apply(
+        &mut session,
+        "legacy",
+        "project.open",
+        json!({"path":"song.json"}),
+    );
+    for (id, route, args) in [
+        (
+            "set",
+            "loop.set",
+            json!({"startTick":100,"endTick":400,"enabled":true}),
+        ),
+        ("clear", "loop.clear", json!({})),
+        ("undo-clear", "project.undo", json!({})),
+        (
+            "one",
+            "marker.add",
+            json!({"markerId":SCENE,"tick":300,"name":"Later"}),
+        ),
+        (
+            "two",
+            "marker.add",
+            json!({"markerId":SECOND,"tick":100,"name":"Early"}),
+        ),
+        (
+            "rename",
+            "marker.rename",
+            json!({"markerId":SCENE,"name":"Verse"}),
+        ),
+        ("move", "marker.move", json!({"markerId":SCENE,"tick":80})),
+        ("remove", "marker.remove", json!({"markerId":SECOND})),
+        ("undo", "project.undo", json!({})),
+        ("redo", "project.redo", json!({})),
+        ("undo-again", "project.undo", json!({})),
+    ] {
+        apply(&mut session, id, route, args);
+    }
+    assert_eq!(
+        apply(
+            &mut session,
+            "seek-marker",
+            "transport.seek",
+            json!({"markerId":SCENE})
+        )["positionTicks"],
+        80
+    );
+    let model = apply(&mut session, "model", "project.get", json!({}));
+    assert_eq!(model["loop"]["enabled"], true);
+    assert_eq!(model["markers"][0]["name"], "Verse");
+    assert_eq!(model["markers"][1]["tick"], 100);
+    apply(
+        &mut session,
+        "save",
+        "project.save",
+        json!({"path":"song.json"}),
+    );
+    drop(session);
+    let mut session =
+        Session::new(Engine::default()).with_project_store(RootedProjectStore::new(&dir).unwrap());
+    apply(
+        &mut session,
+        "reopen",
+        "project.open",
+        json!({"path":"song.json"}),
+    );
+    let reopened = apply(&mut session, "model", "project.get", json!({}));
+    assert_eq!(reopened["markers"], model["markers"]);
+    assert_eq!(reopened["loop"], model["loop"]);
+    drop(session);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn meter_bars_count_across_meter_changes_and_keep_fixed_bar() {
+    let mut session = setup(Engine::default());
+    apply(
+        &mut session,
+        "map",
+        "tempoMap.set",
+        json!({"points":[
+            {"tick":0,"microsPerQuarter":500000,"numerator":4,"denominator":4},
+            {"tick":6720,"microsPerQuarter":600000,"numerator":4,"denominator":4}
+        ]}),
+    );
+    apply(
+        &mut session,
+        "meter",
+        "tempoMap.setMeter",
+        json!({"tick":0,"numerator":7,"denominator":8}),
+    );
+    apply(
+        &mut session,
+        "meter-clip",
+        "clip.place",
+        json!({"trackId":TRACK,"patternId":PATTERN,"clipId":CAPTURE,"barInMeter":3}),
+    );
+    apply(
+        &mut session,
+        "fixed-clip",
+        "clip.place",
+        json!({"trackId":SIDE,"patternId":PATTERN,"clipId":SECOND,"bar":3}),
+    );
+    let model = apply(&mut session, "model", "project.get", json!({}));
+    assert_eq!(model["clips"][CAPTURE]["startTick"], 10560);
+    assert_eq!(model["clips"][SECOND]["startTick"], 11520);
+    assert_eq!(model["tempoMap"][1]["microsPerQuarter"], 600000);
 }

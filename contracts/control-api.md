@@ -62,7 +62,7 @@ A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CON
 
 The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. Checkpoint reads and writes allow 4 MiB plus 284 bytes.
 
-Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 11` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
+Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 12` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
 Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 10. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
 
@@ -634,3 +634,36 @@ Set overrides in `$XDG_CONFIG_HOME/xyn/keys.json` or
 Keys are unmodified printable characters, named arrows, PageUp, PageDown
 or F5. Esc and Ctrl-C keep their usual terminal behavior. Conflicting keys
 are refused with both action IDs in the error.
+
+### Timeline loop, markers and meter
+
+`loop.set` replaces the loop with `startTick`, `endTick` and `enabled`.
+The end must follow the start. `loop.clear` removes the region. The engine
+receives these model commands through the ordinary edit acknowledgment.
+Transport notifications include the committed `loop` and `nextMarker`,
+including after undo or redo. Mode, position and BPM come from the most
+recent transport acknowledgment and are absent before that acknowledgment.
+
+Use `marker.add` with `markerId`, `name` and `tick`. Move and rename
+take the ID and new field, and remove takes only the ID. Projects support
+1024 markers sorted by tick and then UUID. `transport.seek` accepts exactly
+one of an integer `tick` or a `markerId`. The next marker is the first
+marker strictly after the acknowledged position.
+
+`tempoMap.setMeter` replaces the numerator and denominator at an existing
+tempo point selected by `tick`, preserving its tempo. `clip.place` accepts
+one of `startTick`, `bar` or `barInMeter`. Both bar indices start at zero.
+`bar` retains the fixed 4/4 grid. `barInMeter` counts from the actual meter
+map in O(tempo points), and each meter change starts a bar even after a
+partial bar. Tempo-only points retain the current bar grid.
+
+Schema 12 adds the loop and marker model fields. Schema 11 and earlier
+open with no loop or markers. These fields are omitted when empty.
+
+The CLI forms are `xyn call loop.set '{"startTick":0,"endTick":3840,"enabled":true}'`
+and `xyn call transport.seek '{"markerId":"…"}'`. All timeline routes also
+work with REPL `:call`. XynScript supports `loop.set(start, end, enabled)`,
+`loop.clear()`, `marker.add(id, tick, name)`, `marker.move(id, tick)`,
+`marker.rename(id, name)`, `marker.remove(id)`, `tempoMap.setMeter(tick,
+numerator, denominator)`, `pattern(id).placeInMeter(track, bar)`, and the
+standalone transport call `transport.seekMarker(id)`.

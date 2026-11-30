@@ -240,3 +240,16 @@ Stopped at the end of block E3, before block F.
 - Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 199
   locked workspace tests passed. One codec fixture is opt-in. No dependency
   or licence changes. Claude runs `scripts/check`. Roll back with a Git revert.
+
+### Chain 29 done
+
+- `codex/c2-markers` adds reversible loop and marker edits, marker seek,
+  meter edits and meter-aware placement. Schema 12 opens schema 11 and
+  earlier without timeline annotations. The transport stream reports
+  committed loop and next-marker metadata with acknowledged transport state.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked build and 203
+  locked workspace tests passed, including schema migration, marker order,
+  seek, undo and redo, transport events, CLI and XynScript forms, and
+  placement across 7/8 and 4/4. One codec fixture is opt-in.
+- No dependency or licence changes. Claude runs `scripts/check`.
+  Roll back with a Git revert and keep a schema 11 checkpoint with its sidecars.

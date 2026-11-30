@@ -10,7 +10,7 @@ use crate::{
     storage::{MAX_CHECKPOINT_BYTES, MAX_CHECKPOINT_FILE_BYTES},
 };
 
-pub(crate) const SCHEMA_VERSION: u32 = 11;
+pub(crate) const SCHEMA_VERSION: u32 = 12;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,6 +183,12 @@ pub(crate) fn decode_project(mut value: Value, version: u32) -> Result<Project, 
         return Err(error(
             ErrorCode::LoadFailed,
             "legacy project contains scoped asset fields",
+        ));
+    }
+    if version < 12 && (value.get("loop").is_some() || value.get("markers").is_some()) {
+        return Err(error(
+            ErrorCode::LoadFailed,
+            "legacy project contains loop or markers",
         ));
     }
     let project: Project = serde_json::from_value(value).map_err(load_error)?;

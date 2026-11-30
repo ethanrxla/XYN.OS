@@ -516,7 +516,20 @@ impl<E: EngineControl> Session<E> {
         if let Command::SessionCapture(args) = command {
             return self.capture(args, next);
         }
-        if let Some(action) = command.transport() {
+        let transport = match command {
+            Command::TransportSeek(args) => match (args.tick, &args.marker_id) {
+                (None, Some(id)) => Some(TransportCommand::Seek(self.project.marker_tick(id)?)),
+                (Some(tick), None) => Some(TransportCommand::Seek(tick)),
+                _ => {
+                    return Err(error(
+                        ErrorCode::InvalidArgument,
+                        "supply exactly one of tick or markerId",
+                    ));
+                }
+            },
+            _ => command.transport(),
+        };
+        if let Some(action) = transport {
             if action == TransportCommand::Record {
                 self.require_writer()?;
                 if !self.project.has_armed_track() {
@@ -530,8 +543,7 @@ impl<E: EngineControl> Session<E> {
             self.transport = Some(acknowledged);
             self.revision = next;
             let state = serde_json::json!(acknowledged);
-            self.events
-                .publish(next, EventKind::Transport, state.clone(), None);
+            self.publish_transport(next);
             return Ok(Some(state));
         }
         self.require_writer()?;
@@ -555,6 +567,7 @@ impl<E: EngineControl> Session<E> {
                 }
             };
             let record = self.prepare_journal(next, edit)?;
+            let changed = target.transport_metadata_changed(&self.project);
             self.engine.restore_project(&payload)?;
             self.history.apply(undo, &mut self.project);
             self.launches.retain_tracks(&self.project);
@@ -568,6 +581,9 @@ impl<E: EngineControl> Session<E> {
                 }),
                 None,
             );
+            if changed {
+                self.publish_transport(next);
+            }
             return Ok(outcome);
         }
         if let Command::ProjectTransaction(transaction) = command {
@@ -579,9 +595,13 @@ impl<E: EngineControl> Session<E> {
                     Some(index) => indexed_error(index, err),
                     None => err,
                 })?;
+            let changed = staged.transport_metadata_changed(&self.project);
             self.commit_edit(staged, None, &commands);
             let outcome = self.finish_journal(next, record);
             self.events.publish(next, EventKind::Model, delta, None);
+            if changed {
+                self.publish_transport(next);
+            }
             return Ok(outcome);
         }
         let command = &self
@@ -593,6 +613,7 @@ impl<E: EngineControl> Session<E> {
         checkpoint::check_history_size(&staged)?;
         let (record, delta) = self.prepare_commands(next, std::slice::from_ref(command))?;
         self.engine.apply(command)?;
+        let changed = staged.transport_metadata_changed(&self.project);
         self.commit_edit(
             staged,
             Gesture::from_command(command),
@@ -601,7 +622,22 @@ impl<E: EngineControl> Session<E> {
         let outcome = self.finish_journal(next, record);
         self.events
             .publish(next, EventKind::Model, delta, gain_gesture(command));
+        if changed {
+            self.publish_transport(next);
+        }
         Ok(outcome)
+    }
+
+    /// Publish the latest acknowledged mode and the committed timeline metadata.
+    /// Next-marker lookup is O(log markers).
+    fn publish_transport(&mut self, revision: u64) {
+        let mut payload = self
+            .transport
+            .map_or_else(|| serde_json::json!({}), |state| serde_json::json!(state));
+        payload["loop"] = serde_json::json!(self.project.loop_region());
+        payload["nextMarker"] = serde_json::json!(self.project.next_marker(self.session_tick()));
+        self.events
+            .publish(revision, EventKind::Transport, payload, None);
     }
 
     /// O(checkpoint bytes + journal bytes), plus model validation and replay costs.

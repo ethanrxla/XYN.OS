@@ -2,6 +2,7 @@ mod audio;
 mod bundle;
 pub(crate) use bundle::rooted_asset_path;
 mod automation;
+mod markers;
 mod mixer;
 mod scenes;
 mod timeline;
@@ -37,6 +38,10 @@ pub(crate) struct Project {
     assets: BTreeMap<String, audio::Asset>,
     audio_clips: BTreeMap<String, audio::AudioClip>,
     tempo_map: xyn_protocol::TempoMap,
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    loop_region: Option<xyn_protocol::LoopRegion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    markers: Vec<xyn_protocol::Marker>,
     automation_lanes: BTreeMap<String, automation::Lane>,
 }
 
@@ -78,6 +83,8 @@ impl Default for Project {
             assets: BTreeMap::new(),
             audio_clips: BTreeMap::new(),
             tempo_map: xyn_protocol::TempoMap::default(),
+            loop_region: None,
+            markers: Vec::new(),
             automation_lanes: BTreeMap::new(),
         }
     }
@@ -396,6 +403,15 @@ impl Project {
                 self.set_automation(args)?;
             }
             Command::AutomationClear(args) => self.clear_automation(&args.target)?,
+            Command::LoopSet(args) => self.set_loop(args.clone())?,
+            Command::LoopClear(_) => self.loop_region = None,
+            Command::MarkerAdd(_)
+            | Command::MarkerMove(_)
+            | Command::MarkerRename(_)
+            | Command::MarkerRemove(_) => self.edit_marker(command)?,
+            Command::TempoMapSetMeter(args) => {
+                self.tempo_map = self.tempo_map.with_meter(args).map_err(invalid)?;
+            }
             Command::TempoMapSet(args) => {
                 self.tempo_map.clone_from(&args.points);
                 self.validate_clip_ranges(None)?;
@@ -571,6 +587,12 @@ impl Project {
             checked.add_send(&send)?;
         }
         checked.tempo_map = self.tempo_map;
+        if let Some(region) = self.loop_region {
+            checked.set_loop(region)?;
+        }
+        for marker in self.markers {
+            checked.add_marker(marker)?;
+        }
         checked.restore_timeline(self.patterns, self.clips)?;
         checked.restore_audio(self.assets, self.audio_clips)?;
         checked.restore_automation(self.automation_lanes)?;

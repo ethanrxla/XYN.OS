@@ -216,3 +216,44 @@ fn file_and_inline_scripts_share_live_state_and_repl_history_routes() {
     UnixStream::connect(&socket).unwrap();
     server.join().unwrap();
 }
+
+#[test]
+fn timeline_forms_work_from_native_cli_and_xynscript() {
+    let dir =
+        Scratch(std::env::temp_dir().join(format!("xyn-cli-timeline-{}", std::process::id())));
+    let listener = LocalListener::bind(&dir.0).unwrap();
+    let socket = listener.path().to_owned();
+    let server = thread::spawn(move || {
+        let mut session = Session::new(MockEngine);
+        for _ in 0..4 {
+            serve_client(listener.accept().unwrap(), &mut session).unwrap();
+        }
+    });
+    let run = |args: &[&str]| {
+        success(
+            Command::new(env!("CARGO_BIN_EXE_xyn"))
+                .arg("--socket")
+                .arg(&socket)
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    run(&[
+        "call",
+        "loop.set",
+        r#"{"startTick":0,"endTick":3840,"enabled":true}"#,
+    ]);
+    run(&[
+        "-c",
+        &format!(
+            r#"marker.add("{TRACK_ID}", 960, "Verse")
+tempoMap.setMeter(0, 7, 8)"#
+        ),
+    ]);
+    let model = run(&["get"]).result.unwrap();
+    assert_eq!(model["loop"]["endTick"], 3840);
+    assert_eq!(model["markers"][0]["name"], "Verse");
+    assert_eq!(model["tempoMap"][0]["numerator"], 7);
+    server.join().unwrap();
+}

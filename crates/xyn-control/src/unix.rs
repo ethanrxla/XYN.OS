@@ -567,6 +567,42 @@ mod event_tests {
     }
 
     #[test]
+    fn transport_feed_reports_committed_loop_before_and_after_acknowledgment() {
+        let mut session = Session::new(Engine);
+        let (mut stream, reply) = connect(&mut session, json!({"kinds":["transport"]}));
+        assert_eq!(reply.status, Status::Applied);
+        for (route, args) in [
+            (
+                "loop.set",
+                json!({"startTick":0,"endTick":960,"enabled":true}),
+            ),
+            ("transport.play", json!({})),
+            ("project.undo", json!({})),
+        ] {
+            assert_eq!(
+                session
+                    .dispatch(tool_request(route.into(), route.into(), args, None))
+                    .status,
+                Status::Applied
+            );
+        }
+        let mut next = || {
+            serde_json::from_slice::<Event>(&read_frame(&mut stream).unwrap())
+                .unwrap()
+                .payload
+        };
+        let set = next();
+        assert!(set["mode"].is_null());
+        assert_eq!(set["loop"]["endTick"], 960);
+        let ack = next();
+        assert_eq!(ack["positionTicks"], 120);
+        assert_eq!(ack["loop"], set["loop"]);
+        let undo = next();
+        assert_eq!(undo["mode"], ack["mode"]);
+        assert!(undo["loop"].is_null());
+    }
+
+    #[test]
     fn scopes_allow_only_the_named_capability_before_dispatch() {
         for only in ["read", "edit", "transport", "project"] {
             for (required, route, args) in [

@@ -302,6 +302,7 @@ impl Project {
                         pattern_id: pattern_id.clone(),
                         start_tick: Some(start),
                         bar: None,
+                        bar_in_meter: None,
                         offset_ticks: Some(offset),
                         length_ticks: Some(length),
                     })

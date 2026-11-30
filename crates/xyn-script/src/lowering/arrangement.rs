@@ -38,6 +38,74 @@ impl<F: FnMut() -> String> Planner<'_, F> {
         )
     }
 
+    /// Lower a bounded timeline command using the same editable API as the CLI.
+    pub(super) fn timeline_action(
+        &mut self,
+        object: &Expr<'_>,
+        name: &str,
+        args: &[Argument<'_>],
+        span: Span,
+    ) -> Option<Result<String, LowerError>> {
+        let action = match object.kind {
+            ExprKind::Identifier("loop") => match name {
+                "set" => "loop.set",
+                "clear" => "loop.clear",
+                _ => return None,
+            },
+            ExprKind::Identifier("marker") => match name {
+                "add" => "marker.add",
+                "move" => "marker.move",
+                "rename" => "marker.rename",
+                "remove" => "marker.remove",
+                _ => return None,
+            },
+            ExprKind::Identifier("tempoMap") if name == "setMeter" => "tempoMap.setMeter",
+            _ if name == "placeInMeter" => "clip.place",
+            _ => return None,
+        };
+        Some((|| {
+            let payload = match action {
+                "loop.set" => {
+                    let [start, end, enabled] = positional(args, span)?;
+                    let enabled = match text(enabled)? {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(at(enabled.span, "expected true or false")),
+                    };
+                    json!({"startTick":unsigned(start)?, "endTick":unsigned(end)?, "enabled":enabled})
+                }
+                "loop.clear" => {
+                    let [] = positional(args, span)?;
+                    json!({})
+                }
+                "marker.add" => {
+                    let [id, tick, name] = positional(args, span)?;
+                    json!({"markerId":text(id)?, "tick":unsigned(tick)?, "name":text(name)?})
+                }
+                "marker.move" => {
+                    let [id, tick] = positional(args, span)?;
+                    json!({"markerId":text(id)?, "tick":unsigned(tick)?})
+                }
+                "marker.rename" => {
+                    let [id, name] = positional(args, span)?;
+                    json!({"markerId":text(id)?, "name":text(name)?})
+                }
+                "marker.remove" => json!({"markerId":text(one_arg(args, span)?)?}),
+                "tempoMap.setMeter" => {
+                    let [tick, numerator, denominator] = positional(args, span)?;
+                    json!({"tick":unsigned(tick)?, "numerator":unsigned(numerator)?, "denominator":unsigned(denominator)?})
+                }
+                _ => {
+                    let pattern = selector(object, "pattern")?;
+                    let [track, bar] = positional(args, span)?;
+                    json!({"clipId":self.fresh(span)?, "patternId":pattern, "trackId":self.track(track)?, "barInMeter":unsigned(bar)?})
+                }
+            };
+            self.emit(span, action, payload)?;
+            Ok(action.into())
+        })())
+    }
+
     /// O(asset registry + target resolution + argument count).
     pub(super) fn arrangement_call(
         &mut self,
@@ -257,4 +325,12 @@ fn integer(expr: &Expr<'_>, unit: Option<Unit>) -> Result<u64, LowerError> {
             "expected an exactly representable nonnegative integer",
         ))
     }
+}
+
+fn unsigned(expr: &Expr<'_>) -> Result<u32, LowerError> {
+    let value = number(expr, None)?;
+    if !(0.0..=f64::from(u32::MAX)).contains(&value) || value.fract() != 0.0 {
+        return Err(at(expr.span, "expected an unsigned whole number"));
+    }
+    Ok(value as u32)
 }

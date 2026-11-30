@@ -258,3 +258,55 @@ mod tests {
         }
     }
 }
+
+macro_rules! timeline_args {
+    ($($name:ident { $($field:ident: $ty:ty),* }),+ $(,)?) => {$(
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        pub struct $name { $(pub $field: $ty,)* }
+    )+};
+}
+
+timeline_args! {
+    LoopRegion { start_tick: u32, end_tick: u32, enabled: bool },
+    Marker { marker_id: String, tick: u32, name: String },
+    MarkerMove { marker_id: String, tick: u32 },
+    MarkerRename { marker_id: String, name: String },
+    MarkerRemove { marker_id: String },
+    MeterEdit { tick: u32, numerator: u8, denominator: u8 },
+}
+
+pub const MAX_MARKERS: usize = 1024;
+
+impl TempoMap {
+    /// O(tempo points). Change the meter on one existing tempo point.
+    pub fn with_meter(&self, edit: &MeterEdit) -> Result<Self, &'static str> {
+        let mut points = self.0.clone();
+        let index = points
+            .binary_search_by_key(&edit.tick, |point| point.tick)
+            .map_err(|_| "no tempo point at that tick")?;
+        points[index].numerator = edit.numerator;
+        points[index].denominator = edit.denominator;
+        Self::try_from(points)
+    }
+
+    /// O(tempo points). A meter change starts a new bar, including after a partial bar.
+    pub fn bar_tick(&self, mut bar: u32) -> Option<u32> {
+        let mut meter = self.0[0];
+        let width = |point: TempoPoint| {
+            TICKS_PER_BEAT * 4 * u32::from(point.numerator) / u32::from(point.denominator)
+        };
+        for &point in &self.0[1..] {
+            if (point.numerator, point.denominator) == (meter.numerator, meter.denominator) {
+                continue;
+            }
+            let bars = (point.tick - meter.tick).div_ceil(width(meter));
+            if bar < bars {
+                break;
+            }
+            bar -= bars;
+            meter = point;
+        }
+        meter.tick.checked_add(bar.checked_mul(width(meter))?)
+    }
+}

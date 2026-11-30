@@ -7,6 +7,7 @@ use crate::{
     BackToArrangement, LaunchScene, LaunchSlot, SceneCreate, SceneRemove, SceneRename,
     SceneReorder, SessionCapture, SessionGet, SlotClear, SlotSet, StopAll, StopTrack,
 };
+use crate::{LoopRegion, Marker, MarkerMove, MarkerRemove, MarkerRename, MeterEdit};
 use crate::{
     NoteAdd, NoteDuplicate, NoteMove, NoteQuantize, NoteRemove, NoteResize, NoteSetVelocity,
     NoteTranspose, NotesInRange, PatternDuplicate,
@@ -133,6 +134,13 @@ routes! {
     AudioClipTrim(AudioClipTrim) => "audioClip.trim": Edit,
     AudioClipSplit(AudioClipSplit) => "audioClip.split": Edit,
     AudioClipFade(AudioClipFade) => "audioClip.fade": Edit,
+    LoopSet(LoopRegion) => "loop.set": Edit,
+    LoopClear(Empty) => "loop.clear": Edit,
+    MarkerAdd(Marker) => "marker.add": Edit,
+    MarkerMove(MarkerMove) => "marker.move": Edit,
+    MarkerRename(MarkerRename) => "marker.rename": Edit,
+    MarkerRemove(MarkerRemove) => "marker.remove": Edit,
+    TempoMapSetMeter(MeterEdit) => "tempoMap.setMeter": Edit,
     TempoMapSet(TempoMapSet) => "tempoMap.set": Edit,
     AutomationSetPoints(AutomationSetPoints) => "automation.setPoints": Edit,
     AutomationClear(AutomationClear) => "automation.clear": Edit,
@@ -187,6 +195,13 @@ impl Command {
                 | Self::AudioClipTrim(_)
                 | Self::AudioClipSplit(_)
                 | Self::AudioClipFade(_)
+                | Self::LoopSet(_)
+                | Self::LoopClear(_)
+                | Self::MarkerAdd(_)
+                | Self::MarkerMove(_)
+                | Self::MarkerRename(_)
+                | Self::MarkerRemove(_)
+                | Self::TempoMapSetMeter(_)
                 | Self::TempoMapSet(_)
                 | Self::AutomationSetPoints(_)
                 | Self::AutomationClear(_)
@@ -210,7 +225,7 @@ impl Command {
             Self::TransportPlay(_) => TransportCommand::Play,
             Self::TransportStop(_) => TransportCommand::Stop,
             Self::TransportRecord(_) => TransportCommand::Record,
-            Self::TransportSeek(args) => TransportCommand::Seek(args.tick),
+            Self::TransportSeek(args) => TransportCommand::Seek(args.tick?),
             Self::TransportSetTempo(args) => TransportCommand::SetTempo(args.bpm),
             _ => return None,
         })
@@ -537,6 +552,8 @@ pub struct ClipPlace {
     pub length_ticks: Option<u32>,
     /// Zero-based bar number in 4/4.
     pub bar: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bar_in_meter: Option<u32>,
 }
 
 /// Set a parameter from a display value such as `-24 dB` or `5:1`.

@@ -124,8 +124,21 @@ pub fn lower(
         ));
     }
 
+    if program.statements.len() == 1
+        && let Some(marker) = marker_seek(&program.statements[0])
+    {
+        return Ok(tool_request(
+            request_id,
+            "transport.seek".into(),
+            json!({"markerId":plugin_name(marker)?.0}),
+            Some(snapshot.revision),
+        ));
+    }
     for statement in &program.statements {
         planner.check(statement.span)?;
+        if marker_seek(statement).is_some() {
+            return Err(at(statement.span, "marker seek must be submitted alone"));
+        }
         if tempo_value(statement).is_some() {
             return Err(at(
                 statement.span,
@@ -392,6 +405,9 @@ impl<'a, F: FnMut() -> String> Planner<'a, F> {
         let ExprKind::Member { object, name } = &callee.kind else {
             return Err(at(callee.span, "unsupported function"));
         };
+        if let Some(result) = self.timeline_action(object, name, args, expr.span) {
+            return result;
+        }
         match *name {
             "send" | "sendSet" | "sendRemove" | "place" | "trim" | "split" | "fade"
             | "automate" | "clearAutomation" => {
@@ -824,4 +840,24 @@ fn display_value(expr: &Expr<'_>) -> Result<String, LowerError> {
 
 fn at(span: Span, message: &'static str) -> LowerError {
     LowerError { span, message }
+}
+
+fn marker_seek<'a, 's>(statement: &'a Statement<'s>) -> Option<&'a Expr<'s>> {
+    let StatementKind::Expr(expr) = &statement.kind else {
+        return None;
+    };
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        return None;
+    };
+    let ExprKind::Member {
+        object,
+        name: "seekMarker",
+    } = &callee.kind
+    else {
+        return None;
+    };
+    if !matches!(object.kind, ExprKind::Identifier("transport")) {
+        return None;
+    }
+    one_arg(args, expr.span).ok()
 }

@@ -168,6 +168,7 @@ impl Project {
             offset_ticks: Some(source.offset_ticks),
             length_ticks: source.length_ticks,
             bar: None,
+            bar_in_meter: None,
         })
     }
 
@@ -186,12 +187,20 @@ impl Project {
         if !self.tracks.contains_key(&args.track_id) {
             return Err(error(ErrorCode::NotFound, "track not found"));
         }
-        let start = match (args.start_tick, args.bar) {
-            (Some(tick), None) => tick,
-            (None, Some(bar)) => bar
+        let start = match (args.start_tick, args.bar, args.bar_in_meter) {
+            (Some(tick), None, None) => tick,
+            (None, Some(bar), None) => bar
                 .checked_mul(TICKS_PER_BAR)
                 .ok_or_else(|| invalid("bar exceeds the timeline"))?,
-            _ => return Err(invalid("supply exactly one of startTick or bar")),
+            (None, None, Some(bar)) => self
+                .tempo_map
+                .bar_tick(bar)
+                .ok_or_else(|| invalid("bar exceeds the timeline"))?,
+            _ => {
+                return Err(invalid(
+                    "supply exactly one of startTick, bar or barInMeter",
+                ));
+            }
         };
         self.pattern(&args.pattern_id)?;
         self.clips.insert(
@@ -289,6 +298,7 @@ impl Project {
                 offset_ticks: Some(clip.offset_ticks),
                 length_ticks: clip.length_ticks,
                 bar: None,
+                bar_in_meter: None,
             })?;
         }
         Ok(())

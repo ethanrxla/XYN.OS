@@ -22,12 +22,44 @@ pub fn action(route: &str) -> Option<Action<'_>> {
     let scope = required_capability(route)?;
     let id = json!({"type": "string", "format": "uuid"});
     let label = json!({"type": "string", "minLength": 1, "maxLength": MAX_LABEL_CHARS});
+    let tick = json!({"type":"integer","minimum":0,"maximum":u32::MAX});
     let slot = json!({"type": "integer", "minimum": 0, "maximum": 65535});
     let (description, properties, required) = match route {
         "session.restrict" => (
             "Narrow the current connection scope",
             json!({"capabilities":{"type":"array","uniqueItems":true,"items":{"enum":["read","edit","transport","project"]}}}),
             json!(["capabilities"]),
+        ),
+        "loop.set" => (
+            "Set the project loop region",
+            json!({"startTick":tick,"endTick":tick,"enabled":{"type":"boolean"}}),
+            json!(["startTick", "endTick", "enabled"]),
+        ),
+        "loop.clear" => ("Clear the project loop region", json!({}), json!([])),
+        "marker.add" => (
+            "Add a timeline marker",
+            json!({"markerId":id,"tick":tick,"name":label}),
+            json!(["markerId", "tick", "name"]),
+        ),
+        "marker.move" => (
+            "Move a timeline marker",
+            json!({"markerId":id,"tick":tick}),
+            json!(["markerId", "tick"]),
+        ),
+        "marker.rename" => (
+            "Rename a timeline marker",
+            json!({"markerId":id,"name":label}),
+            json!(["markerId", "name"]),
+        ),
+        "marker.remove" => (
+            "Remove a timeline marker",
+            json!({"markerId":id}),
+            json!(["markerId"]),
+        ),
+        "tempoMap.setMeter" => (
+            "Change the meter at an existing tempo point",
+            json!({"tick":tick,"numerator":{"type":"integer","minimum":1,"maximum":32},"denominator":{"enum":[1,2,4,8,16,32]}}),
+            json!(["tick", "numerator", "denominator"]),
         ),
         "events.subscribe" => (
             "Subscribe to acknowledged session changes",
@@ -302,6 +334,7 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             json!({"clipId": id, "patternId": id, "trackId": id,
                 "startTick": {"type": "integer", "minimum": 0, "maximum": u32::MAX},
                 "offsetTicks":{"type":"integer","minimum":0},"lengthTicks":{"type":"integer","minimum":1},
+                "barInMeter": tick,
                 "bar": {"type": "integer", "minimum": 0, "maximum": u32::MAX / (4 * crate::TICKS_PER_BEAT)}}),
             json!(["clipId", "patternId", "trackId"]),
         ),
@@ -309,9 +342,9 @@ pub fn action(route: &str) -> Option<Action<'_>> {
         "transport.stop" => ("Stop playback or recording", json!({}), json!([])),
         "transport.record" => ("Start recording on armed tracks", json!({}), json!([])),
         "transport.seek" => (
-            "Seek to an integer project tick",
-            json!({"tick":{"type":"integer","minimum":0,"maximum":u32::MAX}}),
-            json!(["tick"]),
+            "Seek to a project tick or marker",
+            json!({"tick":tick,"markerId":id}),
+            json!([]),
         ),
         "transport.setTempo" => (
             "Set transport tempo in BPM",
@@ -441,7 +474,10 @@ pub fn action(route: &str) -> Option<Action<'_>> {
     );
     let mut schema = json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false});
     if route == "clip.place" {
-        schema["oneOf"] = json!([{"required": ["startTick"]}, {"required": ["bar"]}]);
+        schema["oneOf"] = json!([{"required": ["startTick"]}, {"required": ["bar"]}, {"required":["barInMeter"]}]);
+    }
+    if route == "transport.seek" {
+        schema["oneOf"] = json!([{"required":["tick"]}, {"required":["markerId"]}]);
     }
     if route == "track.set" {
         schema["anyOf"] =
