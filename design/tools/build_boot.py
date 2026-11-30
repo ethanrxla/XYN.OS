@@ -26,14 +26,17 @@ same spec, drawing, tokens and scripts, so a picture left in the folder by an ea
 Writes boot_preview.mp4 (needs ffmpeg) and boot_storyboard.jpg into the folder of the frames, or to --clip and
 --storyboard. Needs Pillow, numpy and CairoSVG.
 
-A build that stops leaves the clip and the storyboard of an earlier build as they were. Every 3D frame it is made
-from is looked for before anything is written. The two files are then written beside their places, as
-boot_preview.part.mp4 and boot_storyboard.part.jpg, and put there together when both are whole.
+A build that stops leaves the clip and the storyboard of an earlier build as they were. The two places and every 3D
+frame the build is made from are looked at before anything is written. The two files are then written beside their
+places, as boot_preview.part.mp4 and boot_storyboard.part.jpg, and put there when both are whole: both, or neither.
+The file a place held is kept beside it, as boot_preview.kept.mp4, until both are in place, and is moved back if one
+of them cannot be put there.
 """
 import argparse
 import contextlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -324,16 +327,74 @@ class Sequence:
         return tiles
 
 
-@contextlib.contextmanager
-def in_place_of(path):
-    """A file beside `path` to write to. It takes the place of `path` when the writing is done, and is removed if the
-    writing stops, so `path` is never left half written. It keeps the ending: ffmpeg and Pillow tell the format by it."""
-    part = path.with_name(f"{path.stem}.part{path.suffix}")
+def beside(path, word):
+    """The file beside `path` with `word` before its ending, as boot_preview.part.mp4. The ending stays: ffmpeg and
+    Pillow tell the format by it."""
+    return path.with_name(f"{path.stem}.{word}{path.suffix}")
+
+
+def check_places(paths):
+    """Stop, before anything is written or moved, if one of `paths` is not a place a file can be put in."""
+    for path in paths:
+        if not path.parent.is_dir():
+            sys.exit(f"{path.parent} is not a folder, so {path.name} cannot be written there. Nothing was written.")
+        if os.path.lexists(path) and not path.is_file():
+            sys.exit(f"{path} is there and is not a file, so it cannot be written over. Nothing was written.")
+    if len({path.resolve() for path in paths}) < len(paths):
+        sys.exit(f"The clip and the storyboard cannot both be {paths[0]}. Nothing was written.")
+
+
+def put_in_place(parts, paths):
+    """Give each of `parts` its place in `paths`: all of them, or none.
+
+    The file a place holds is moved aside, to boot_preview.kept.mp4, as its part takes the place, and is removed
+    when every part has its place. If one cannot take its place, what was moved aside is moved back and the build
+    stops, so every place is as it was before the build."""
+    check_places(paths)
+    aside, path = [], None      # aside: (kept, place), noted before the file is moved so that the move can be undone
     try:
-        yield part
-        part.replace(path)
+        for part, path in zip(parts, paths):
+            kept = beside(path, "kept") if os.path.lexists(path) else None
+            if kept:
+                kept.unlink(missing_ok=True)        # one that a build left when it was killed just here
+            aside.append((kept, path))
+            if kept:
+                path.replace(kept)
+            part.replace(path)
+    except BaseException as stopped:
+        left = []
+        for kept, place in reversed(aside):
+            try:
+                if kept is None:
+                    place.unlink(missing_ok=True)   # the place held nothing
+                elif os.path.lexists(kept):
+                    kept.replace(place)
+            except OSError:
+                left.append(str(kept or place))
+        back = f"These could not be put back as they were: {', '.join(left)}." if left else "Every file is as it was before the build."
+        if isinstance(stopped, OSError):
+            sys.exit(f"{path} could not be put in its place ({stopped.strerror or stopped}). {back}")
+        if left:
+            print(back, file=sys.stderr)
+        raise
+    for kept, _ in aside:
+        if kept:
+            with contextlib.suppress(OSError):
+                kept.unlink()
+
+
+@contextlib.contextmanager
+def in_place_of(*paths):
+    """A file to write to beside each of `paths`. When the writing is done they take the places of `paths`, all of
+    them or none. If the writing stops they are removed, so no place is ever left half written."""
+    parts = [beside(path, "part") for path in paths]
+    try:
+        yield parts
+        put_in_place(parts, paths)
     finally:
-        part.unlink(missing_ok=True)
+        for part in parts:
+            with contextlib.suppress(OSError):
+                part.unlink(missing_ok=True)
 
 
 def write_clip(sequence, path, ffmpeg):
@@ -403,13 +464,16 @@ def main():
     storyboard = args.storyboard or args.frames / "boot_storyboard.jpg"
     clip = None if args.no_clip else args.clip or args.frames / "boot_preview.mp4"
     ffmpeg = shutil.which("ffmpeg") if clip else None
-    # A build that stops must not cost the clip and the storyboard of an earlier one. So every 3D frame is looked
-    # for before anything is written, and both files are written beside their places and put there at the end.
+    places = [storyboard] + ([clip] if ffmpeg else [])
+    # A build that stops must not cost the clip and the storyboard of an earlier one. So the places and every 3D
+    # frame are looked at before anything is written, and the files are written beside their places and put there
+    # at the end, both or neither.
+    check_places(places)
     sequence.require([index for index, _ in sequence.board()] + (list(range(count)) if ffmpeg else []))
-    with contextlib.ExitStack() as both:
-        write_storyboard(sequence, both.enter_context(in_place_of(storyboard)))
+    with in_place_of(*places) as parts:
+        write_storyboard(sequence, parts[0])
         if ffmpeg:
-            write_clip(sequence, both.enter_context(in_place_of(clip)), ffmpeg)
+            write_clip(sequence, parts[1], ffmpeg)
     print(f"wrote {storyboard}")
     if ffmpeg:
         print(f"wrote {clip}")
