@@ -12,6 +12,9 @@
 //! `XYN_SPIKE_ANIMATE=1` moves the meters, sixty times a second, and `XYN_SPIKE_UNCACHED=1` draws the still part
 //! again every frame as well. Every sixty frames a line on stderr says how
 //! many have been drawn.
+//!
+//! `XYN_SPIKE_EDITOR=1` is for the editor-window test (`editor-probe`): the shell prints its window's X11 id on
+//! stdout, as a host would hand it to a plugin, and writes each press and key it gets to stderr.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -23,7 +26,7 @@ use iced::widget::text::{LineHeight, Shaping};
 use iced::widget::{Stack, button, column, container, image, row, space, text};
 use iced::{
     Background, Border, Color, Element, Event, Font, Length, Point, Radians, Rectangle, Renderer,
-    Size, Theme, Vector, alignment, font, mouse, window,
+    Size, Subscription, Task, Theme, Vector, alignment, font, keyboard, mouse, window,
 };
 use xyn_spike_shell_core::mixer::Mixer;
 use xyn_spike_shell_core::paint::{Anchor, Colour, Design, Face, Hit, Layout, Shape, Sheet};
@@ -40,6 +43,8 @@ enum Message {
     Arm(usize),
     Select(usize),
     Undo,
+    /// The window is open (`XYN_SPIKE_EDITOR`).
+    Opened(window::Id),
 }
 
 struct Shell {
@@ -52,6 +57,8 @@ struct Shell {
     /// The strip whose fader is held, and the number of its drag.
     held: Option<(usize, u64)>,
     animate: bool,
+    /// Prints the window's X11 id and logs presses and keys, for the editor-window test.
+    editor: bool,
     /// Draws the still part again every frame too, as egui does, to see what the caches save.
     uncached: bool,
     started: Instant,
@@ -124,6 +131,7 @@ impl Shell {
             caches: Vec::new(),
             held: None,
             animate: std::env::var_os("XYN_SPIKE_ANIMATE").is_some(),
+            editor: std::env::var_os("XYN_SPIKE_EDITOR").is_some(),
             uncached: std::env::var_os("XYN_SPIKE_UNCACHED").is_some(),
             started: Instant::now(),
             frames: Cell::new(0),
@@ -166,7 +174,7 @@ impl Shell {
         }
     }
 
-    fn update(&mut self, message: Message) {
+    fn update(&mut self, message: Message) -> Task<Message> {
         // What the session refuses stays as it was, and the bar says why (`Mixer::status`).
         let _ = match message {
             Message::Grabbed(index, position) => {
@@ -188,8 +196,33 @@ impl Shell {
                 Ok(())
             }
             Message::Undo => self.mixer.undo(),
+            Message::Opened(id) => {
+                // What a host hands a plugin to put its editor in: the window's native handle.
+                return window::run(id, |window| {
+                    use window::raw_window_handle::RawWindowHandle;
+                    match window.window_handle().map(|handle| handle.as_raw()) {
+                        Ok(RawWindowHandle::Xlib(handle)) => {
+                            println!("x11 window {}", handle.window)
+                        }
+                        Ok(RawWindowHandle::Xcb(handle)) => {
+                            println!("x11 window {}", handle.window)
+                        }
+                        other => println!("not an X11 window: {other:?}"),
+                    }
+                })
+                .discard();
+            }
         };
         self.relayer();
+        Task::none()
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        if self.editor {
+            window::open_events().map(Message::Opened)
+        } else {
+            Subscription::none()
+        }
     }
 
     fn strips(&self) -> Element<'_, Message> {
@@ -467,6 +500,19 @@ impl canvas::Program<Message> for Strips<'_> {
         if self.layer.is_some() {
             return None;
         }
+        if shell.editor {
+            match event {
+                // Iced counts the pointer as gone while it is over a child window, so a press may come without a place.
+                Event::Mouse(mouse::Event::ButtonPressed(button)) => match cursor.position() {
+                    Some(at) => eprintln!("shell press {button:?} at {} {}", at.x, at.y),
+                    None => eprintln!("shell press {button:?} at no place"),
+                },
+                Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => {
+                    eprintln!("shell key {key:?}")
+                }
+                _ => {}
+            }
+        }
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let at = cursor.position_in(bounds)?;
@@ -549,6 +595,7 @@ fn main() -> iced::Result {
     let mut app = iced::application(Shell::new, Shell::update, Shell::view)
         .title("Xyn mixer, Iced")
         .theme(|_: &Shell| theme())
+        .subscription(Shell::subscription)
         .window_size(Size::new(wide, high + BAR))
         .resizable(false);
     for file in fonts() {
@@ -595,7 +642,7 @@ mod tests {
         }
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            shell.update(*message);
+            let _ = shell.update(*message);
         }
         sent
     }
@@ -664,7 +711,7 @@ mod tests {
         );
         assert_eq!(shell.held, None);
         // One undo puts it back where the demo had it.
-        shell.update(Message::Undo);
+        let _ = shell.update(Message::Undo);
         let back = shell.mixer.strips()[2].held.gain_db;
         assert!((back - -0.72).abs() < 1e-4, "{back}");
     }

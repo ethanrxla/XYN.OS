@@ -12,8 +12,10 @@ VM. The ratatui prototype the roadmap also names for D06 is not part of this spi
 
 ## Verdict (provisional)
 
-**Lean Iced**, and decide after the plugin editor test, which neither prototype has had. The choice is the
-founder's.
+**Lean Iced.** The plugin editor test, on X11 with a stand-in for a plugin's editor, went the same in both: each
+passed every question ([below](#the-editor-window-test-on-x11)). So it does not change the lean. What it could not
+test, a real plugin and Wayland, is the same question for both, since both open their windows through winit 0.30.
+The choice is the founder's.
 
 - Without a graphics card Iced drew a frame of moving meters with 5 ms of processor time and egui with 24 ms, and
   egui could not keep sixty frames a second on four cores. A VM without 3D acceleration draws in software too.
@@ -25,7 +27,7 @@ founder's.
 - Maolan, the lead engine candidate (`spikes/maolan/SPIKE.md`), builds its own widgets (`maolan-widgets` 0.1.8)
   on Iced 0.14, the version pinned here.
 - For egui: its prototype is a quarter shorter, it has no ordering trap (below), and its input tests need no
-  renderer at all. If the editor test goes better with egui, these figures are not a reason to refuse it.
+  renderer at all. And egui keeps the pointer's place while it is over an editor; Iced does not (below).
 
 Both drew the mockup equally well: the likeness is set by the shared list of shapes, not by the toolkit.
 
@@ -37,7 +39,8 @@ Both drew the mockup equally well: the likeness is set by the shared list of sha
 | `mixer-iced` | Iced 0.14.0 with tiny-skia (drawing in software) and winit: a stack of canvases, with the bar over them in Iced's own widgets. 3 tests. |
 | `mixer-egui` | egui and eframe 0.37.0 with glow (OpenGL) and winit: one painted area, with the bar in egui's own widgets. 2 tests. |
 | `assets/fonts` | The label font (Barlow Semi Condensed 600 and 700, SIL Open Font License) as TTF, made from the WOFF2 files in `design/preview/fonts`, because neither toolkit reads WOFF2. |
-| `tools` | `mockup.js` shoots the mockup's strips in Chromium; `measure.py` says how far a prototype's picture is from it. |
+| `editor-probe` | Stands in for a plugin's editor window: makes a child window of the shell's window, as a plugin does on X11, and checks through the screen and XTEST what the shell does with it. x11rb 0.13.2. |
+| `tools` | `mockup.js` shoots the mockup's strips in Chromium; `measure.py` says how far a prototype's picture is from it; `editor.sh` runs the editor-window test. |
 
 Only what the control API can do today works: a fader's level, arming a track, selecting a strip, and undo. The
 light, the knobs and the other keys are pictures only, because the API has no call for them yet
@@ -94,10 +97,54 @@ pictures with straight alpha and cut the cells from them. Neither drew the glow 
 shadow inside a fader's well (three lines stand in for it) or the spacing between letters; those are left out of
 the shared list.
 
+## The editor-window test, on X11
+
+A plugin shows its editor inside a host by making a window of its own a child of a native window the host hands it.
+`editor-probe` does what such a plugin does. From a connection of its own to the X server it makes a 240 x 160
+child of the shell's window, over seven strips with their lights and meters, and paints a picture in two colours
+the shell does not use. From a second connection it looks at the screen and sends presses and keys through XTEST,
+as a person would. Each shell, started with `XYN_SPIKE_EDITOR=1`, prints the X11 id of its window, as both
+toolkits hand it out (Iced through `window::run` and the window's raw handle, eframe through the window handle of
+its `Frame`), and logs each press and key it gets. `tools/editor.sh` runs the two on an X server of its own.
+
+Six questions, put to each shell with the meters still and with them moving sixty times a second:
+
+| Question | Iced | egui |
+| --- | --- | --- |
+| The editor is a child of the shell's window and is shown | ok | ok |
+| The shell does not draw over it: ten looks at the screen in one second, every pixel the editor's own | ok, 0 wrong | ok, 0 wrong |
+| A press on the editor reaches the editor and not the shell | ok | ok |
+| With the shell's window given the keyboard, as a window manager would, and the pointer on the editor, a key reaches the editor and not the shell | ok | ok |
+| When the editor closes, the shell paints where it was | ok: 0 of 38,400 still pixels differ; with the meters moving, at most 36 of about 38,100 (0.09%) in three runs | ok: 0 of 38,400; moving, at most 76 (0.20%) in three runs |
+| After the editor, the shell gets a press and a key again | ok | ok |
+
+All four runs passed every question. The still pixels are those that were the same in three looks before the
+editor opened. With the meters moving, a few meter pixels look still by chance and then differ, hence a limit of
+0.5%; a shell that did not paint at all would leave the editor's colours there, and none were left.
+
+**Can it fail?** Five faults were planted, one at a time, in a copy of the probe, and each copy was run against
+both shells: the editor made a child of the screen instead of the shell's window (the first question fails, and
+the key goes to the shell), its square not drawn (1,600 pixels wrong), presses not taken by the editor (the press
+reaches the shell), keys not taken by it (the key reaches the shell), and the shell stopped with SIGSTOP while the
+editor closes (all 38,400 pixels keep the editor's colours). In both shells each fault failed the question it
+should and no other, and the unchanged probe passed.
+
+**One difference.** While the pointer is over a child window, Iced counts the pointer as gone from its window, so a
+press that passes through the editor to the shell (when the editor does not take presses) reaches Iced with no
+place. egui keeps the place. An editor takes its own presses, so this matters only to a host that wants to see
+presses through one.
+
+**What it does not show.** It is X11 only. On Wayland a program cannot put another program's window inside its
+own; editors that are X11 windows would need the shell to run under XWayland, or to show each editor as a window of
+its own beside the shell. Neither was tried. The stand-in is not a plugin: no VST3, CLAP or LV2 editor was opened,
+and the stand-in runs as a program of its own, not inside the shell's process as a plugin does (it has a connection
+of its own to the X server either way). The Maolan spike opened Dragonfly Room's VST3 editor in an X11 window of the
+host's own (`spikes/maolan/SPIKE.md`, patch C), the same way. Resizing the editor, scales other than 1, and a
+window manager were not tried: none ran, and the probe gave the shell's window the keyboard itself.
+
 ## Not tested here
 
-- **Plugin editor windows**, the test the roadmap waits for: putting a plugin's own window (VST3, CLAP, LV2) into
-  or beside the shell on X11 and on Wayland. Neither prototype opens one.
+- **A real plugin's editor, and Wayland**: the editor-window test above used a stand-in, on X11.
 - The RTX 5070 and `wgpu`: this host has no card and no Vulkan. On the card both would draw with the card rather than the processor; how much that saves was not measured.
 - Wayland and KDE Plasma: both are built with Wayland support, but no compositor ran here.
 - The VM: neither prototype ran in VirtualBox.
@@ -109,6 +156,8 @@ the shared list.
 
 ```sh
 cargo test --workspace             # 17 tests; the Iced tests also write target/shots/iced-strips-tiny-skia.png
+cargo build --release --workspace
+tools/editor.sh iced animate       # the editor-window test: iced or egui, with or without animate; needs Xvfb
 cargo run -p xyn-spike-mixer-iced  # XYN_SPIKE_ANIMATE=1 moves the meters; XYN_SPIKE_UNCACHED=1 turns the caches off
 cargo run -p xyn-spike-mixer-egui  # XYN_SPIKE_SHOT=out.png XYN_SPIKE_SCALE=2 writes a picture and stops
 node tools/mockup.js target/shots/mockup-strips.png

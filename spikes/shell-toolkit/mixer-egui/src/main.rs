@@ -6,6 +6,9 @@
 //! `XYN_SPIKE_ANIMATE=1` moves the meters, sixty times a second. Every sixty frames a line on stderr says how
 //! many have been drawn. `XYN_SPIKE_SHOT=<file.png>` writes a picture of the strips as the window shows them and
 //! ends the program, and `XYN_SPIKE_SCALE=2` draws two pixels to one of the mockup's.
+//!
+//! `XYN_SPIKE_EDITOR=1` is for the editor-window test (`editor-probe`): the shell prints its window's X11 id on
+//! stdout, as a host would hand it to a plugin, and writes each press and key it gets to stderr.
 
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
@@ -38,6 +41,9 @@ struct Shell {
     started: Instant,
     frames: u64,
     shot: Option<PathBuf>,
+    /// Prints the window's X11 id once and logs presses and keys, for the editor-window test.
+    editor: bool,
+    told: bool,
 }
 
 impl std::fmt::Debug for Shell {
@@ -119,6 +125,8 @@ impl Shell {
             started: Instant::now(),
             frames: 0,
             shot: std::env::var_os("XYN_SPIKE_SHOT").map(PathBuf::from),
+            editor: std::env::var_os("XYN_SPIKE_EDITOR").is_some(),
+            told: false,
         }
     }
 
@@ -384,7 +392,37 @@ impl Shell {
 }
 
 impl eframe::App for Shell {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.editor {
+            if !self.told {
+                // What a host hands a plugin to put its editor in: the window's native handle.
+                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                match frame.window_handle().map(|handle| handle.as_raw()) {
+                    Ok(RawWindowHandle::Xlib(handle)) => println!("x11 window {}", handle.window),
+                    Ok(RawWindowHandle::Xcb(handle)) => println!("x11 window {}", handle.window),
+                    other => println!("not an X11 window: {other:?}"),
+                }
+                self.told = true;
+            }
+            ui.input(|input| {
+                for event in &input.events {
+                    match event {
+                        egui::Event::PointerButton {
+                            pos,
+                            button,
+                            pressed: true,
+                            ..
+                        } => {
+                            eprintln!("shell press {button:?} at {} {}", pos.x, pos.y);
+                        }
+                        egui::Event::Key {
+                            key, pressed: true, ..
+                        } => eprintln!("shell key {key:?}"),
+                        _ => {}
+                    }
+                }
+            });
+        }
         self.show(ui);
     }
 }

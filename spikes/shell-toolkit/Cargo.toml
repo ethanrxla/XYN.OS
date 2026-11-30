@@ -2,7 +2,7 @@
 # A separate workspace, so that neither toolkit's dependency tree enters the main Cargo.lock.
 [workspace]
 resolver = "3"
-members = ["core", "mixer-iced", "mixer-egui"]
+members = ["core", "mixer-iced", "mixer-egui", "editor-probe"]
 
 [workspace.package]
 version = "0.0.0"

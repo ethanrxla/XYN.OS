@@ -4667,6 +4667,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xyn-spike-editor-probe"
+version = "0.0.0"
+dependencies = [
+ "x11rb",
+]
+
+[[package]]
 name = "xyn-spike-mixer-egui"
 version = "0.0.0"
 dependencies = [
@@ -4674,6 +4681,7 @@ dependencies = [
  "egui",
  "egui_kittest",
  "png",
+ "raw-window-handle",
  "xyn-spike-shell-core",
 ]
 
