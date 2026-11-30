@@ -191,10 +191,18 @@ The renderer stages a stem set privately and renames the complete
 directory under the publication lock. A failed encode, clipping
 rejection or path conflict leaves any existing bundle intact.
 Successful reports carry an `ownership` marker with
-`kind: "xyn-render.output"`, `schemaVersion: 1` and the WAV's
-`wavSha256`. Replacement requires matching markers and hashes for
-every existing file. This preserves unmarked legacy pairs,
-unrelated files and edited WAVs. The rejection sidecar retains its
+`kind: "xyn-render.output"` (single exports) or `"xyn-render.stem"`
+(bundle members), `schemaVersion: 1` and the WAV's `wavSha256`.
+Replacement requires matching markers and hashes for every existing
+file, and every WAV in a bundle must carry the stem kind. This
+preserves unmarked legacy pairs, unrelated files, edited WAVs and a
+separate single export saved inside a bundle. A single export that
+replaces a WAV also records its `previousWavSha256`. A run killed
+between the report and WAV renames leaves the new report beside that
+WAV, or a first report alone; the next run accepts either state as
+its own and completes the pair. Only input collisions stop a render
+before it starts. A clipping rejection writes its sidecar even beside
+an unmarked legacy pair, which it leaves untouched. The rejection sidecar retains its
 separate `xyn-render.rejected` marker. Ordinary one-WAV exports keep
 their adjacent report and WAV-last publication under the lock. Stem
 bundle publication is atomic as a directory.

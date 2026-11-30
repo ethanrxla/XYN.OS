@@ -15,6 +15,7 @@ use crate::Result;
 
 pub(super) const REJECTED_REPORT_KIND: &str = "xyn-render.rejected";
 const OUTPUT_KIND: &str = "xyn-render.output";
+const STEM_KIND: &str = "xyn-render.stem";
 const MAX_REPORT_BYTES: u64 = 4096;
 
 #[derive(Serialize, Deserialize)]
@@ -23,16 +24,44 @@ pub(super) struct Ownership {
     schema_version: u32,
     kind: String,
     wav_sha256: String,
+    /// Hash of the WAV this report replaces. A run killed between the
+    /// report and WAV renames leaves the new report beside that WAV; the
+    /// next run recognises the pair as its own and finishes the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_wav_sha256: Option<String>,
 }
 
 impl Ownership {
-    pub(super) fn for_wav(path: &Path) -> Result<Self> {
+    /// Marker for a single-WAV export that replaces `previous`, the hash of
+    /// the WAV now at the destination, if any.
+    pub(super) fn for_output(path: &Path, previous: Option<String>) -> Result<Self> {
         Ok(Self {
             schema_version: REPORT_SCHEMA_VERSION,
             kind: OUTPUT_KIND.into(),
             wav_sha256: xyn_media::hash_file(path)?.to_string(),
+            previous_wav_sha256: previous,
         })
     }
+
+    /// Marker for a member of a stem bundle. Its own kind keeps a separate
+    /// single-WAV export saved inside the bundle from passing as a member.
+    pub(super) fn for_stem(path: &Path) -> Result<Self> {
+        Ok(Self {
+            schema_version: REPORT_SCHEMA_VERSION,
+            kind: STEM_KIND.into(),
+            wav_sha256: xyn_media::hash_file(path)?.to_string(),
+            previous_wav_sha256: None,
+        })
+    }
+}
+
+/// What a single-WAV export found at its destination and may replace.
+#[derive(Default)]
+pub(super) struct Existing {
+    /// Hash of the owned WAV at the destination.
+    pub(super) wav: Option<String>,
+    /// Whether an owned report is at the destination.
+    pub(super) report: bool,
 }
 
 #[derive(Deserialize)]
@@ -133,25 +162,61 @@ fn conflict(path: &Path) -> Box<dyn std::error::Error> {
     format!("render output path conflict: {}", path.display()).into()
 }
 
-pub(super) fn pair_exists(wav: &Path, report: &Path) -> Result<bool> {
+fn marked(report: &Path, kind: &str) -> Result<Ownership> {
+    let marked = marker::<OutputMarker>(report)
+        .ok_or_else(|| conflict(report))?
+        .ownership;
+    if marked.schema_version != REPORT_SCHEMA_VERSION || marked.kind != kind {
+        return Err(conflict(report));
+    }
+    Ok(marked)
+}
+
+fn wav_hash(wav: &Path) -> Result<String> {
+    if !fs::symlink_metadata(wav)?.is_file() {
+        return Err(conflict(wav));
+    }
+    Ok(xyn_media::hash_file(wav)?.to_string())
+}
+
+/// Check a single-WAV destination. Besides an absent or complete owned
+/// pair, accept the two states a run killed between its renames leaves:
+/// the new report beside the WAV it replaces, or a first report alone.
+pub(super) fn pair_exists(wav: &Path, report: &Path) -> Result<Existing> {
     match (present(wav)?, present(report)?) {
-        (false, false) => Ok(false),
+        (false, false) => Ok(Existing::default()),
         (true, true) => {
-            let marked = marker::<OutputMarker>(report)
-                .ok_or_else(|| conflict(report))?
-                .ownership;
-            if marked.schema_version != REPORT_SCHEMA_VERSION
-                || marked.kind != OUTPUT_KIND
-                || !fs::symlink_metadata(wav)?.is_file()
-                || xyn_media::hash_file(wav)?.to_string() != marked.wav_sha256
-            {
+            let marked = marked(report, OUTPUT_KIND)?;
+            let hash = wav_hash(wav)?;
+            if hash != marked.wav_sha256 && marked.previous_wav_sha256.as_ref() != Some(&hash) {
                 return Err(conflict(wav));
             }
-            Ok(true)
+            Ok(Existing {
+                wav: Some(hash),
+                report: true,
+            })
+        }
+        (false, true) => {
+            if marked(report, OUTPUT_KIND)?.previous_wav_sha256.is_some() {
+                return Err(conflict(report));
+            }
+            Ok(Existing {
+                wav: None,
+                report: true,
+            })
         }
         (true, false) => Err(conflict(wav)),
-        (false, true) => Err(conflict(report)),
     }
+}
+
+fn stem_exists(wav: &Path, report: &Path) -> Result<()> {
+    if !present(report)? {
+        return Err(conflict(wav));
+    }
+    if wav_hash(wav)? != marked(report, STEM_KIND)?.wav_sha256 {
+        return Err(conflict(wav));
+    }
+    Ok(())
 }
 
 pub(super) fn bundle_exists(path: &Path, inputs: &[PathBuf]) -> Result<bool> {
@@ -173,7 +238,7 @@ pub(super) fn bundle_exists(path: &Path, inputs: &[PathBuf]) -> Result<bool> {
             let wav = path.join(name);
             let report = append(&wav, ".json");
             check_inputs(path, &[&wav, &report], inputs)?;
-            pair_exists(&wav, &report)?;
+            stem_exists(&wav, &report)?;
         } else {
             let paired = name
                 .strip_suffix(".json")
@@ -215,11 +280,11 @@ pub(super) fn publish_pair(
     wav: &Path,
     staged_report: &Path,
     report: &Path,
-    existed: bool,
+    existing: &Existing,
 ) -> Result<()> {
-    replace(staged_report, report, existed)?;
-    if let Err(error) = replace(staged_wav, wav, existed) {
-        if let Err(rollback) = replace(report, staged_report, existed) {
+    replace(staged_report, report, existing.report)?;
+    if let Err(error) = replace(staged_wav, wav, existing.wav.is_some()) {
+        if let Err(rollback) = replace(report, staged_report, existing.report) {
             return Err(io::Error::other(format!(
                 "WAV publication failed ({error}) and report rollback failed ({rollback})"
             ))

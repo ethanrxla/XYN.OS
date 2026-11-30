@@ -700,3 +700,92 @@ fn instrument_fades_automation_and_pre_fader_sends_use_the_render_graph() {
     fails(fixture.command(&["--format", "32"]), "invalid MIDI channel");
     assert_eq!(fs::read(&fixture.output).unwrap(), original);
 }
+
+#[test]
+fn stem_replacement_refuses_a_separate_export_saved_inside_the_bundle() {
+    let mut fixture = stem_fixture();
+    let bundle = fixture.temp.path().join("bundle");
+    fixture.output = bundle.clone();
+    ok(fixture.command(&["--format", "32", "--stems", "a,bus/b"]));
+    fixture.output = bundle.join("reference.wav");
+    ok(fixture.command(&["--format", "32"]));
+    let before = directory_bytes(&bundle);
+    assert!(before.contains_key(std::ffi::OsStr::new("reference.wav.json")));
+
+    fixture.output = bundle.clone();
+    fails(
+        fixture.command(&["--format", "32", "--stems", "a,bus/b"]),
+        "path conflict",
+    );
+    assert_eq!(directory_bytes(&bundle), before);
+    let member: Value =
+        serde_json::from_slice(&fs::read(bundle.join("a.wav.json")).unwrap()).unwrap();
+    assert_eq!(member["ownership"]["kind"], "xyn-render.stem");
+}
+
+/// Rewrite the destination as a run killed between the report and WAV
+/// renames leaves it: a new report beside the WAV it replaces.
+fn interrupt_after_report_rename(fixture: &Fixture, previous: Option<String>) {
+    let mut report = fixture.report();
+    report["lengthFrames"] = json!(1);
+    report["ownership"]["wavSha256"] = json!("0".repeat(64));
+    match previous {
+        Some(hash) => report["ownership"]["previousWavSha256"] = json!(hash),
+        None => {
+            report["ownership"]
+                .as_object_mut()
+                .unwrap()
+                .remove("previousWavSha256");
+            fs::remove_file(&fixture.output).unwrap();
+        }
+    }
+    fs::write(fixture.report_path(), serde_json::to_vec(&report).unwrap()).unwrap();
+}
+
+#[test]
+fn a_rerun_finishes_a_publication_interrupted_between_renames() {
+    let fixture = Fixture::new(480, 0.125);
+    ok(fixture.command(&[]));
+    let old = hash_file(&fixture.output).unwrap().to_string();
+    interrupt_after_report_rename(&fixture, Some(old));
+    ok(fixture.command(&[]));
+    let report = fixture.report();
+    assert_eq!(report["lengthFrames"], 480);
+    assert_eq!(
+        report["ownership"]["wavSha256"],
+        hash_file(&fixture.output).unwrap().to_string()
+    );
+
+    // A first export interrupted the same way leaves only its report.
+    interrupt_after_report_rename(&fixture, None);
+    ok(fixture.command(&[]));
+    assert_eq!(fixture.report()["lengthFrames"], 480);
+    assert!(fixture.output.is_file());
+
+    // A report that names neither the WAV nor what it replaced still guards it.
+    let mut report = fixture.report();
+    report["ownership"]["previousWavSha256"] = json!("1".repeat(64));
+    fs::write(fixture.report_path(), serde_json::to_vec(&report).unwrap()).unwrap();
+    fs::write(&fixture.output, b"edited elsewhere").unwrap();
+    fails(fixture.command(&[]), "path conflict");
+    assert_eq!(fs::read(&fixture.output).unwrap(), b"edited elsewhere");
+}
+
+#[test]
+fn a_clipping_render_reports_beside_an_unmarked_legacy_pair() {
+    let fixture = Fixture::new(480, 0.125);
+    fs::write(&fixture.output, b"legacy wav").unwrap();
+    fs::write(fixture.report_path(), b"{\"legacy\":true}").unwrap();
+    let mut clipped = fixture.document();
+    clipped["tracks"][0]["gain"] = json!(16.0);
+    fixture.set_document(clipped);
+    fails(fixture.command(&[]), "render clipped");
+    let rejected = fixture.output.with_extension("wav.rejected.json");
+    let report: Value = serde_json::from_slice(&fs::read(&rejected).unwrap()).unwrap();
+    assert_eq!(report["clipped"], true);
+    assert_eq!(fs::read(&fixture.output).unwrap(), b"legacy wav");
+    assert_eq!(
+        fs::read(fixture.report_path()).unwrap(),
+        b"{\"legacy\":true}"
+    );
+}
