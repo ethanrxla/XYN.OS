@@ -276,3 +276,19 @@ Stopped at the end of block E3, before block F.
   Claude's `scripts/check`. Roll back through Git reverts. Preserve schema 12
   backups and use a schema 11 checkpoint with its sidecars on the older build.
 - Block F and the Codex 2 chain are complete.
+
+### Chain 31 done
+
+- Branch , implementation . Added the engine-neutral
+   library and silent  binary. A dedicated acceptor
+  and bounded client readers share the native framing and capability
+  handshake. One control thread owns the session, uses a 16-entry request
+  queue and returns  on overload.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked build and
+  469 locked workspace tests passed, with six opt-in codec tests ignored.
+  Tested two editing clients with an event subscriber, a stalled frame,
+  overload while an engine edit waits, and the built CLI and TUI against
+  the same real  socket.
+- The new crate uses existing workspace packages. No external dependency
+  or licence changes. Claude runs  and switches the systemd
+  unit. Revert the implementation to roll back.
