@@ -9,6 +9,7 @@
   rustfmt,
   stdenv,
   cargo-about,
+  fetchurl,
 }:
 let
   # Only Rust inputs, so Nix-only or doc changes don't rebuild the workspace.
@@ -31,6 +32,18 @@ let
     src;
 
   cargoDeps = rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
+
+  # Upstream notices for crates published without their licence file, so cargo-about (offline)
+  # can only print the generic licence text and would drop the copyright line.
+  extraNotices = [
+    {
+      crates = "dasp_frame, dasp_sample (RustAudio)";
+      file = fetchurl {
+        url = "https://raw.githubusercontent.com/RustAudio/dasp/d0892971a3b72dee9b3ff0d16f94b0962605e858/LICENSE-MIT";
+        hash = "sha256-sdbfQe06qWgG50xylETXwSHZDmZgpq7QHSmOA/3kdaA=";
+      };
+    }
+  ];
 
   cargoCheck =
     name: nativeBuildInputs: command:
@@ -85,6 +98,17 @@ in
       runHook postBuild
     '';
     installPhase = ''
+      {
+        echo "## Upstream copyright notices"
+        echo
+        echo "Crates published without their licence file. The text above is the generic licence;"
+        echo "these are the upstream notices, from the pinned source."
+      ${lib.concatMapStrings (n: ''
+        printf '\n### %s\n\n```text\n' ${lib.escapeShellArg n.crates}
+        cat ${n.file}
+        printf '```\n'
+      '') extraNotices}
+      } >>THIRD-PARTY-RUST.md
       install -Dm644 THIRD-PARTY-RUST.md $out/THIRD-PARTY-RUST.md
     '';
   };

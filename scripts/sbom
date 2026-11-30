@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Software bill of materials and licence summary for a built XynOS image (CREDITS.md, licensing/).
-# Usage: scripts/sbom [host]   (default xyn-vm; any nixosConfigurations name)
+# Usage: scripts/sbom [host]   (default xyn-vm; any installed-system host, not the live ISO)
 # Builds the host's system closure (downloads several GB the first time, like scripts/build-vm),
 # then writes result-sbom/<host>.spdx.json, <host>.cdx.json, <host>.csv and <host>-licences.txt
 # (git-ignored like other result-* build output).
@@ -9,6 +9,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 host="${1:-xyn-vm}"
+# A live ISO also copies boot binaries (rEFInd, Memtest86+, syslinux) outside the system closure,
+# which this scan can't see. Refuse rather than write an incomplete inventory.
+if [ "$(nix eval --json ".#nixosConfigurations.$host.config.system.build" --apply 'b: b ? isoImage')" = true ]; then
+  echo "sbom: $host is a live ISO; its boot binaries sit outside the closure, so this scan would miss them" >&2
+  exit 2
+fi
 out="result-sbom"
 mkdir -p "$out"
 nix build -L -o "$out/system-$host" ".#nixosConfigurations.$host.config.system.build.toplevel"

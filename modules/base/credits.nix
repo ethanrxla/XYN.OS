@@ -4,8 +4,15 @@
 let
   cfg = config.xyn.credits;
 
+  # Compound expressions (`lib.licenses.AND`/`OR`/`WITH`) render as one SPDX expression string.
   licenseId =
-    l: if builtins.isAttrs l then l.spdxId or l.shortName or l.fullName or "unknown" else toString l;
+    l:
+    if builtins.isAttrs l && (l.licenseType or "simple") != "simple" then
+      lib.licenses.toSPDX l
+    else if builtins.isAttrs l then
+      l.spdxId or l.shortName or l.fullName or "unknown"
+    else
+      toString l;
 
   # Name, version, licences and homepage of each package installed system-wide, taken from
   # nixpkgs `meta`. The full build closure (libraries, kernel modules, ...) comes from scripts/sbom.
