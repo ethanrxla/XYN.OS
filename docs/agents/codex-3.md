@@ -327,19 +327,21 @@ prevents a low-energy prefix from standing in for the main signal.
 The 16 Mi sample-comparison cap remains and rejected a full-range probe
 that exceeded it. Ties keep the earliest lag.
 
-These values were measured with the same fixture inputs against
-`cc9cec2` (20b), `c10ac74` (20c), `e3238ca` (20d), and the 20e implementation.
+The 20b through 20e values used the original captures with `cc9cec2`,
+`c10ac74`, `e3238ca`, and `4c6ebcf`. The 20f column uses the same input
+fixtures with a full capture where needed. The inadequate-capture
+variants retain their short captures.
 
-| Regression | 20b | `c10ac74` | 20d | 20e |
-| --- | --- | --- | --- | --- |
-| Silent first frame, lag 17 requested with 25 captured frames | 5 frames | 5 frames | 5 frames | 5 frames |
-| Devin's short-tail match | 5 frames, mismatch | 1 frame | 1 frame | 1 frame |
-| Equal-length 48-frame capture with pure delay | 7 frames | 0 frames, mismatch | 7 frames | 7 frames |
-| Insufficient coverage, eight-frame capture or four-frame common prefix with too little energy | InvalidGeometry / 7 frames | InvalidGeometry / 0 frames, mismatch | InsufficientCaptureCoverage for both | InsufficientCaptureCoverage for both |
-| Equal-length 48-frame capture with gain and mild saturation | 7 frames | 0 frames, mismatch | 7 frames | 7 frames |
-| 384,000-frame padded fixture, max lag 44 | `ExcessiveCorrelation` | 7 frames | `ExcessiveCorrelation` | 7 frames |
-| Five-second fixture over the work cap | `ExcessiveCorrelation` | `ExcessiveCorrelation` | `ExcessiveCorrelation` | `WorkLimitExceeded`, sanity, tail and bypass available |
-| Clipped two-event capture | 6 frames, mismatch | 2 frames | 6 frames, mismatch | `Inconclusive` |
+| Regression | 20b | `c10ac74` | 20d | 20e | 20f |
+| --- | --- | --- | --- | --- | --- |
+| Silent first frame, lag 17 requested with 25 captured frames | 5 frames | 5 frames | 5 frames | 5 frames | 5 frames |
+| Devin's short-tail match | 5 frames, mismatch | 1 frame | 1 frame | 1 frame | 1 frame with capture tail |
+| Equal-length 48-frame capture with pure delay | 7 frames | 0 frames, mismatch | 7 frames | 7 frames | 7 frames with capture tail |
+| Insufficient coverage, eight-frame capture or four-frame common prefix with too little energy | InvalidGeometry / 7 frames | InvalidGeometry / 0 frames, mismatch | InsufficientCaptureCoverage for both | InsufficientCaptureCoverage for both | `InsufficientCaptureCoverage` for both |
+| Equal-length 48-frame capture with gain and mild saturation | 7 frames | 0 frames, mismatch | 7 frames | 7 frames | 7 frames with capture tail |
+| 384,000-frame padded fixture, max lag 44 | `ExcessiveCorrelation` | 7 frames | `ExcessiveCorrelation` | 7 frames | 7 frames |
+| Five-second fixture over the work cap | `ExcessiveCorrelation` | `ExcessiveCorrelation` | `ExcessiveCorrelation` | `WorkLimitExceeded`, sanity, tail and bypass available | `WorkLimitExceeded`, sanity, tail and bypass available |
+| Clipped two-event capture | 6 frames, mismatch | 2 frames | 6 frames, mismatch | `Inconclusive` | 2 frames with capture tail |
 
 The original silent-first fixture captured only 18 frames at the same
 requested maximum. Both previous versions reported 5 frames even though
@@ -404,3 +406,62 @@ Nix lint, VM validation, and stacked PR updates remain pending.
 Roll back by reverting the affected commits newest first on
 `codex/c3-lab-measure` and merging the reverts forward. Revert the contract
 and notes commit on the tip when rolling back the full pass.
+
+## Prompt 20f — done (Block G7)
+
+Implementation `e067748` on `codex/c3-lab-measure` (#63), merged forward
+through `codex/c3-lab-contracts`. The least-squares fit scores every lag
+against the full fixture and derives polarity from the sign of the winning
+dot product. Confidence uses the energy of the entire capture. The
+sparse search charges every nonzero input sample at every lag to the
+16 Mi comparison cap. The source documents the derivation and work bound.
+
+All in-tree `measure()` callers are in
+`crates/xyn-plugin-lab/tests/measure.rs`. Its simulated renderer feeds
+`max_lag_frames` of silence after the entire fixture so the capture
+includes every tested shift. There is no production render caller in
+this stack. Equal-length captures with a positive search maximum, and
+a capture one frame short of full coverage, report
+`InsufficientCaptureCoverage`.
+
+| 20f regression | Observed result |
+| --- | --- |
+| Nearly constant fixture, 2-frame delay | 2 frames with full coverage. Truncated capture: `InsufficientCaptureCoverage` |
+| Clipped transient with trailing silence | 1 frame |
+| Clipped transient among four quieter repeated events | 2 frames with full coverage. Original short capture: `InsufficientCaptureCoverage` |
+| Gain −1 with 4-frame delay | 4 frames, inverted, confidence 1 in JSON and CSV |
+| Period-8 sine with 3-frame delay | 3 frames, normal polarity |
+| Exact tie across polarities | `Inconclusive` in JSON and CSV |
+| 8,191 nonzero samples across 4,096 lags | `WorkLimitExceeded`, sanity and tail available |
+| Unmatched energy beyond the fixture | Confidence falls to 1/√2 when half the capture energy is explained. Below 1e-6, the outcome is `NoMatch` |
+
+A Rust probe against `4c6ebcf` reproduced the three reported wrong lags
+of 0, 0 and 16 with the original capture lengths. The padded nearly
+constant fixture and padded repeated-event fixture both returned 2 in
+that probe. The clipped transient with trailing silence used full
+coverage in both versions and changed from 0 to 1.
+
+Rust 1.99.1. All 22 tests in
+`cargo test --locked -p xyn-plugin-lab --test measure` passed. Each branch
+passed `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings` and
+`cargo test --workspace --locked` under umask 022 before push.
+
+| Branch | Implementation or merge | Passed | Failed | Ignored |
+| --- | --- | ---: | ---: | ---: |
+| `codex/c3-lab-measure` | `e067748` | 260 | 0 | 1 |
+| `codex/c3-validator` | `8897b92` | 261 | 0 | 1 |
+| `codex/c3-trace-stats` | `81f6068` | 269 | 0 | 1 |
+| `codex/c3-recall-consent` | `fc1b79b` | 273 | 0 | 1 |
+| `codex/c3-recall-timeline` | `99d86b2` | 276 | 0 | 1 |
+| `codex/c3-patch-destinations` | `13db9e2` | 278 | 0 | 1 |
+| `codex/c3-lab-contracts` | `5cbbe13` | 278 | 0 | 1 |
+
+The single ignored media fixture requires FFmpeg with specific encoders.
+No dependencies or licenses changed. Nix is unavailable. `scripts/check`
+stopped at `nix: command not found`. Claude owns the pending
+`scripts/check`, Nix lint, VM validation and stacked draft PR updates.
+Architect review is pending.
+
+To roll back, revert `e067748` on `codex/c3-lab-measure`, merge the revert
+forward and revert this contract and notes update on the stack tip.

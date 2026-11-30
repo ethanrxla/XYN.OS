@@ -91,31 +91,35 @@ repeats the hashes, rate, block size, channels and seed.
 
 | Public result | Calculation and units |
 | --- | --- |
-| `Latency` | Impulse uses the dominant peak offset in frames. Other signals use normalized absolute cross-correlation over the full inclusive range from zero to `max_lag_frames`. Record the typed `LatencyOutcome`, optional `measured_frames`, `reported_frames` from `reported_latency_frames`, `tolerance_frames` and optional `mismatch`. A comparison is emitted only for `Measured`. |
+| `Latency` | Impulse uses the dominant peak offset in frames. Other signals fit a delayed and gain-scaled copy of the full fixture over the inclusive range from zero to `max_lag_frames`. The report records the typed `LatencyOutcome`, optional `measured_frames`, `reported_frames` from `reported_latency_frames`, `tolerance_frames` and optional `mismatch`. A measured correlation also gives `polarity` (`normal` or `inverted`) and `confidence` (an absolute normalized dot product from 0 to 1). |
 | `Sanity` | Counts `nan_samples`, `infinite_samples` and `denormal_samples_after_input`, records the zero-based interleaved `first_nonfinite_sample` and finite `dc_offset_per_channel` in full scale. |
 | `Tail` | Looks after the input end for the last frame at or above positive finite `tail_threshold` in full scale. Nonfinite values prevent settling. `Settled` gives frames and seconds. `Truncated` gives observed frames when the recording ends before a below-threshold tail. |
 | `Bypass`, `Null`, `NullDb` | Optional bypass `output` of the same length uses the level-match `gain_offset_db` before subtraction. `residual_rms` is full scale and `residual_dbfs` is `DbFs` or typed `NegativeInfinity`. Random or nonlinear fixtures require a seed to report a null. |
 
-Impulse, sanity, tail and bypass each take O(samples). Correlation takes
-O(input samples + requested lags × common-window samples + up to four
-candidates × additional overlap samples). The initial search uses the same
-input prefix at every lag from zero to `max_lag_frames`. It omits trailing
-all-zero frames and must retain at least two frames and half the finite
-input energy. An inadequate window returns `InsufficientCaptureCoverage`.
+Impulse, sanity, tail and bypass each take O(samples). For correlation,
+render the entire fixture followed by at least `max_lag_frames` of silence.
+Pass the original fixture as input and the full capture as output. Shorter
+captures return `InsufficientCaptureCoverage`. Bypass null still takes a
+separate output of the same length as the input.
 
-The four strongest positive matches are rescored across the fixture
-signal captured at each lag. The score multiplies normalized correlation
-by the fraction of input energy in that overlap. A gap of one percentage
-point or less between the best and runner-up yields `Inconclusive`. An
-unscorable signal gives `NoMatch`. Both passes share the 16 Mi
-sample-comparison cap. Re-scoring reuses the common-window sums and
-charges the extension to that cap. `WorkLimitExceeded` leaves the other
-measurements available. The latency outcome appears in JSON and CSV.
+The lag with the largest absolute fixture-to-capture dot product minimizes
+the squared residual over the full capture. The dot product's sign gives
+polarity. Capture energy includes every output sample and is used only to
+compute confidence. Silent signals and confidence below 1e-6 yield
+`NoMatch`. A relative tie within 1e-6 or nonfinite samples yield
+`Inconclusive`. Polarity and confidence are null in JSON and blank in CSV
+when no correlation fit is reported.
+
+Correlation takes O(input samples + output samples + requested lags ×
+nonzero input samples) time and O(nonzero input samples) scratch space.
+Only nonzero input samples take part in each dot product. A search that
+would exceed 16 Mi sample comparisons returns `WorkLimitExceeded` with
+sanity, tail and bypass still available.
 
 Output ending before `input_end_frame` still gives a report with a
-truncated tail and zero observed tail frames. Scratch space is O(channels)
-plus a fixed four candidates. `measure::Error` covers `InvalidGeometry`,
-`InvalidThreshold`, `InvalidBypass` and `NonDeterministicNull`. `measure::Report`
+truncated tail and zero observed tail frames. `measure::Error` covers
+`InvalidGeometry`, `InvalidThreshold`, `InvalidBypass` and
+`NonDeterministicNull`. `measure::Report`
 exposes `latency`, `sanity`, `tail` and `bypass` via `json` and `csv`
 in O(output bytes), with explicit unit labels in CSV.
 
