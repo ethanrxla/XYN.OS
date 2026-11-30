@@ -279,16 +279,16 @@ Stopped at the end of block E3, before block F.
 
 ### Chain 31 done
 
-- Branch , implementation . Added the engine-neutral
-   library and silent  binary. A dedicated acceptor
+- Branch `codex/c2-daemon`, implementation `48bfb92`. Added the engine-neutral
+  `xyn-daemon::run` library and silent `xynd` binary. A dedicated acceptor
   and bounded client readers share the native framing and capability
   handshake. One control thread owns the session, uses a 16-entry request
-  queue and returns  on overload.
+  queue and returns `BUSY` on overload.
 - Rust 1.99.1 formatting, Clippy with warnings denied, locked build and
   469 locked workspace tests passed, with six opt-in codec tests ignored.
   Tested two editing clients with an event subscriber, a stalled frame,
   overload while an engine edit waits, and the built CLI and TUI against
-  the same real  socket.
+  the same real `xynd` socket.
 - The new crate uses existing workspace packages. No external dependency
-  or licence changes. Claude runs  and switches the systemd
+  or licence changes. Claude runs `scripts/check` and switches the systemd
   unit. Revert the implementation to roll back.
