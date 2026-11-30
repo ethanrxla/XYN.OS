@@ -1,7 +1,13 @@
 mod audio;
+mod bundle;
+pub(crate) use bundle::rooted_asset_path;
 mod automation;
+mod markers;
 mod mixer;
+mod scenes;
 mod timeline;
+pub(crate) use scenes::LaunchedSource;
+pub(crate) use timeline::generated_note_id;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,7 +18,7 @@ use xyn_protocol::{
     RouteConnect, SendAdd, SourceTrackKind, TrackClone, TrackSet,
 };
 
-pub(crate) const MAX_LABEL_CHARS: usize = 128;
+pub(crate) use xyn_protocol::MAX_LABEL_CHARS;
 
 const MAX_TRACKS: usize = 128;
 const MAX_EFFECTS_PER_TRACK: usize = 32;
@@ -23,6 +29,8 @@ pub(crate) const MAX_PARAMETERS_PER_EFFECT: usize = 128;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Project {
     tracks: BTreeMap<String, Track>,
+    scenes: BTreeMap<String, scenes::Scene>,
+    scene_order: Vec<String>,
     patterns: BTreeMap<String, timeline::Pattern>,
     clips: BTreeMap<String, timeline::Clip>,
     routes: BTreeMap<String, RouteConnect>,
@@ -30,6 +38,10 @@ pub(crate) struct Project {
     assets: BTreeMap<String, audio::Asset>,
     audio_clips: BTreeMap<String, audio::AudioClip>,
     tempo_map: xyn_protocol::TempoMap,
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    loop_region: Option<xyn_protocol::LoopRegion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    markers: Vec<xyn_protocol::Marker>,
     automation_lanes: BTreeMap<String, automation::Lane>,
 }
 
@@ -39,6 +51,8 @@ struct Track {
     kind: TrackKind,
     name: String,
     armed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    muted: bool,
     gain_db: f32,
     effects: BTreeMap<String, Effect>,
     effect_chain: Vec<String>,
@@ -60,6 +74,8 @@ impl Default for Project {
                 mixer::DEFAULT_MASTER_ID.into(),
                 Track::new("Master", TrackKind::Master),
             )]),
+            scenes: BTreeMap::new(),
+            scene_order: Vec::new(),
             patterns: BTreeMap::new(),
             clips: BTreeMap::new(),
             routes: BTreeMap::new(),
@@ -67,6 +83,8 @@ impl Default for Project {
             assets: BTreeMap::new(),
             audio_clips: BTreeMap::new(),
             tempo_map: xyn_protocol::TempoMap::default(),
+            loop_region: None,
+            markers: Vec::new(),
             automation_lanes: BTreeMap::new(),
         }
     }
@@ -86,6 +104,10 @@ impl From<SourceTrackKind> for TrackKind {
 struct Effect {
     plugin_id: String,
     bypass: bool,
+    #[serde(skip)]
+    missing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    state_ref: Option<serde_json::Value>,
     parameters: BTreeMap<String, f32>,
 }
 
@@ -157,6 +179,23 @@ impl Project {
     pub(crate) fn apply(&mut self, command: &Command) -> Result<(), Error> {
         match command {
             Command::ProjectGet(_)
+            | Command::EventsSubscribe(_)
+            | Command::SessionRestrict(_)
+            | Command::LaunchSlot(_)
+            | Command::LaunchScene(_)
+            | Command::StopTrack(_)
+            | Command::StopAll(_)
+            | Command::BackToArrangement(_)
+            | Command::SessionGet(_)
+            | Command::SessionCapture(_)
+            | Command::NotesInRange(_)
+            | Command::ProjectSaveAs(_)
+            | Command::ProjectSnapshotCreate(_)
+            | Command::ProjectSnapshotList(_)
+            | Command::ProjectSnapshotRestore(_)
+            | Command::ProjectAudit(_)
+            | Command::ProjectPreview(_)
+            | Command::ProjectNew(_)
             | Command::MixerLatency(_)
             | Command::ProjectSave(_)
             | Command::ProjectOpen(_)
@@ -199,6 +238,7 @@ impl Project {
                 {
                     return Err(invalid("disconnect incoming and outgoing routes before removing the track"));
                 }
+                self.remove_session_track(&args.track_id)?;
                 self.tracks.remove(&args.track_id);
                 self.remove_track_lanes(&args.track_id);
                 self.clips.retain(|_, clip| clip.track_id != args.track_id);
@@ -208,18 +248,21 @@ impl Project {
             Command::TrackSet(args) => {
                 if let Some(gesture) = &args.gesture_id {
                     validate_label(gesture)?;
-                    if args.arm.is_some() {
-                        return Err(invalid("gain gestures cannot change arm state"));
+                    if args.arm.is_some() || args.muted.is_some() {
+                        return Err(invalid("gain gestures cannot change arm or mute state"));
                     }
                 }
                 let track = self.track_mut(&args.track_id)?;
-                if args.arm.is_none() && args.gain_db.is_none() {
-                    return Err(invalid("supply arm or gainDb"));
+                if args.arm.is_none() && args.gain_db.is_none() && args.muted.is_none() {
+                    return Err(invalid("supply arm, muted or gainDb"));
                 }
                 if let Some(gain) = args.gain_db {
                     track.gain_db = GainDb::new(gain)
                         .map_err(|err| invalid(&err.to_string()))?
                         .db();
+                }
+                if let Some(muted) = args.muted {
+                    track.muted = muted;
                 }
                 if let Some(armed) = args.arm {
                     if armed && matches!(track.kind, TrackKind::Bus | TrackKind::Master) {
@@ -249,6 +292,8 @@ impl Project {
                     args.instance_id.clone(),
                     Effect {
                         plugin_id: args.plugin_id.clone(),
+                        missing: false,
+                        state_ref: None,
                         bypass: false,
                         parameters: BTreeMap::new(),
                     },
@@ -270,6 +315,9 @@ impl Project {
                 chain.insert(slot, instance);
             }
             Command::FxBypass(args) => {
+                if !args.bypass {
+                    self.require_available_plugin(&args.track_id, &args.instance_id)?;
+                }
                 self.track_mut(&args.track_id)?
                     .effect_mut(&args.instance_id)?
                     .bypass = args.bypass;
@@ -297,6 +345,7 @@ impl Project {
                 ));
             }
             Command::FxSetParam(args) => {
+                self.require_available_plugin(&args.track_id, &args.instance_id)?;
                 validate_label(&args.parameter_id)?;
                 if let Some(gesture) = &args.gesture_id {
                     validate_label(gesture)?;
@@ -321,14 +370,48 @@ impl Project {
             Command::PatternCreate(args) => self.create_pattern(args)?,
             Command::PatternSetSteps(args) => self.set_pattern_steps(args)?,
             Command::PatternSetNotes(args) => self.set_pattern_notes(args)?,
+            Command::NoteAdd(_)
+            | Command::NoteRemove(_)
+            | Command::NoteMove(_)
+            | Command::NoteResize(_)
+            | Command::NoteSetVelocity(_)
+            | Command::NoteQuantize(_)
+            | Command::NoteTranspose(_)
+            | Command::NoteDuplicate(_) => self.edit_notes(command)?,
+            Command::SceneCreate(_)
+            | Command::SceneRemove(_)
+            | Command::SceneRename(_)
+            | Command::SceneReorder(_)
+            | Command::SlotSet(_)
+            | Command::SlotClear(_) => self.edit_scene(command)?,
+            Command::PatternDuplicate(args) => self.duplicate_pattern(args)?,
             Command::ClipPlace(args) => self.place_clip(args)?,
             Command::AssetRegister(args) => self.register_asset(args)?,
             Command::AudioClipPlace(args) => self.place_audio(args)?,
             Command::AudioClipTrim(args) => self.trim_audio(args)?,
             Command::AudioClipSplit(args) => self.split_audio(args)?,
             Command::AudioClipFade(args) => self.fade_audio(args)?,
-            Command::AutomationSetPoints(args) => self.set_automation(args)?,
+            Command::AutomationSetPoints(args) => {
+                if let xyn_protocol::AutomationTarget::PluginParameter {
+                    track_id,
+                    instance_id,
+                    ..
+                } = &args.target
+                {
+                    self.require_available_plugin(track_id, instance_id)?;
+                }
+                self.set_automation(args)?;
+            }
             Command::AutomationClear(args) => self.clear_automation(&args.target)?,
+            Command::LoopSet(args) => self.set_loop(args.clone())?,
+            Command::LoopClear(_) => self.loop_region = None,
+            Command::MarkerAdd(_)
+            | Command::MarkerMove(_)
+            | Command::MarkerRename(_)
+            | Command::MarkerRemove(_) => self.edit_marker(command)?,
+            Command::TempoMapSetMeter(args) => {
+                self.tempo_map = self.tempo_map.with_meter(args).map_err(invalid)?;
+            }
             Command::TempoMapSet(args) => {
                 self.tempo_map.clone_from(&args.points);
                 self.validate_clip_ranges(None)?;
@@ -414,6 +497,7 @@ impl Project {
         }
 
         let gain = source.gain_db;
+        let muted = source.muted;
         let name = args.name.as_ref().unwrap_or(&source.name).clone();
         self.add_track(&args.new_track_id, &name, kind)?;
         for (id, effect) in effects {
@@ -425,7 +509,9 @@ impl Project {
             }))?;
             *self.track_mut(&args.new_track_id)?.effect_mut(&id)? = effect;
         }
-        self.track_mut(&args.new_track_id)?.gain_db = gain;
+        let output = self.track_mut(&args.new_track_id)?;
+        output.gain_db = gain;
+        output.muted = muted;
         self.copy_automation(
             &args.source_track_id,
             &args.new_track_id,
@@ -456,6 +542,7 @@ impl Project {
             checked.apply(&Command::TrackSet(TrackSet {
                 track_id: track_id.clone(),
                 arm: Some(track.armed),
+                muted: Some(track.muted),
                 gain_db: Some(track.gain_db),
                 gesture_id: None,
             }))?;
@@ -479,10 +566,9 @@ impl Project {
                         gesture_id: None,
                     }))?;
                 }
-                checked
-                    .track_mut(&track_id)?
-                    .effect_mut(&instance_id)?
-                    .bypass = effect.bypass;
+                let restored = checked.track_mut(&track_id)?.effect_mut(&instance_id)?;
+                restored.bypass = effect.bypass;
+                restored.state_ref = effect.state_ref;
             }
             if !effects.is_empty() {
                 return Err(invalid("effect is missing from the checkpoint chain"));
@@ -501,9 +587,16 @@ impl Project {
             checked.add_send(&send)?;
         }
         checked.tempo_map = self.tempo_map;
+        if let Some(region) = self.loop_region {
+            checked.set_loop(region)?;
+        }
+        for marker in self.markers {
+            checked.add_marker(marker)?;
+        }
         checked.restore_timeline(self.patterns, self.clips)?;
         checked.restore_audio(self.assets, self.audio_clips)?;
         checked.restore_automation(self.automation_lanes)?;
+        checked.restore_scenes(self.scenes, self.scene_order)?;
         Ok(checked)
     }
 
@@ -567,6 +660,7 @@ impl Track {
             kind,
             name: name.into(),
             armed: false,
+            muted: false,
             gain_db: GainDb::UNITY.db(),
             effects: BTreeMap::new(),
             effect_chain: Vec::new(),

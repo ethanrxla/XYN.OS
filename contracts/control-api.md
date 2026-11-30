@@ -56,19 +56,120 @@ Rust typed command/event structures are the implementation default; wire schema 
 
 Clients supply canonical lowercase UUIDs for tracks, instances and routes. A plugin instance can accept multiple routes on distinct inputs. An instance on a different track has its own ID and parameter state. The engine adapter validates available devices, descriptors, parameter IDs and bus/channel bounds. The session validates ownership and rejects track cycles, including cycles through sidechains.
 
-A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CONFLICT` with the current revision. The session remembers the last 128 mutation receipts. A caller can retry a lost response using the same request ID and identical request; if a transient failure needs another execution, send a new request ID after refreshing state. Event streaming is pending.
+A mutation can supply `expectedRevision`. A stale revision returns `REVISION_CONFLICT` with the current revision. The session remembers the last 128 mutation receipts. A caller can retry a lost response using the same request ID and identical request; if a transient failure needs another execution, send a new request ID after refreshing state.
 
 ### Project files
 
-The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. Checkpoint reads and writes allow 2 MiB plus 256 bytes.
+The host enables both routes with `Session::with_project_store(RootedProjectStore::new(root)?)`. Without a configured store, both return `UNSUPPORTED`. Select an existing, host-managed project directory. Paths use slash-separated relative components. Empty components, `.`, `..`, absolute paths and symlinks are rejected. The rooted store resolves each directory without following links and performs file operations relative to the open directory descriptors. Checkpoint reads and writes allow 4 MiB plus 284 bytes.
 
-Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 6` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
+Save serializes the project model, including tracks, effects, routes, sends and timeline, in a JSON envelope with `schemaVersion: 12` and the last applied `revision`. A mode 0600 temporary file in the destination directory is synced before rename, and the directory is synced afterward. Save leaves the revision and history unchanged. If the directory sync fails, the rename may already have published the new file. Save and open are unavailable inside transactions.
 
-Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 6. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
+Open rejects corrupt files (including duplicate object fields or map keys), unsupported versions and invalid model state before asking `EngineControl::restore_project` to replace the engine state. A validation or engine error leaves the project, revision and history unchanged. Successful open replaces the model and clears history. Opening a version 1 file preserves tracks and routes and initializes empty pattern and clip maps. The next save writes schema 10. Undo history, request receipts and opaque plugin state stay outside the checkpoint.
+
+### Snapshot and delta events
+
+Send `events.subscribe` with optional `fromSequence` and `kinds`. The
+first frame is the applied response with the current revision and
+`result.sequence`. Later frames contain `{sequence, revision, type, payload}`.
+The framing limit is 1 MiB. Session sequences start at one. Subscribers may
+filter for `model`, `transport`, `history` and `project`. Resync markers are
+always delivered. Subscription is available on read-only projects.
+
+The session keeps the last 1,024 events. A resume cursor is the last sequence
+the client consumed. A retained cursor replays subsequent events once before
+the live stream. A cursor older than the available history or ahead of the
+session yields one `resync` at the current revision and sequence. Clients
+should use `project.get` to refresh, using its paging rules when necessary.
+A client can subscribe before fetching the snapshot and ignore queued model
+events already represented by its revision.
+
+Model payloads contain `commands`, the normalized reversible edit list.
+Transport payloads contain the acknowledged state. History payloads identify
+undo or redo and the new history depths. Project payloads identify save or
+open. On open, the server discards pending deltas for the previous project,
+sends the `project` and `resync` boundary frames to existing subscribers,
+then closes those streams.
+
+A session allows 16 subscriptions. Each gets a 256-event live queue
+independent of the retained replay. On overflow, the subscriber discards its
+pending backlog and next receives `resync`. Consecutive gain-only edits to
+the same target under the same gesture ID replace the earlier delta if it is
+still queued. The replay ring retains both. The control thread publishes in
+O(subscribers) after preparing the payload. Replay capture is O(retained
+events + subscribers). Disconnect drops pending references in O(backlog).
+Socket writes run on independent workers and a stalled client cannot block
+publication. Closing the client or shutting down the session ends delivery.
+
+MCP `xyn_events_subscribe` uses the same filter. The bridge acknowledges the
+tool call before forwarding events as `notifications/message` with level
+`info` and logger `xyn.events`. Each bridge has one subscription. It forwards
+one event at a time, so a blocked output uses the native queue and resync rule.
+A native event read error ends the subscription and sends a terminal
+notification with level `error` and data code `EVENT_STREAM_ERROR`. A
+successful replacement closes the old feed before acknowledging the new
+filter. Validation errors keep the old feed. At the native subscriber cap,
+the bridge closes the old feed and retries for its slot. If that retry
+fails, the tool error states that the previous subscription was closed.
+Stdio writes have a one-second deadline per JSON line. A failed write stops further request dispatch and
+wakes the stdio reader even when stdin remains open.
+
+### Connection capabilities
+
+The owning user's native socket admits ordinary full-access requests. A client
+can send `session.restrict` as its first frame with a `capabilities` array. It
+can send up to eight restriction frames. One three-second deadline covers
+the restriction exchange and reading the application request. Each
+restriction must be a subset of the connection's current authority. A request to
+add a missing capability is rejected and the current scope stays in effect.
+The normal request limit and event-stream behavior still apply. Scopes live
+only on the connection and are available with read-only projects.
+
+| Capability | Routes |
+|---|---|
+| `read` | Project snapshot, preview, bundle audit and snapshot listing, mixer latency, effect parameter discovery, event subscriptions |
+| `edit` | Reversible edits, transactions, undo and redo |
+| `transport` | Play, stop, record, seek and transport tempo |
+| `project` | Open, save, save-as, named snapshot creation and restoration, and start an empty unsaved project |
+
+The server checks permission before dispatch or receipt lookup. Denials return
+`PERMISSION_DENIED` with the missing capability and current revision. Recording
+also requires an armed track and a writable project. `project.new` restores the
+empty model before dropping the old file handle and clearing history, and ends
+subscriptions with the same boundary as open. Its work is bounded by the old
+model and history released on success.
+
+The MCP bridge defaults to `read,edit`. The user may set an explicit scope with
+`xyn-control-mcp --scope read,edit,transport`. The bridge narrows each native
+connection before using it, including event subscriptions. Tool discovery
+lists allowed tools and direct calls are checked by the native server.
+
+### Transaction preview
+
+Send `project.preview` with the same transaction ID, 1–32 command entries
+and optional `expectedRevision` as `project.transaction`. Preview requires
+`read`. The result contains `wouldApply`, the proposed revision (current
+revision on failure), and a `diff` with `added`, `removed` and `changed`
+objects. Entries identify a collection and its stable ID where applicable,
+and changes include the changed field names. The diff includes up to 128
+entries and describes the full result with `total` and `truncated`.
+
+Preview runs the real transaction's staging, normalization, validation and
+size checks against a copy, including preparing the prospective journal
+record when a project file is attached. Staging takes O(model bytes + input bytes + sum
+of edit costs), and the diff takes O(model bytes + map lookups). Failed
+validation returns the transaction's error inside the preview result. An
+absent or empty `commands` array returns a forecast with `wouldApply: false`,
+an empty diff and `INVALID_ARGUMENT`. Engine
+acknowledgment and journal I/O take place only during application. Preview
+leaves the active model, revision, history, journal and mutation receipts
+untouched. Asset registration previews hash at most 16 MiB in total per
+request. A larger verification returns `RESOURCE_LIMIT` in the forecast.
+CLI examples include `xyn run --dry-run edit.xyn`,
+`xyn --dry-run -c 'ch2 vol -6'` and `:preview ch2 vol -6` in the REPL.
 
 ### Transport and integration
 
-The native service uses `LocalListener::bind` with a private runtime directory, normally `$XDG_RUNTIME_DIR/xyn`. It binds `control.sock` with mode 0600 inside the mode 0700 directory. Run the accept loop on the control side and call `serve_client` with the stream and a single `Session<Engine>`. A connection carries one request and one response. The native server replies with `RESOURCE_LIMIT` for oversized headers and `INVALID_ARGUMENT` for truncated or malformed frames when the peer can receive a response. Error messages are capped at 512 UTF-8 bytes. Each frame has a four-byte unsigned big-endian payload length followed by UTF-8 JSON, with a 1 MiB payload limit. Track names and other validated labels accept up to 128 Unicode scalar values, matching the MCP label schema.
+The native service uses `LocalListener::bind` with a private runtime directory, normally `$XDG_RUNTIME_DIR/xyn`. It binds `control.sock` with mode 0600 inside the mode 0700 directory. Run the accept loop on the control side and call `serve_client` with the stream and a single `Session<Engine>`. An ordinary connection carries one request and one response. Event subscriptions keep the stream open. The native server replies with `RESOURCE_LIMIT` for oversized headers and `INVALID_ARGUMENT` for truncated or malformed frames when the peer can receive a response. Error messages are capped at 512 UTF-8 bytes. Each frame has a four-byte unsigned big-endian payload length followed by UTF-8 JSON, with a 1 MiB payload limit. Track names and other validated labels accept up to 128 Unicode scalar values, matching the MCP label schema.
 
 The adapter implements `EngineControl`. Application must be atomic from the session's perspective. Only acknowledge a mutation after the adapter has applied it. An adapter error must guarantee the command cannot apply later. For callback-bound changes, prepare resources on the control side and pass fixed-size, `Copy` commands and acknowledgments through the preallocated `rt::channel`. The audio endpoint processes at most one command per call in O(1) queue work. A full command queue returns the unsent command to control. A full acknowledgment queue leaves the next command queued and skips the callback. An empty command queue returns immediately. The audio drain takes a borrowed callback so it cannot free captured resources when it returns. Prepare its state before the audio loop and transfer the endpoints and callback state back to control for teardown. The adapter owns any pool of prepared graph resources and reclaims them off the audio thread.
 
@@ -195,7 +296,7 @@ Native graph commands address the master by `masterTrackId` like other UUID endp
 
 ### Checkpoint and history size
 
-The checkpoint file limit is 2 MiB plus 256 bytes. The extra bytes cover the
+The checkpoint file limit is 4 MiB plus 284 bytes. The 256 bytes cover the
 schema version, revision and full journal coverage metadata, including their
 largest encoded values. Reads, encoding and atomic writes use this file
 limit. A file above the limit fails open with `LOAD_FAILED`. Reading and
@@ -205,17 +306,20 @@ each schema version. It rejects duplicate keys at every depth before migration
 or engine restore. Parsing takes O(file bytes + object-key lookups) and linear
 space within the input bound.
 
-Open, single edits, transactions, undo, redo and journal replay use the same
-2 MiB limit for the canonical project model. The size check takes O(model
-bytes). Open checks the model after migration and validation, before restoring
-the engine or repairing the journal. Read-only open follows the same rule.
+Open, single edits, transactions, undo, redo and journal replay share a
+2 MiB limit on canonical project content, with a 28-byte allowance for the
+empty scene fields. The physical file budget also covers the 48 fixed bytes
+per stable note ID. The O(model bytes) check runs after migration and
+validation, before engine restore or journal repair. Read-only open follows the same rule.
 An oversized migrated model returns `RESOURCE_LIMIT` and leaves its checkpoint
 and journal untouched. A staged edit that exceeds the limit returns
 `RESOURCE_LIMIT` before changing the engine, model or journal.
 
 A model at the 2 MiB limit can be saved at the attached path or a new path.
 When the journal reaches its cap, save publishes a checkpoint and clears the
-journal so edits can resume.
+journal so edits can resume. If recovery preserved an incompatible journal
+suffix, save to the attached path returns `IO_ERROR` and preserves both
+files. Save to a fresh path can keep a copy of the recovered prefix.
 
 A journal record can hold a full model plus 1024 bytes of record envelope.
 The native frame limit is 1 MiB. Larger snapshots use revision-checked
@@ -239,7 +343,9 @@ is preserved for recovery.
 ### Assets, audio clips and tempo map
 
 - `asset.register` takes canonical lowercase `sha256`, a root-relative `path`, `sampleRate` (8000–384000 Hz) and positive source `frames`. The control layer checks the actual SHA-256 of a regular file opened without symlinks or traversal under the configured project root. The path limit is 4096 bytes and file limit 1 GiB. This model preview takes audio format metadata from the host and hashes the file without decoding it. Recovery validates registry metadata and references without reading source files. An adapter must check availability and integrity before using an asset.
-- `audioClip.place` takes `clipId`, `trackId`, `assetSha256`, `startSample`, `offsetSamples` and positive `lengthSamples`. All three sample fields are in the asset's sample rate. Placement is absolute elapsed time. Trim replaces offset and length and optionally `startSample`. Split takes `atSample` relative to the clip start and two fresh IDs (`leftClipId`, `rightClipId`). It partitions the timeline and source ranges without dropping or duplicating samples.
+- `audioClip.place` takes `clipId`, `trackId`, `assetSha256`, `startSample`, `offsetSamples` and positive `lengthSamples`. All three sample fields are in the asset's sample rate. Placement is absolute elapsed time. An optional `fades` object carries the
+  existing source anchors `startSample` and `endSample` and their `fadeIn`
+  and `fadeOut` curves. Trim replaces offset and length and optionally `startSample`. Split takes `atSample` relative to the clip start and two fresh IDs (`leftClipId`, `rightClipId`). It partitions the timeline and source ranges without dropping or duplicating samples.
 - `audioClip.fade` replaces both fades (`fadeIn`, `fadeOut`). Supply length and `linear` or `equalPower` curve for each selected fade. The model anchors the envelope to the source bounds at the time of the edit, so trim and split preserve fades at the same source samples. No audio edit writes the asset.
 - `tempoMap.set` replaces the 1–128 ordered `points` starting at tick zero. Each point has `tick`, integer `microsPerQuarter` (150000–3000000) and meter `numerator` (1–32) and `denominator` (power of two up to 32). Default tempo is 120 BPM in 4/4. Tick-to-sample conversion sums exact elapsed time across segments and floors once. Sample-to-tick returns the greatest tick whose mapped sample is at or below the input. Supported sample rates guarantee distinct sample positions per tick. Meter changes do not alter conversion. The existing `clip.place.bar` shorthand retains its fixed 4/4 interpretation. `transport.setTempo` changes only acknowledged transport tempo. The model tempo map is persistent and reversible.
 - Audio clips and tick-based pattern clips share one overlap check per track. Exact rational times let adjacent clips meet without rounding gaps. A tempo edit is refused if it would create an overlap. The check takes O(clips × tempo points + clips log clips), plus map lookups. Split is O(log clips). Both model registries cap their size at 1024 entries.
@@ -291,10 +397,10 @@ deadlines. The native service keeps mutation receipts only for requests that fit
 16 KiB cap so the full supported numeric point arrays fit. Transactions retain
 their 8192-byte cap. Paths are root-relative and limited to 4096 bytes.
 
-Project open reads at most 2 MiB plus 257 bytes for the checkpoint, and 32 MiB plus one
+Project open reads at most 4 MiB plus 285 bytes for the checkpoint, and 32 MiB plus one
 byte for the journal. These bounds include one extra byte to detect an oversized file.
-A journal accepts at most 4096 records, each at most 2 MiB plus
-1024 bytes with checksum and metadata. It applies the same structural JSON limits per
+A journal accepts at most 4096 records, each at most the checkpoint file
+limit plus 1024 bytes with checksum and metadata. It applies the same structural JSON limits per
 record. Recovery stops at the first bad record, including a resource-limit violation.
 Checkpoint arrangement validation builds the clip ranges once, then sorts and checks
 them in O(clips × tempo points + clips log clips), plus map lookups. Overall recovery
@@ -318,3 +424,268 @@ Native response parsing allows up to 4,128 entries per array or object to
 cover 32 plugin inserts on each of 128 tracks and the master. Requests and
 stored files retain the 4,096-entry cap. Both scans remain O(bytes) with
 a fixed 64-entry stack, and the native 1 MiB frame limit is unchanged.
+
+### XynScript arrangement and mixer commands
+
+```text
+bus "Room"
+let plate = bus("Plate")
+ch2 send "Room"
+channel2.send(plate, -6db, preFader)
+send("<send UUID>").sendSet(-12db, postFader)
+send("<send UUID>").sendRemove()
+sample("kick.raw").place(channel2, 0samples, 0samples, 240samples)
+clip("<clip UUID>").trim(10samples, 200samples)
+clip("<clip UUID>").fade(30samples, 10samples, equalPower)
+clip("<clip UUID>").split(80samples)
+channel2.automate(step, [[0, -12db], [960, 1]])
+channel2.fx[1].automate(threshold, linear, [[0, -24db], [960, 0.75]])
+channel2.fx[1].clearAutomation(threshold)
+channel2.clearAutomation()
+```
+
+`sample` resolves an already registered path or SHA-256 from the snapshot. The planner
+performs no filesystem access. Clip and send selectors use IDs from the snapshot.
+A zero fade length clears that edge. Quick sends are post-fader at 0 dB. An alias
+cannot shadow `master`, `mixer`, or a numbered `channel` selector. Scripts emit one
+revision-checked transaction. The REPL's `:latency` query displays track path and
+delay values and route/send compensation in samples. Tab offers bus targets in
+send calls and plugin parameter IDs from the configured manifests. Send names
+resolve among buses, while explicit IDs and aliases must identify a bus.
+`mixer[n]` selects a track gain lane for automation.
+
+
+### Keyboard mixer
+
+`xyn-tui` uses the same revision-aware native client as `xyn`. The view reads
+track gain, mute, arm and insert order from `project.get`. Gain nudges, mute,
+arm, insert and remove use the corresponding control edits with the displayed
+revision. Undo and redo use the service history. The mixer refreshes after an
+acknowledgment or conflict and owns no transport state.
+
+`track.set` accepts optional boolean `muted` alongside `arm` and `gainDb`.
+A gain gesture may change only gain. The service applies mute through the
+engine's existing command interface and journals it as a reversible edit.
+The keyboard mixer pages inserts with PgUp/PgDn and keeps their absolute slot
+numbers. A gain nudge that clamps to the current value leaves history intact.
+Schema 7 stores muted tracks. Omitted mute is false, including in schema 6
+checkpoints and older journals. Clone retains mute and starts disarmed.
+
+### Piano-roll edits
+
+Schema 8 gives every note a canonical lowercase UUID. For old models,
+including historical journal replacements, migration derives UUIDv8 from
+SHA-256 of `xyn.note:<pattern UUID>:<zero-based original index>`, taking the
+first 16 bytes and setting UUID version and variant bits. Legacy
+`pattern.setNotes` replaces a pattern's notes using the same derivation.
+Step routes remain available.
+
+`note.add` accepts `patternId` and `notes` with `noteId`, `startTick`,
+`lengthTicks`, `pitch` and `velocity`. The other edits accept `patternId`
+and `noteIds`. `note.move` takes signed `tickDelta` and `pitchDelta`,
+`note.resize` takes `lengthTicks` and optional `anchor` of `start` or `end`,
+and `note.setVelocity` takes `velocity`. `note.quantize` takes positive
+`gridTicks`, `strength` from 0–100 and optional `mode` of `start` or
+`startAndEnd`. `note.transpose` takes signed `semitones`. `note.duplicate`
+takes `tickDelta` and one fresh ID per input ID in `newNoteIds`.
+`note.remove` needs only the selection. Edit batches allow up to 512 notes
+and are reversible, including in transactions. Failed bounds and overlap
+checks identify the affected notes. Edits do not clamp pitches or crop notes.
+
+Patterns hold at most 4,096 notes. The project limit is 65,536 notes and
+the existing canonical model byte limit also applies. Edits maintain
+`(startTick, pitch, noteId)` order in O((n+k) log(n+k) + patterns) with
+O(n+k) staging space for n existing and k edited notes.
+`pattern.notesInRange` selects starting ticks in `[startTick, endTick)` and
+optionally filters inclusive `minPitch` and `maxPitch`. Pages contain up to
+256 notes. Continue with `nextCursor` and the same revision. The query costs
+O(log n + k) for k candidate starting ticks read in the interval.
+
+`pattern.duplicate` takes the source `clipId`, a fresh `newClipId`,
+`startTick`, optional `trackId` and a `mode`. A `linked` copy points to
+the same pattern. An `independent` copy requires `newPatternId` and generates
+fresh note IDs from that pattern ID. Clip `patternId` values show sharing in
+snapshots. Clip overlap rules still apply. Independent copies default to
+`<source> Copy`, with a numeric suffix to avoid existing names even under
+case-insensitive selectors.
+
+XynScript quick forms emit revision-checked transactions, for example
+`notes Verse add("<note UUID>", 0, 120, 60, 96)`,
+`notes Verse move("<note UUID>", 120, -1)`,
+`notes Verse quantize("<note UUID>", 120, 75, startAndEnd)` and
+`notes Verse transpose(["<note UUID>"], 2)`. The pattern reference can
+be a name or UUID. Note commands and transactions using them allow up to
+384 KiB of request data within the native frame limit.
+
+### Session scenes and launch plans
+
+Schema 9 stores ordered `scenes` and `sceneOrder`. Opening schema 8 adds
+empty scene collections. `scene.create`, `scene.rename`, `scene.remove`
+and `scene.reorder` manage up to 128 rows. Reorder takes a zero-based
+`index`. `slot.set` takes `sceneId`, `trackId` and `content` containing
+`kind: pattern`, `audioClip`, `stop` or `noChange`. Source cells take a
+`patternId` or `clipId`. `slot.clear` removes a cell. Empty cells preserve
+the current track state. Scenes and slot edits participate in transactions,
+history and journal replay.
+
+`session.launchSlot`, `session.launchScene`, `session.stopTrack` and
+`session.stopAll` resolve a `quantum` of `none`, `beat` or `bar` and
+optional `atTick` against the acknowledged transport position. A meter
+change begins a new beat and bar. Tempo-only points affect sample time
+without moving musical boundaries. Plans include the exact tick, elapsed
+sample at the adapter's rate and one atomic source transition per track.
+For the same track and boundary the later acknowledged plan supersedes
+the earlier one. Stop and `session.backToArrangement` cancel later plans
+on affected tracks. A full planning history reserves room for immediate
+stops. The mock acknowledges intent. The engine callback is a control-thread
+boundary and does not select a production playback engine.
+
+`session.get` returns acknowledged overrides effective at `atTick` or the
+last acknowledged transport tick. Launches, stops and return to arrangement
+use the transport capability and writable sessions. They remain outside
+undo and checkpoints. A project switch clears them. Track removal discards
+its launches, including removal through undo or redo. The transport event
+payload for an acknowledged launch includes its plan in `session`.
+Planning takes O(tracks + tempo points) plus scheduling, and looking up
+the overrides takes O(tracks × log transitions).
+
+`session.capture` takes a `sinceTick`, optional `untilTick` within the
+acknowledged timeline, and one fresh ID in `clipIds` per nonempty captured
+segment, in track UUID then time order. It copies the elapsed one-shot portion
+of each source into arrangement clips while preserving source offsets.
+Audio uses the asset, source bounds and anchored fades acknowledged at
+launch. Capture rounds the audio start up and the end down to whole
+source-rate samples. The source offset advances by whole source-rate
+samples elapsed since launch. Pattern clips accept optional `offsetTicks` and
+`lengthTicks` within the pattern. Capture is one reversible edit, subject
+to normal arrangement overlap rules, and journal replay stores its resolved
+placement commands. Work is O(transitions + captured clips × model validation).
+
+### Project bundles and named snapshots
+
+`project.saveAs` takes a new root-relative directory ending in `.xyn`.
+It creates a portable copy while leaving the current working project open.
+The bundle contains `project.json`, `environment.lock.json`, content-addressed
+`assets/<sha256>`, and `history/`. Save-as verifies asset bytes as it copies
+them and atomically publishes the completed directory. Existing destinations
+are refused. `project.open` accepts a bundle path or a bare checkpoint,
+including schema 7. A regular file with a `.xyn` suffix is a bare
+checkpoint. A bundle is a directory with that suffix and the required
+contents. Its writer lock is inside the bundle and its journal is
+`history/journal`. Bare checkpoints retain their original sidecars.
+Use the bundle path to open or save; its checkpoint and snapshot internals
+have no direct project route. Saving into an existing bundle requires
+its active writer handle acquired by opening that bundle.
+
+The environment lock records the checkpoint revision, schema version,
+adapter sample rate, asset hashes, and every referenced plugin descriptor.
+Build hashes and manifest versions come from the host registry. Unknown
+metadata is written as null. The host can register a manifest with its
+installed SHA-256 build digest. Ordinary bundle saves refresh this metadata
+and atomically replace the checkpoint using the journal protocol. Register
+assets relative to the configured project root, including with a bundle open.
+Schema 11 marks these links with `rootRelative: true`. Existing bundle
+assets without a marker keep their bundle-relative paths. A save-as copies
+both types of asset into its new bundle. The asset retains its earliest
+known `originalPath` across exports so XynScript can select it by that
+path, the stored path or SHA-256.
+
+`project.snapshot.create` takes a plain `name` and stores the checkpoint,
+revision and Unix timestamp in an immutable named copy. `project.snapshot.list`
+returns up to 256 snapshots ordered by name. `project.snapshot.restore`
+opens the selected snapshot as an unsaved project with fresh history and
+retains its asset source. Use `project.saveAs` to publish it elsewhere. The
+original checkpoint, journal and snapshot stay intact. Snapshot publication
+is atomic and takes O(checkpoint bytes + snapshot count).
+
+On open, unregistered plugin descriptors become placeholders. Snapshots
+include `missing: true` on those instances and the mock restore receives
+them bypassed. Parameter changes and enabling the unavailable instance are
+refused. Removing or replacing a placeholder uses the normal FX routes.
+Schema 10 can store an opaque `stateRef`. Checkpoint serialization retains
+the descriptor, parameters, bypass setting and state reference. The missing
+marker belongs to the current host and does not enter the checkpoint.
+
+`project.audit` reports missing, changed or moved registered assets and
+missing plugin instances. Moved files are located by SHA-256 among regular
+siblings, inspecting at most 4,096 directory entries. Audit returns up to
+16 inspected entries per page. Continue with `nextCursor` and the same
+revision. Healthy inspected assets are omitted, so a page may be empty.
+Each page has a shared 16 MiB verification budget. If a file or a moved
+candidate cannot be checked within the budget, the asset can be reported
+as `unverified` and the scan can continue on the next page.
+Audit takes O(bytes hashed + entries scanned) and leaves project state
+untouched. Bundle and snapshot paths stay descriptor-relative with no
+symlink traversal. File replacements and directory publications use
+atomic rename and directory sync.
+
+### Action registry
+
+The protocol registry supplies route IDs, labels, one-line help, argument
+schemas and capability requirements. MCP uses those descriptions and
+schemas. `xyn --help` lists the routes, and `xyn call ROUTE JSON` calls a
+route with a JSON object. `requestId`, `expectedRevision` and
+`transactionId` in that object move to the request envelope, as in MCP.
+`xyn call events.subscribe JSON` prints the acknowledgment and then one
+compact JSON event per line, replay first, until the service closes the
+stream or the user interrupts it. Its `expectedRevision` is checked like
+any other: a stale revision returns `REVISION_CONFLICT` and opens no
+stream, and `transactionId` is refused. The REPL offers `:help` and route
+completion after `:call`; it refuses `events.subscribe`, which would block
+it. Tests: `call_events_subscribe_streams_events_and_keeps_caller_request_ids`,
+`call_events_subscribe_checks_the_expected_revision`.
+
+The terminal help overlay and key hints use the registry's terminal actions.
+Set overrides in `$XDG_CONFIG_HOME/xyn/keys.json` or
+`~/.config/xyn/keys.json` as an object keyed by action ID, for example
+`{"mute":"M"}`. An override replaces that action's default bindings.
+Keys are unmodified printable characters, named arrows, Tab, Space,
+PageUp, PageDown or F5. Esc and Ctrl-C keep their usual terminal behavior. Conflicting keys
+are refused with both action IDs in the error.
+
+### Timeline loop, markers and meter
+
+`loop.set` replaces the loop with `startTick`, `endTick` and `enabled`.
+The end must follow the start. `loop.clear` removes the region. The engine
+receives these model commands through the ordinary edit acknowledgment.
+Transport notifications include the committed `loop` and `nextMarker`,
+including after undo or redo. Mode, position and BPM come from the most
+recent transport acknowledgment and are absent before that acknowledgment.
+
+Use `marker.add` with `markerId`, `name` and `tick`. Move and rename
+take the ID and new field, and remove takes only the ID. Projects support
+1024 markers sorted by tick and then UUID. `transport.seek` accepts exactly
+one of an integer `tick` or a `markerId`. The next marker is the first
+marker strictly after the acknowledged position.
+
+`tempoMap.setMeter` replaces the numerator and denominator at an existing
+tempo point selected by `tick`, preserving its tempo. `clip.place` accepts
+one of `startTick`, `bar` or `barInMeter`. Both bar indices start at zero.
+`bar` retains the fixed 4/4 grid. `barInMeter` counts from the actual meter
+map in O(tempo points), and each meter change starts a bar even after a
+partial bar. Tempo-only points retain the current bar grid.
+
+Schema 12 adds the loop and marker model fields. Schema 11 and earlier
+open with no loop or markers. These fields are omitted when empty.
+
+The CLI forms are `xyn call loop.set '{"startTick":0,"endTick":3840,"enabled":true}'`
+and `xyn call transport.seek '{"markerId":"…"}'`. All timeline routes also
+work with REPL `:call`. XynScript supports `loop.set(start, end, enabled)`,
+`loop.clear()`, `marker.add(id, tick, name)`, `marker.move(id, tick)`,
+`marker.rename(id, name)`, `marker.remove(id)`, `tempoMap.setMeter(tick,
+numerator, denominator)`, `pattern(id).placeInMeter(track, bar)`, and the
+standalone transport call `transport.seekMarker(id)`.
+
+### Terminal editors
+
+Tab cycles through the mixer, step grid and note list. The registry help
+shows the bindings, and comma and period change the selected pattern.
+Step edits send `pattern.setSteps` with the snapshot revision. Note edits
+use `note.move`, `note.resize`, `note.transpose` and `note.quantize` with
+stable IDs. The note grid is one sixteenth note.
+
+The terminal subscribes before reading its initial paged snapshot. The
+transport bar uses the snapshot and acknowledged transport events.
+On resync the terminal opens a new event feed and reads the paged snapshot
+again. Model updates refresh the editors and preserve selected IDs when
+possible. Losing the control connection restores the terminal and exits.
