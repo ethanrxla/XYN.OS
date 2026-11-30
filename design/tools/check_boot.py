@@ -3,16 +3,17 @@
 
 design/blender/boot_sequence.py renders the 3D frames and design/tools/build_boot.py puts the sequence together.
 This tool asks whether the pieces meet: whether the 3D part starts on the founder's drawing, whether the loop
-closes, whether the flat phases join the 3D ones without a jump, and whether it all ends on the logo.
+closes, whether the hand swings as far as the spec says and stays in the frame and clear of the row of steps,
+whether the flat phases join the 3D ones without a jump, and whether it all ends on the logo.
 
 Usage:
-    python3 design/tools/check_boot.py            # renders the five frames it needs, small, then checks
+    python3 design/tools/check_boot.py            # renders the seven frames it needs, small, then checks
     python3 design/tools/check_boot.py FRAMES     # checks a folder boot_sequence.py rendered earlier
 
 Needs Pillow, numpy and CairoSVG. To render it also needs Blender: either this Python has the `bpy` module, or
 `blender` is on the PATH. With neither it exits 2 and says the check did not run.
 
-It asks seven questions:
+It asks eleven questions:
 
   1. Did the script render the frames? It builds the relief with hand_relief.py, which stops by itself if the
      relief is not the drawing.
@@ -30,7 +31,16 @@ It asks seven questions:
   6. Does the row of steps only ever fill? Read from the frames themselves: the lit steps are always the first
      few, their number never falls, none is lit in the first frame and all sixteen in the last, and the
      sixteenth lights as the logo's dot does.
-  7. Does the builder put the clip and the storyboard in place together, or neither? build_boot.py's own way of
+  7. Does the hand swing as far as the spec says? The coins are found by their colour. In the frame where the
+     spec turns the hand furthest to the left they must lie left of where they rest, and right of it in the
+     frame where the spec turns it furthest to the right, by a share of the frame's width for every degree.
+  8. Does the hand stay in the frame? Along the frame's edge, every frame of the loop that is there must show the
+     bare ground that the frame at rest shows.
+  9. Does the hand stay clear of the row of steps? Where build_boot.py draws the row, and for a margin above it
+     and beside it, every frame of the loop that is there must show the bare ground that the frame at rest shows.
+ 10. Does the swing move without a jolt? Asked only of a folder that holds the whole loop: all the way round it,
+     the coins' step from one frame to the next may change only a little.
+ 11. Does the builder put the clip and the storyboard in place together, or neither? build_boot.py's own way of
      doing that is run on small files in a folder of its own. Where one of the two cannot be put in its place,
      both places must hold what they held before. And whatever else lies in the folder must be left as it is,
      also when it has a name the builder once gave its own spare files: the builder may write over, move and
@@ -68,11 +78,19 @@ BLUR = 1.5                  # both pictures are blurred by this many pixels befo
 FAR_OFF = 12                # after the blur, no pixel of the first frame may differ from the drawing by more, of 255
 MOST_MEAN = 0.3             # and the mean difference must stay under this
 LOGO_OFF = 2                # no pixel of the last frame may differ from the logo by more
+SWING = (0.0032, 0.0048)    # for a degree of the swing the coins go sideways by a share of the frame's width between these
+EDGE = 0.02                 # this share of the frame along each of its edges has to stay bare ground through the swing
+CLEAR = 0.03                # and so has the row of steps' place, with this share of the frame's height above it and beside it
+EDGE_OFF = 12               # in both, no pixel may differ from the frame at rest by more, nor be brighter than BARE at rest
+BARE = 48                   # the bare ground there is nowhere brighter than this, of 255
+MOST_JOLT = 0.0015          # the coins' step from frame to frame may change by this share of the frame's width at most
 
 
-def render(folder):
-    """Run boot_sequence.py for the frames the check needs. Returns what went wrong, or an empty string."""
-    tail = ["--", "--frames", "lines,rise:0,loop:0,joints", "--width", str(WIDTH), "--samples", str(SAMPLES), "--cpu", "--out", str(folder)]
+def render(folder, ends):
+    """Run boot_sequence.py for the frames the check needs: the frames it always needs and the loop's frames
+    `ends`, where the hand is turned furthest. Returns what went wrong, or an empty string."""
+    frames = "lines,rise:0," + ",".join(f"loop:{n}" for n in sorted({0, *ends})) + ",joints"
+    tail = ["--", "--frames", frames, "--width", str(WIDTH), "--samples", str(SAMPLES), "--cpu", "--out", str(folder)]
     if importlib.util.find_spec("bpy"):
         command = [sys.executable, str(SCRIPT)] + tail
     elif shutil.which("blender"):
@@ -199,6 +217,8 @@ def main():
     if len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1].startswith("-")):
         sys.exit(__doc__)
     failed = []
+    ends = build_boot.swing_ends(json.loads(build_boot.SPEC.read_text(encoding="utf-8")))
+    widest = tuple(f"loop_{frame:03d}" for frame, _ in ends.values())
 
     def check(name, ok, detail):
         print(f"{'ok  ' if ok else 'FAIL'} {name}: {detail}")
@@ -215,11 +235,11 @@ def main():
             print(f"     checking {folder}, rendered earlier")
         else:
             folder = Path(temp)
-            wrong = render(folder)
+            wrong = render(folder, [frame for frame, _ in ends.values()])
             check("the script builds the relief and renders the frames", not wrong, wrong or f"{WIDTH} wide, {SAMPLES} samples a pixel")
             if wrong:
                 done()
-        lack = [name for name in NEEDED + ("rise_048", "loop_096") if not (folder / f"{name}.png").exists()]
+        lack = [name for name in NEEDED + widest + ("rise_048", "loop_096") if not (folder / f"{name}.png").exists()]
         if lack or not (folder / "frames.json").exists():
             check("the frames the check needs are there", False, "missing " + ", ".join(lack or ["frames.json"]) + "; render with --frames lines,rise,loop,joints")
             done()
@@ -380,7 +400,67 @@ def main():
             check("the sixteenth step lights as the dot does", together,
                   f"it lights at frame {at}; the dot is {dotted[at - 1] * 100:.0f}% lit the frame before and {dotted[later] * 100:.0f}% half a second later")
 
-        # 7. The builder's two files.
+        # 7 to 10. The swing, read from the loop's frames that are here: where the coins are, and what the frame's
+        # edge and the row of steps' place show. The coins are the pixels with much more red than blue.
+        tall, wide = rest.shape[:2]
+        edge = np.zeros((tall, wide), bool)
+        edge[:, :max(1, round(EDGE * wide))] = edge[:, -max(1, round(EDGE * wide)):] = True
+        edge[:max(1, round(EDGE * tall))] = edge[-max(1, round(EDGE * tall)):] = True
+        rows, columns, margin = np.nonzero(band.any(axis=1))[0], np.nonzero(band.any(axis=0))[0], round(CLEAR * tall)
+        near_row = np.zeros((tall, wide), bool)       # the row of steps is drawn below everything else, so nothing is asked below it
+        near_row[max(0, rows[0] - margin):rows[-1] + 1, max(0, columns[0] - margin):columns[-1] + 1 + margin] = True
+        here = [name for name in (f"loop_{n:03d}" for n in range(counts["loop"]))
+                if f"{name}.png" in seq.listed and (folder / f"{name}.png").exists()]
+        coins, off_edge, off_row = {}, {}, {}
+        for name in here:
+            shot = np.rint(seq.shot(name)).astype(int)
+            gold = (shot[..., 0] > 120) & (shot[..., 0] - shot[..., 2] > 60)
+            coins[name] = float(np.nonzero(gold)[1].mean()) / wide if gold.sum() * 200 > gold.size else None
+            off = np.abs(shot - rest).max(axis=2)
+            off_edge[name], off_row[name] = int(off[edge].max()), int(off[near_row].max())
+        if None in coins.values():
+            lost = [name for name in here if coins[name] is None]
+            check("the coins are found by their colour", False, f"in {', '.join(lost[:3])} under 0.5% of the pixels have much more red than blue")
+            done()
+
+        wrong, told = [], []
+        for side, (frame, degrees) in ends.items():
+            moved = coins[f"loop_{frame:03d}"] - coins["loop_000"]
+            a_degree = moved / degrees          # below zero is to the left for both, so this is above zero when the side is right
+            told.append(f"{abs(moved) * 100:.1f}% of the frame's width to the {'left' if moved < 0 else 'right'} where the spec turns "
+                        f"the hand {abs(degrees):g} degrees to the {side} (loop_{frame:03d}), {a_degree * 100:.2f}% a degree")
+            if not SWING[0] <= a_degree <= SWING[1]:
+                wrong.append(told[-1])
+        if ends:
+            check("the hand swings as far as the spec says", not wrong,
+                  ("the coins go " + "; ".join(wrong or told) + f" (limits {SWING[0] * 100:.2f}% and {SWING[1] * 100:.2f}% a degree, to the side the spec says)"))
+        else:
+            print("     the spec turns the hand to neither side, so the swing was not checked")
+
+        bright = int(rest.max(axis=2)[edge].max())
+        worst = max(here, key=lambda name: off_edge[name])
+        check("the hand stays in the frame through the swing", bright <= BARE and off_edge[worst] <= EDGE_OFF,
+              f"along the frame's edge ({EDGE * 100:g}% of it) the frame at rest is nowhere brighter than {bright} of 255 (limit {BARE}), and the "
+              f"{len(here)} frames of the loop that are here differ from it there by at most {off_edge[worst]}, in {worst} (limit {EDGE_OFF})")
+
+        bright = int(rest.max(axis=2)[near_row].max())
+        worst = max(here, key=lambda name: off_row[name])
+        check("the hand stays clear of the row of steps through the swing", bright <= BARE and off_row[worst] <= EDGE_OFF,
+              f"where the row of steps is drawn, and for {CLEAR * 100:g}% of the frame's height above it and beside it, the frame at rest is "
+              f"nowhere brighter than {bright} of 255 (limit {BARE}), and the {len(here)} frames of the loop that are here differ from it "
+              f"there by at most {off_row[worst]}, in {worst} (limit {EDGE_OFF})")
+
+        if len(here) == counts["loop"]:
+            along = np.array([coins[name] for name in here])
+            step = np.diff(np.append(along, along[0]))               # the last step is the one back to the start
+            jolt = np.abs(np.diff(np.append(step, step[0])))         # jolt[n] is the change of step at frame n + 1
+            check("the swing has no jolt in it", jolt.max() <= MOST_JOLT,
+                  f"all the way round the loop the coins' step from one frame to the next changes by at most {jolt.max() * 100:.3f}% of the "
+                  f"frame's width, at frame {(int(jolt.argmax()) + 1) % counts['loop']} (limit {MOST_JOLT * 100:.2f}%); the largest step is {np.abs(step).max() * 100:.2f}%")
+        else:
+            print(f"     {len(here)} of the loop's {counts['loop']} frames are here, so whether the swing moves without a jolt was not asked")
+
+        # 11. The builder's two files.
         cases, wrong = put_in_place()
         check("the builder puts the storyboard and the clip in place together or not at all", not wrong, "; ".join(wrong) or
               f"in {cases} cases on files of its own: where both were written both are in place and nothing of the build's is "

@@ -10,7 +10,8 @@ The sequence, with the lengths design/boot/sequence.json gives:
             the rack. Where the head of a column passes, that cell of the founder's drawing is printed: its
             lines first, then the hand, the cuff and the coins fill in.
   rise      The 3D frames. The flat drawing turns to metal and the camera comes down.
-  loop      The 3D frames. It turns in the light for as long as the boot takes. The preview plays it twice.
+  loop      The 3D frames. The hand swings from side to side for as long as the boot takes. The preview plays it
+            twice.
   settle    The rise played backwards: it lies down flat again.
   resolve   The steps fall once more and print the Xyn.OS logo over the drawing. The logo's amber dot lights last.
 
@@ -73,14 +74,16 @@ DOT = (44, 52)    # the frames of the resolve between which the logo's dot light
 
 # The storyboard: which frames, and what each one shows. The falling steps are timed in frames, so a frame of the
 # print or the resolve is counted from the start of its phase, and -1 is its last frame. The rise and the loop are
-# timed in shares of their length, so a frame of theirs is given as a share. A phase that is not played is left out.
+# timed in shares of their length, so a frame of theirs is given as a share. The two ends of the swing are named:
+# `left` and `right` are the frames at which the spec turns the hand furthest to that side. A phase that is not
+# played is left out, and so is a side the swing does not go to.
 BOARD = (
-    ("print", 16, "The drawing prints in, a column at a time"),
-    ("print", 34, "Its lines come first"),
+    ("print", 34, "The drawing prints in, its lines first"),
     ("print", -1, "Then the hand, the cuff and the coins fill in"),
     ("rise", 28 / 48, "It turns to metal as the camera comes down"),
     ("loop", 0.0, "It rests here, and the loop begins"),
-    ("loop", 40 / 96, "The light moves over it while the system starts"),
+    ("loop", "left", "The hand swings to the left to show the coins"),
+    ("loop", "right", "Then across to the right, and back to rest"),
     ("resolve", 16, "It lies flat again and the logo prints over it"),
     ("resolve", -1, "The amber dot lights with the sixteenth step"),
 )
@@ -102,6 +105,14 @@ def smoother(x):
     """0 to 1 as x goes 0 to 1, starting and ending at rest."""
     x = min(max(x, 0.0), 1.0)
     return x * x * x * (x * (x * 6 - 15) + 10)
+
+
+def swing_ends(spec):
+    """The frames of the loop at which the hand is turned furthest: {"left": (frame, degrees), "right": (frame,
+    degrees)}, without a side the swing does not go to. Below zero its fingers are to the viewer's left."""
+    at, long = spec["swing"]["at"], spec["phases"]["loop"]
+    ends = {"left": min(at, key=lambda place: place[1]), "right": max(at, key=lambda place: place[1])}
+    return {side: (min(round(share * long), long - 1), degrees) for side, (share, degrees) in ends.items() if degrees}
 
 
 def scatter(i, salt):
@@ -320,10 +331,15 @@ class Sequence:
 
     def board(self):
         """The storyboard's frames that this sequence plays: (frame of the clip, what it shows)."""
-        tiles = []
+        tiles, ends = [], swing_ends(self.spec)
         for phase, where, says in BOARD:
             long = self.spec["phases"][phase]
-            number = round(where * long) if isinstance(where, float) else where if where >= 0 else long + where
+            if isinstance(where, str):
+                if where not in ends:
+                    continue
+                number = ends[where][0]
+            else:
+                number = round(where * long) if isinstance(where, float) else where if where >= 0 else long + where
             cue = (phase, min(max(number, 0), long - 1))
             if cue in self.cues:
                 tiles.append((self.cues.index(cue), says))

@@ -1,19 +1,23 @@
-"""Render the 3D frames of the Xyn.OS boot sequence: the founder's drawing stands up as metal and turns in the light.
+"""Render the 3D frames of the Xyn.OS boot sequence: the founder's drawing stands up as metal, and the hand swings
+from side to side in the light as a hand shows what it holds.
 
     blender --background --python design/blender/boot_sequence.py -- --out build/design/boot --width 960 --samples 32
 
 The scene is the relief of hand_relief.py with its lights and its metals: the drawing, every traced shape given
-a height and nothing redrawn. In this script nothing in the relief moves. Three things change from frame to
-frame: where the camera is, where the lights are and how strong, and how far each part has turned from its flat
-colour into lit metal.
+a height and nothing redrawn. In this script nothing in the relief moves, and no part of it moves against
+another. Three things change from frame to frame: where the camera is, where the lights are and how strong, and
+how far each part has turned from its flat colour into lit metal. The swing of the hand is made that way too:
+the camera and the lights turn together about the wrist, the other way. On a ground that is the same all round,
+that is the picture of the hand turning under lights that stand still.
 
 Frames, written into --out as PNG files:
   rise_000 ... rise_047   The first is the drawing itself: seen from straight above, every part in its flat
                           colour, placed in the frame where design/boot/sequence.json says. Then the parts turn
                           to metal, the lights come up and the camera comes down to the view of the still.
-  loop_000 ... loop_095   The camera drifts to one side and to the other and the lights sweep across the ridges,
-                          and everything is back where it started: a loop a boot can repeat for as long as it
-                          needs. It starts where the rise ends.
+  loop_000 ... loop_095   The hand swings from the wrist: its fingers go to the viewer's left, across to the
+                          right and back to rest, as far and when design/boot/sequence.json says. Then
+                          everything is back where it started: a loop a boot can repeat for as long as it needs.
+                          It starts where the rise ends.
   lines                   rise_000 again with the hand, the cuff and the coins' faces left out: only the lines,
                           which is what the print phase writes first.
   rise_048, loop_096      The frame after the last of each. Both must come out as loop_000 again, pixel for
@@ -28,6 +32,10 @@ script and the two it imports, and the version of Blender. A run into a folder w
 adds to that list. A run that differs in any of them starts the list again, so that design/tools/build_boot.py
 does not show a frame the earlier run left behind. --skip-existing leaves alone the frames that are listed, and
 stops if the earlier run differs: its frames would not match the new ones.
+
+A frame comes out the same, pixel for pixel, whichever frames a run renders and in whatever order. The renderer
+keeps the pattern of samples it set up for the first frame of a run, so a run that does not begin with a flat
+frame renders the flat drawing once first and throws it away.
 
 design/tools/build_boot.py adds the phases that are drawn flat (the print before the rise, the logo after it)
 and the row of steps, and makes the preview clip. Needs only Blender's own Python.
@@ -52,11 +60,14 @@ SENSOR = 36.0   # the width of the camera's sensor in millimetres, Blender's def
 
 # The camera at the two ends of the rise. From straight above it stands far off behind a very long lens, so that
 # the parts of the relief nearest to it are not drawn larger than the plate: the frame is the flat drawing. At
-# rest it is the camera of the still (hand_relief.py), looking a little lower so the hand sits higher in the
-# frame and the row of steps has the bottom of it to itself. `span` is how wide the frame is, in scene units,
-# where the camera looks; the distance follows from the span and the lens.
+# rest it is the camera of the still (hand_relief.py), looking lower and a little to the right, so that the hand
+# sits higher in the frame and a little left of its middle. That is where the swing needs it. Turned to the left
+# the hand points straight down the frame and is at its tallest: it then stays as far from the top of the frame
+# as from the row of steps, which has the bottom of the frame to itself. And it reaches further to the right
+# than to the left, so it rests left of the middle to keep clear of both sides. `span` is how wide the frame is,
+# in scene units, where the camera looks; the distance follows from the span and the lens.
 TOP = dict(round_=0.0, up=90.0, lens=2000.0, fstop=64.0)
-REST = dict(round_=-6.0, up=38.0, lens=70.0, fstop=0.45, span=10.8, towards=(0.0, -0.55, 0.1))
+REST = dict(round_=-6.0, up=38.0, lens=70.0, fstop=0.45, span=10.8, towards=(0.35, -1.0, 0.1))
 # How the rise is timed, as shares of it. The lights come up first, on a drawing that is still flat. Then the
 # camera starts down, and the flat colour goes out of each part slowly while the camera is still high: seen from
 # high up a metal face mirrors the dark above it, and would go black if its flat colour had already gone.
@@ -65,13 +76,10 @@ METAL = (0.1, 0.85)         # the parts turn from flat colour to metal between t
 MOVE_FROM = 0.15            # the camera does not start down until this far through
 FLAT_SAMPLES = 64           # until the camera moves, a frame gets at least this many samples at every pixel
 
-# The loop. Every motion leaves its place of rest gently and comes back to it gently, so the loop joins the
-# rise before it, itself, and the rise played backwards after it without a jolt.
-DRIFT_ROUND = 4.0    # the camera goes this many degrees round to one side, then to the other
-DRIFT_UP = 1.6       # and sinks this many degrees, lowest halfway through
-DRIFT_IN = 0.025     # and comes this much closer, nearest halfway through
-SWEEP = {"Rake": 30.0, "Card": -25.0}   # degrees these lights go round, to one side and then the other
-PULSE = {"Warm": 0.35}                  # how much stronger this light gets, twice in a loop
+# The loop. The hand swings from the wrist to one side and to the other; where it turns, how far and when are in
+# the spec (design/boot/sequence.json, "swing"). It leaves its place of rest gently and comes back to it gently,
+# so the loop joins the rise before it, itself, and the rise played backwards after it without a jolt.
+PULSE = {"Warm": 0.35}      # how much stronger this light is at the widest of the swing, on the walls of the coins
 
 
 def fingerprint():
@@ -89,14 +97,24 @@ def smoother(x):
     return x * x * x * (x * (x * 6 - 15) + 10)
 
 
-def sway(v):
-    """Out and back once in a loop: 0 at its start and end, 1 in the middle."""
-    return (1 - math.cos(2 * math.pi * v)) / 2
+def swing(v, at):
+    """The degrees the hand is turned at `v` of the loop: its fingers to the viewer's left below zero, to the right
+    above. `at` gives places in the loop and the degrees there. From one of them to the next it moves as a hand
+    does between two places: off gently, fastest half way, in gently."""
+    for (start, a), (end, b) in zip(at, at[1:]):
+        if v <= end:
+            return a + (b - a) * smoother((v - start) / (end - start))
+    return float(at[-1][1])
 
 
-def swing(v):
-    """To one side, back through the middle and to the other side once in a loop, between -1 and 1."""
-    return math.sin(2 * math.pi * v) * (1 - math.cos(2 * math.pi * v)) / 1.299038105676658
+def turned(point, about, degrees):
+    """`point` after a turn of `degrees` about the upright line through `about`, anticlockwise seen from above. No
+    turn gives the point itself to the last digit, so a frame without a swing is the frame it was before."""
+    if not degrees:
+        return tuple(point)
+    a = math.radians(degrees)
+    x, y = point[0] - about[0], point[1] - about[1]
+    return (about[0] + x * math.cos(a) - y * math.sin(a), about[1] + x * math.sin(a) + y * math.cos(a)) + tuple(point[2:])
 
 
 def between(a, b, t):
@@ -137,23 +155,25 @@ def state(phase, number, spec, data):
             fstop=between_ratio(TOP["fstop"], REST["fstop"], move),
             towards=tuple(between(a, b, move) for a, b in zip(looked_at, REST["towards"])),
             sharp=tuple(between(a, b, move) for a, b in zip(looked_at, coin)),
-            sweep={}, power={}, held=move == 0,
+            turn=0.0, power={}, held=move == 0,
             # The renderer's grain changes with the seed. While the camera has not moved the seed stays the same,
             # so the edges of the drawing hold still; the rise's last seed is the loop's first.
             seed=0 if move == 0 else count - number)
     v = (number % count) / count
+    turn = swing(v, spec["swing"]["at"])
+    far = turn / (max(abs(degrees) for _, degrees in spec["swing"]["at"]) or 1.0)     # 0 at rest, 1 or -1 at the widest
     return dict(
         light=1.0,
         metal=1.0,
-        round_=REST["round_"] + DRIFT_ROUND * swing(v),
-        up=REST["up"] - DRIFT_UP * sway(v),
+        round_=REST["round_"],
+        up=REST["up"],
         lens=REST["lens"],
-        span=REST["span"] * (1 - DRIFT_IN * sway(v)),
+        span=REST["span"],
         fstop=REST["fstop"],
         towards=REST["towards"],
         sharp=coin,
-        sweep={name: degrees * swing(v) for name, degrees in SWEEP.items()},
-        power={name: 1 + more * sway(2 * v) for name, more in PULSE.items()},
+        turn=turn,
+        power={name: 1 + more * far * far for name, more in PULSE.items()},
         held=False, seed=number % count)
 
 
@@ -172,7 +192,7 @@ def staged(part, token):
     return mat, amount.outputs[0]
 
 
-def stage(scene, data):
+def stage(scene, data, spec):
     """Build the relief, its lights and a camera. Returns what a frame sets."""
     made = {part: staged(part, token) for part, token in relief.TOKENS.items()}
     for line in relief.build("still", data, scene, {part: mat for part, (mat, _) in made.items()}):
@@ -185,15 +205,18 @@ def stage(scene, data):
     scene.collection.objects.link(cam)
     scene.camera = cam
     return dict(camera=cam, metal=[amount for _, amount in made.values()], lights=relief.lights(scene, data),
-                warm_at=relief.coin_tops(data)[1], samples=scene.cycles.samples)
+                warm_at=relief.coin_tops(data)[1], samples=scene.cycles.samples,
+                wrist=relief.place(data["size"], *spec["swing"]["wrist"], 0.0)[:2])
 
 
 def apply(scene, rig, s):
+    # The hand turned one way is the camera and the lights turned the other way about the same line.
+    about, stage = rig["wrist"], -s["turn"]
     cam = rig["camera"]
     cam.data.lens = s["lens"]
-    cam.location = relief.from_side(s["round_"], s["up"], s["span"] * s["lens"] / SENSOR, s["towards"])
+    cam.location = turned(relief.from_side(s["round_"], s["up"], s["span"] * s["lens"] / SENSOR, s["towards"]), about, stage)
     # Set as two turns rather than by aiming, because aiming has no answer for "which way is up" from straight above.
-    cam.rotation_euler = (math.radians(90 - s["up"]), 0.0, math.radians(s["round_"]))
+    cam.rotation_euler = (math.radians(90 - s["up"]), 0.0, math.radians(s["round_"] + stage))
     cam.data.dof.aperture_fstop = s["fstop"]
     cam.data.dof.focus_distance = (Vector(cam.location) - Vector(s["sharp"])).length
     for amount in rig["metal"]:
@@ -201,8 +224,8 @@ def apply(scene, rig, s):
     scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = relief.WORLD * s["light"]
     for name, round_, up, dist, watts, width, token in relief.LIGHTS:
         light = rig["lights"][name]
-        light.location = relief.from_side(round_ + s["sweep"].get(name, 0.0), up, dist)
-        xyn.aim(light, rig["warm_at"] if name == "Warm" else (0, 0, 0))
+        light.location = turned(relief.from_side(round_, up, dist), about, stage)
+        xyn.aim(light, turned(rig["warm_at"] if name == "Warm" else (0, 0, 0), about, stage))
         light.data.energy = watts * s["light"] * s["power"].get(name, 1.0)
     scene.cycles.seed = s["seed"]
     # Until the camera moves the frame is the flat drawing, or all but: there is next to nothing to shade and no
@@ -241,6 +264,10 @@ def main():
     spec, data = json.loads(SPEC.read_text()), json.loads(relief.SOURCE.read_text())
     if args.width % 16:
         sys.exit("--width has to be a multiple of 16, so that the frame is exactly 16:9")
+    at = spec["swing"]["at"]
+    if at[0] != [0, 0] or at[-1] != [1, 0] or any(a[0] >= b[0] for a, b in zip(at, at[1:])):
+        sys.exit(f"{SPEC}: \"at\" of the swing has to go from [0, 0] to [1, 0], each place later in the loop than the one "
+                 "before, so that the loop starts and ends with the hand at rest")
     height = args.width * 9 // 16
     todo = wanted(args.frames, spec)
 
@@ -259,14 +286,26 @@ def main():
     done = {name: took for name, took in before["frames"].items() if (args.out / name).exists()} if same else {}
     skip = set(done) if args.skip_existing else set()
 
-    rig = stage(scene, data)
+    rig = stage(scene, data, spec)
     fills = [obj for obj in scene.objects if obj.name.split("-")[0] in ("cuff", "hand", "coin")]
+    # Cycles sets up its pattern of samples for the first frame a run renders, and keeps it for the frames after.
+    # With fewer samples than FLAT_SAMPLES a frame therefore had other grain along its edges in a run that began
+    # with it than in a run that began with the flat drawing. So a run that does not begin with a flat frame (it
+    # carries on an earlier run, or was asked for the loop alone) renders the flat drawing once and throws it away.
+    # Its frames are then those of a whole run, pixel for pixel.
+    primed = rig["samples"] >= FLAT_SAMPLES
     for phase, number in todo:
         name = "lines.png" if phase == "lines" else f"{phase}_{number:03d}.png"
         if name in skip:
             continue
+        frame = state("rise" if phase == "lines" else phase, number, spec, data)
+        if not primed and not frame["held"]:
+            apply(scene, rig, state("rise", 0, spec, data))
+            bpy.ops.render.render(write_still=False)
+            print("[xyn] rendered the flat drawing once first, as a whole run does, and threw it away")
+        primed = True
         began = time.time()
-        apply(scene, rig, state("rise" if phase == "lines" else phase, number, spec, data))
+        apply(scene, rig, frame)
         for obj in fills:
             obj.hide_render = phase == "lines"
         xyn.render_to(scene, args.out / name)
