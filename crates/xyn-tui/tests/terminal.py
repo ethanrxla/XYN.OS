@@ -17,23 +17,38 @@ import threading
 import time
 
 
-def serve(listener):
-    with listener.accept()[0] as connection, connection.makefile("rb") as stream:
+def reply(connection, command, result):
+    stream = connection.makefile("rb")
+    with stream:
         size = struct.unpack(">I", stream.read(4))[0]
         request = json.loads(stream.read(size))
-        assert request["command"] == "project.get"
+        assert request["command"] == command
         response = json.dumps({
             "requestId": request["requestId"], "status": "applied",
-            "revision": 0, "result": {"tracks": {}},
+            "revision": 0, "result": result,
         }).encode()
         connection.sendall(struct.pack(">I", len(response)) + response)
+
+
+def serve(listener, disconnect=None):
+    with listener.accept()[0] as events:
+        reply(events, "events.subscribe", {"sequence": 0})
+        with listener.accept()[0] as snapshot:
+            reply(snapshot, "project.get", {"tracks": {}, "patterns": {
+                "pattern": {"name": "Verse", "steps": [100, 0], "notes": []},
+            }})
+        if disconnect is None:
+            events.settimeout(5)
+            assert events.recv(1) == b""
+        else:
+            assert disconnect.wait(5)
 
 
 def set_size(slave, rows, columns):
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
 
 
-def check(binary, path, exit_key, resize=False):
+def check(binary, path, exit_key, resize=False, disconnect=None):
     master, slave = pty.openpty()
     set_size(slave, 24, 80)
     before = termios.tcgetattr(slave)
@@ -50,7 +65,7 @@ def check(binary, path, exit_key, resize=False):
             received.extend(os.read(master, 4096))
 
     try:
-        if exit_key is not None:
+        if exit_key is not None or disconnect is not None:
             expect(b"Xyn Mixer")
             assert not termios.tcgetattr(slave)[3] & termios.ICANON
             if resize:
@@ -58,7 +73,15 @@ def check(binary, path, exit_key, resize=False):
                 set_size(slave, 12, 60)
                 os.kill(process.pid, signal.SIGWINCH)
                 expect(b"Xyn Mixer")
-            os.write(master, exit_key)
+            if resize:
+                os.write(master, b"\t")
+                expect(b"Step grid")
+                os.write(master, b"\t")
+                expect(b"Notes")
+            if disconnect is None:
+                os.write(master, exit_key)
+            else:
+                disconnect.set()
         assert process.wait(timeout=5) == (1 if exit_key is None else 0)
         expect(b"\x1b[?1049l")
         assert termios.tcgetattr(slave) == before
@@ -84,4 +107,14 @@ if __name__ == "__main__":
                 thread.join(timeout=5)
                 assert not thread.is_alive()
         check(binary, Path(directory) / "absent.sock", None)
-    print("Terminal restored after quit, Ctrl-C, resize and connection error.")
+        path = str(Path(directory) / "disconnect.sock")
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(path)
+            listener.listen()
+            disconnect = threading.Event()
+            thread = threading.Thread(target=serve, args=(listener, disconnect), daemon=True)
+            thread.start()
+            check(binary, path, None, disconnect=disconnect)
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+    print("Terminal restored after quit, Ctrl-C, resize, connection failure and active connection loss.")

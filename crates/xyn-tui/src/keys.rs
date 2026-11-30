@@ -84,6 +84,8 @@ impl Keys {
 
 fn key_code(name: &str) -> Option<KeyCode> {
     match name {
+        "Tab" => Some(KeyCode::Tab),
+        "Space" => Some(KeyCode::Char(' ')),
         "Up" => Some(KeyCode::Up),
         "Down" => Some(KeyCode::Down),
         "Left" => Some(KeyCode::Left),

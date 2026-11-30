@@ -253,3 +253,26 @@ Stopped at the end of block E3, before block F.
   placement across 7/8 and 4/4. One codec fixture is opt-in.
 - No dependency or licence changes. Claude runs `scripts/check`.
   Roll back with a Git revert and keep a schema 11 checkpoint with its sidecars.
+
+### Chain 30 done
+
+- `codex/c2-tui` fix `d004f1c` keeps the selection marker and track name
+  visible in narrow mixer panes. The regression failed on the old renderer.
+  Merged the fix through events, scopes, note edits, scenes, bundle, actions
+  and markers before cutting `codex/c2-tui-editors`.
+- The step grid and note list edit the project through revision-checked
+  commands. Selection follows stable pattern and note IDs. The transport
+  bar follows engine acknowledgments and committed loop and marker events.
+  A resync reopens the event feed and reads the paged snapshot again.
+- The socket test covers step toggling, velocity and length edits, selecting
+  and editing notes, a paused mock acknowledgment, and resync after project
+  replacement. The Linux pseudo-terminal test exercised the panels, resize,
+  quit, Ctrl-C, startup failure and active connection loss.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked builds and
+  workspace tests passed on TUI (151), events (163), scopes (172), note
+  edits (180), scenes (189), bundle (197), actions (200), markers (204)
+  and TUI editors (205). The workspace suite skipped one opt-in codec test.
+- No dependency or licence changes. Nix and VM checks remain pending with
+  Claude's `scripts/check`. Roll back through Git reverts. Preserve schema 12
+  backups and use a schema 11 checkpoint with its sidecars on the older build.
+- Block F and the Codex 2 chain are complete.

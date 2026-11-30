@@ -1,5 +1,10 @@
 //! Keyboard mixer commands against the shared XynOS socket.
 
+mod editor;
+mod live;
+pub use editor::{Edit, Editor, Panel, Pattern};
+pub use live::{EventFeed, TransportBar};
+
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -50,6 +55,8 @@ pub enum Action {
 pub struct Mixer {
     client: SocketClient,
     pub tracks: BTreeMap<String, Track>,
+    pub patterns: BTreeMap<String, Pattern>,
+    transport_snapshot: TransportBar,
     pub selected: usize,
     revision: u64,
 }
@@ -59,6 +66,8 @@ impl Mixer {
         let mut mixer = Self {
             client,
             tracks: BTreeMap::new(),
+            patterns: BTreeMap::new(),
+            transport_snapshot: TransportBar::default(),
             selected: 0,
             revision: 0,
         };
@@ -73,6 +82,14 @@ impl Mixer {
             .result
             .ok_or("control service omitted its snapshot")?;
         let tracks = serde_json::from_value(model["tracks"].take())?;
+        let patterns = if model["patterns"].is_null() {
+            BTreeMap::new()
+        } else {
+            serde_json::from_value(model["patterns"].take())?
+        };
+        let transport = TransportBar::from_snapshot(&model, response.revision)?;
+        self.patterns = patterns;
+        self.transport_snapshot = transport;
         let previous = self.tracks.keys().nth(self.selected).cloned();
         self.tracks = tracks;
         // Reconciliation uses a copied key so insertions don't change selection.
@@ -81,6 +98,10 @@ impl Mixer {
             .unwrap_or_else(|| self.selected.min(self.tracks.len().saturating_sub(1)));
         self.revision = response.revision;
         Ok(())
+    }
+
+    pub fn take_transport_snapshot(&mut self) -> TransportBar {
+        std::mem::take(&mut self.transport_snapshot)
     }
 
     pub fn select(&mut self, delta: isize) {
@@ -107,6 +128,10 @@ impl Mixer {
                 command
             }
         };
+        self.apply_command(route, args)
+    }
+
+    fn apply_command(&mut self, route: &str, args: Value) -> Result<()> {
         let result = self.client.command(route, args, Some(self.revision));
         // A stale revision or refusal also gets an authoritative refresh.
         let refreshed = self.refresh();

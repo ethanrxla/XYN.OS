@@ -17,7 +17,7 @@ use crossterm::{
 };
 use unicode_width::UnicodeWidthChar;
 use xyn_cli::{Result, SocketClient, socket_path};
-use xyn_tui::{Action, Effect, Mixer, Track};
+use xyn_tui::{Action, Edit, Editor, Effect, EventFeed, Mixer, Panel, Track, TransportBar};
 
 fn main() -> ExitCode {
     match run() {
@@ -49,24 +49,40 @@ fn run() -> Result<()> {
     }
     let client = SocketClient::new(socket_path(socket)?);
     let keys = Keys::load()?;
-    let mut show_help = false;
     let mut terminal = Terminal::enter()?;
+    let mut feed = EventFeed::connect(&client)?;
     let mut mixer = Mixer::connect(client)?;
+    let mut ui = Ui {
+        keys,
+        help: false,
+        help_offset: 0,
+        editor: Editor::default(),
+        transport: mixer.take_transport_snapshot(),
+    };
     // Initialize the resize event source before the first visible frame.
     event::poll(std::time::Duration::ZERO)?;
     let mut insert_page = 0;
     let mut prompt = None;
     let mut status = String::new();
+    let mut dirty = true;
     loop {
-        draw(
-            &mut terminal.0,
-            &mixer,
-            &mut insert_page,
-            prompt.as_ref(),
-            &status,
-            &keys,
-            show_help,
-        )?;
+        dirty |= feed.update(&mut mixer, &mut ui.transport)?;
+        if dirty {
+            ui.editor.reconcile(&mixer.patterns);
+            draw(
+                &mut terminal.0,
+                &mixer,
+                &mut insert_page,
+                prompt.as_ref(),
+                &status,
+                &ui,
+            )?;
+            dirty = false;
+        }
+        if !event::poll(std::time::Duration::from_millis(50))? {
+            continue;
+        }
+        dirty = true;
         let Event::Key(key) = event::read()? else {
             continue;
         };
@@ -104,8 +120,8 @@ fn run() -> Result<()> {
             }
         } else {
             if key.code == KeyCode::Esc {
-                if show_help {
-                    show_help = false;
+                if ui.help {
+                    ui.help = false;
                     continue;
                 }
                 return Ok(());
@@ -116,14 +132,36 @@ fn run() -> Result<()> {
             {
                 continue;
             }
-            if keys.action(key.code) == Some("help") {
-                show_help = !show_help;
+            let action_id = ui.keys.action(key.code);
+            if action_id == Some("help") {
+                ui.help = !ui.help;
                 continue;
             }
-            if show_help && keys.action(key.code) != Some("quit") {
+            if ui.help && action_id != Some("quit") {
+                match action_id {
+                    Some("select.up") => ui.help_offset = ui.help_offset.saturating_sub(1),
+                    Some("select.down") => {
+                        ui.help_offset =
+                            (ui.help_offset + 1).min(xyn_protocol::TERMINAL_ACTIONS.len() - 1)
+                    }
+                    _ => {}
+                }
                 continue;
             }
-            match keys.action(key.code) {
+            if action_id == Some("panel") {
+                ui.editor.cycle();
+                status.clear();
+                continue;
+            }
+            if ui.editor.panel != Panel::Mixer
+                && let Some(result) = editor_input(&mut ui.editor, &mut mixer, action_id)
+            {
+                status = result
+                    .err()
+                    .map_or_else(String::new, |error| error.to_string());
+                continue;
+            }
+            match action_id {
                 Some("quit") => return Ok(()),
                 Some("select.up") => {
                     mixer.select(-1);
@@ -173,6 +211,50 @@ fn run() -> Result<()> {
                 .map_or_else(String::new, |error| error.to_string());
         }
     }
+}
+
+struct Ui {
+    keys: Keys,
+    help: bool,
+    help_offset: usize,
+    editor: Editor,
+    transport: TransportBar,
+}
+
+fn editor_input(editor: &mut Editor, mixer: &mut Mixer, id: Option<&str>) -> Option<Result<()>> {
+    let edit = match (editor.panel, id?) {
+        (_, "pattern.previous") => {
+            editor.select_pattern(&mixer.patterns, -1);
+            return Some(Ok(()));
+        }
+        (_, "pattern.next") => {
+            editor.select_pattern(&mixer.patterns, 1);
+            return Some(Ok(()));
+        }
+        (Panel::Steps, "editor.left") | (Panel::Notes, "select.up") => {
+            editor.select_item(&mixer.patterns, -1);
+            return Some(Ok(()));
+        }
+        (Panel::Steps, "editor.right") | (Panel::Notes, "select.down") => {
+            editor.select_item(&mixer.patterns, 1);
+            return Some(Ok(()));
+        }
+        (Panel::Steps, "step.toggle") => Edit::ToggleStep,
+        (Panel::Steps, "step.velocity.down") => Edit::StepVelocity(-1),
+        (Panel::Steps, "step.velocity.up") => Edit::StepVelocity(1),
+        (Panel::Steps, "step.length.down") => Edit::StepLength(-1),
+        (Panel::Steps, "step.length.up") => Edit::StepLength(1),
+        (Panel::Notes, "editor.left") => Edit::MoveNote(-1),
+        (Panel::Notes, "editor.right") => Edit::MoveNote(1),
+        (Panel::Notes, "note.shorten") => Edit::ResizeNote(-1),
+        (Panel::Notes, "note.lengthen") => Edit::ResizeNote(1),
+        (Panel::Notes, "note.lower") => Edit::Transpose(-1),
+        (Panel::Notes, "note.raise") => Edit::Transpose(1),
+        (Panel::Notes, "note.quantize") => Edit::Quantize,
+        (_, "quit" | "project.undo" | "project.redo" | "refresh") => return None,
+        _ => return Some(Ok(())),
+    };
+    Some(editor.apply(mixer, edit))
 }
 
 struct Prompt {
@@ -227,17 +309,19 @@ fn draw(
     page: &mut usize,
     prompt: Option<&Prompt>,
     status: &str,
-    keys: &Keys,
-    show_help: bool,
+    ui: &Ui,
 ) -> io::Result<()> {
     let (width, height) = terminal::size()?;
     queue!(out, Clear(ClearType::All))?;
     if width == 0 || height == 0 {
         return out.flush();
     }
-    if show_help {
+    let keys = &ui.keys;
+    if ui.help {
         row(out, width, 0, "Keyboard help · Esc to close")?;
-        for (line, action) in (1..height).zip(xyn_protocol::TERMINAL_ACTIONS) {
+        for (line, action) in
+            (1..height).zip(xyn_protocol::TERMINAL_ACTIONS.iter().skip(ui.help_offset))
+        {
             row(
                 out,
                 width,
@@ -247,9 +331,15 @@ fn draw(
         }
         return out.flush();
     }
+    if ui.editor.panel != Panel::Mixer {
+        return draw_editor(out, (width, height), mixer, ui, status);
+    }
     row(out, width, 0, "Xyn Mixer · Gain / Mute / Arm")?;
-    let mut y = 1;
-    let available = height.saturating_sub(4);
+    if height > 1 {
+        row(out, width, 1, &ui.transport.label())?;
+    }
+    let mut y = 2;
+    let available = height.saturating_sub(5);
     let track_rows = if available > 2 {
         available / 2
     } else {
@@ -328,9 +418,125 @@ fn draw(
                 input.text
             ),
             None if !status.is_empty() => status.into(),
-            None => ["project.undo", "project.redo", "refresh", "help", "quit"]
-                .map(|id| keys.label(id))
-                .join("   "),
+            None => [
+                "panel",
+                "project.undo",
+                "project.redo",
+                "refresh",
+                "help",
+                "quit",
+            ]
+            .map(|id| keys.label(id))
+            .join("   "),
+        };
+        row(out, width, height - 1, &footer)?;
+    }
+    out.flush()
+}
+
+fn draw_editor(
+    out: &mut Stdout,
+    (width, height): (u16, u16),
+    mixer: &Mixer,
+    ui: &Ui,
+    status: &str,
+) -> io::Result<()> {
+    let steps = ui.editor.panel == Panel::Steps;
+    let title = if steps { "Step grid" } else { "Notes" };
+    let pattern = ui.editor.pattern(&mixer.patterns);
+    let name = pattern.map_or("No pattern", |pattern| pattern.name.as_str());
+    row(out, width, 0, &format!("{title} · {name}"))?;
+    if height > 1 {
+        row(out, width, 1, &ui.transport.label())?;
+    }
+    let visible = usize::from(height.saturating_sub(5));
+    if let Some(pattern) = pattern {
+        if steps {
+            let columns = (usize::from(width) / 6).max(1);
+            let selected = ui.editor.step_index();
+            let start = (selected / columns)
+                .saturating_add(1)
+                .saturating_sub(visible)
+                * columns;
+            for (y, (line, items)) in (2..).zip(
+                pattern
+                    .steps
+                    .chunks(columns)
+                    .enumerate()
+                    .skip(start / columns)
+                    .take(visible),
+            ) {
+                let text = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, velocity)| {
+                        let marker = if line * columns + i == selected {
+                            '>'
+                        } else {
+                            ' '
+                        };
+                        format!("{marker}{velocity:03} ")
+                    })
+                    .collect::<String>();
+                row(out, width, y, &text)?;
+            }
+        } else {
+            let selected = ui.editor.note_index(pattern);
+            let start = selected
+                .unwrap_or(0)
+                .saturating_add(1)
+                .saturating_sub(visible);
+            for (y, (i, note)) in
+                (2..).zip(pattern.notes.iter().enumerate().skip(start).take(visible))
+            {
+                let marker = if selected == Some(i) { '>' } else { ' ' };
+                row(
+                    out,
+                    width,
+                    y,
+                    &format!(
+                        "{marker} Tick {:5}  Length {:5}  Pitch {:3}  Velocity {:3}",
+                        note.start_tick, note.length_ticks, note.pitch, note.velocity
+                    ),
+                )?;
+            }
+        }
+    }
+    let hints = |ids: &[&str]| {
+        ids.iter()
+            .map(|id| ui.keys.label(id))
+            .collect::<Vec<_>>()
+            .join("   ")
+    };
+    if height >= 5 {
+        let actions: &[&str] = if steps {
+            &[
+                "editor.left",
+                "editor.right",
+                "step.toggle",
+                "step.velocity.down",
+                "step.velocity.up",
+            ]
+        } else {
+            &[
+                "select.up",
+                "select.down",
+                "editor.left",
+                "editor.right",
+                "note.quantize",
+            ]
+        };
+        row(out, width, height - 3, &hints(actions))?;
+        let actions: &[&str] = if steps {
+            &["step.length.down", "step.length.up"]
+        } else {
+            &["note.shorten", "note.lengthen", "note.lower", "note.raise"]
+        };
+        row(out, width, height - 2, &hints(actions))?;
+        let footer = if status.is_empty() {
+            hints(&["pattern.previous", "pattern.next", "panel", "help"])
+        } else {
+            status.to_owned()
         };
         row(out, width, height - 1, &footer)?;
     }

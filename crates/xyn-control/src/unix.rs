@@ -303,7 +303,8 @@ fn subscribe_on(
 }
 
 impl EventStream {
-    pub(crate) fn cancellation(&self) -> io::Result<UnixStream> {
+    /// Clone a handle whose shutdown interrupts a waiting frame reader.
+    pub fn cancellation(&self) -> io::Result<UnixStream> {
         self.0.try_clone()
     }
 

@@ -631,8 +631,8 @@ The terminal help overlay and key hints use the registry's terminal actions.
 Set overrides in `$XDG_CONFIG_HOME/xyn/keys.json` or
 `~/.config/xyn/keys.json` as an object keyed by action ID, for example
 `{"mute":"M"}`. An override replaces that action's default bindings.
-Keys are unmodified printable characters, named arrows, PageUp, PageDown
-or F5. Esc and Ctrl-C keep their usual terminal behavior. Conflicting keys
+Keys are unmodified printable characters, named arrows, Tab, Space,
+PageUp, PageDown or F5. Esc and Ctrl-C keep their usual terminal behavior. Conflicting keys
 are refused with both action IDs in the error.
 
 ### Timeline loop, markers and meter
@@ -667,3 +667,17 @@ work with REPL `:call`. XynScript supports `loop.set(start, end, enabled)`,
 `marker.rename(id, name)`, `marker.remove(id)`, `tempoMap.setMeter(tick,
 numerator, denominator)`, `pattern(id).placeInMeter(track, bar)`, and the
 standalone transport call `transport.seekMarker(id)`.
+
+### Terminal editors
+
+Tab cycles through the mixer, step grid and note list. The registry help
+shows the bindings, and comma and period change the selected pattern.
+Step edits send `pattern.setSteps` with the snapshot revision. Note edits
+use `note.move`, `note.resize`, `note.transpose` and `note.quantize` with
+stable IDs. The note grid is one sixteenth note.
+
+The terminal subscribes before reading its initial paged snapshot. The
+transport bar uses the snapshot and acknowledged transport events.
+On resync the terminal opens a new event feed and reads the paged snapshot
+again. Model updates refresh the editors and preserve selected IDs when
+possible. Losing the control connection restores the terminal and exits.

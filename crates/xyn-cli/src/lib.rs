@@ -76,6 +76,31 @@ impl SocketClient {
         }
     }
 
+    /// Connect to the native feed before reading the initial paged snapshot.
+    pub fn subscribe(&self) -> Result<xyn_control::unix::EventStream> {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        loop {
+            let request = tool_request(fresh_id()?, "events.subscribe".into(), json!({}), None);
+            let (response, stream) = xyn_control::unix::subscribe(&self.socket, &request)?;
+            if response.request_id != request.request_id {
+                return Err("control service returned a different request ID".into());
+            }
+            if let Some(stream) = stream {
+                return Ok(stream);
+            }
+            let error = response
+                .error
+                .ok_or("control service omitted its event stream")?;
+            // A prior connection can still be releasing its native slot after resync.
+            if error.code != xyn_protocol::ErrorCode::ResourceLimit
+                || std::time::Instant::now() >= until
+            {
+                return Err(error.message.into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+
     /// O(request bytes + response bytes) using the native framing implementation.
     pub fn send(&self, request: &Request) -> Result<Response> {
         let response = xyn_control::unix::call(&self.socket, request)
