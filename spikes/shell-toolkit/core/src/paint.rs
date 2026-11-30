@@ -1068,9 +1068,10 @@ impl Pen<'_> {
         if matches!(look.kind, Kind::Instrument | Kind::Audio) {
             let armed = strip.held.armed;
             self.key(2.0, rows.arm, if armed { 3.0 } else { 0.0 });
+            // The mockup's dot is a letter, a little above the middle of the key: measured 6.7 px across.
             self.out.push(Shape::Disc {
-                centre: (self.x + 9.0, rows.arm + 7.0),
-                radius: 2.25,
+                centre: (self.x + 9.0, rows.arm + 6.85),
+                radius: 3.35,
                 colour: if armed {
                     design.on_accent
                 } else {

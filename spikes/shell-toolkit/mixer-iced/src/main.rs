@@ -9,7 +9,8 @@
 //! sign on a key, the pointer on a rendered knob) therefore needs a layer above the picture's. So the list is
 //! sorted into layers, each layer is a canvas of its own, and the canvases are stacked, with the meters on top.
 //!
-//! `XYN_SPIKE_ANIMATE=1` moves the meters, sixty times a second. Every sixty frames a line on stderr says how
+//! `XYN_SPIKE_ANIMATE=1` moves the meters, sixty times a second, and `XYN_SPIKE_UNCACHED=1` draws the still part
+//! again every frame as well. Every sixty frames a line on stderr says how
 //! many have been drawn.
 
 use std::cell::Cell;
@@ -51,6 +52,8 @@ struct Shell {
     /// The strip whose fader is held, and the number of its drag.
     held: Option<(usize, u64)>,
     animate: bool,
+    /// Draws the still part again every frame too, as egui does, to see what the caches save.
+    uncached: bool,
     started: Instant,
     frames: Cell<u64>,
 }
@@ -121,6 +124,7 @@ impl Shell {
             caches: Vec::new(),
             held: None,
             animate: std::env::var_os("XYN_SPIKE_ANIMATE").is_some(),
+            uncached: std::env::var_os("XYN_SPIKE_UNCACHED").is_some(),
             started: Instant::now(),
             frames: Cell::new(0),
         };
@@ -503,6 +507,9 @@ impl canvas::Program<Message> for Strips<'_> {
         let shell = self.shell;
         if let Some(layer) = self.layer {
             let cache = &shell.caches[layer];
+            if shell.uncached {
+                cache.clear();
+            }
             return vec![cache.draw(renderer, bounds.size(), |frame| {
                 shell.paint(frame, &shell.layers[layer]);
             })];

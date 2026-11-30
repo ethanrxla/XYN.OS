@@ -1,0 +1,127 @@
+# D06 toolkit spike: the mixer in Iced and in egui
+
+The roadmap asks for the GUI toolkit, Iced or egui, to be chosen after editor tests (`phases/01-december.md`, D06;
+`docs/13-rust-tui.md`: "XynShell GUI | Rust / Iced or egui | native plugin window ownership tested"). This spike
+draws the same slice of the mixer with each toolkit, against a control session with a fake engine, and measures the
+two on the same work. The slice is the slim strips of the first window of `design/preview/mixer.html`: the scale,
+the master, two docks of fifteen strips in all, and the column that adds a track.
+
+Everything here ran on a cloud host with four cores and **no graphics card**, in a virtual X screen (Xvfb), with
+OpenGL done by Mesa in software (llvmpipe). No figure here is from the founder's RTX 5070, from Wayland or from the
+VM. The ratatui prototype the roadmap also names for D06 is not part of this spike.
+
+## Verdict (provisional)
+
+**Lean Iced**, and decide after the plugin editor test, which neither prototype has had. The choice is the
+founder's.
+
+- Without a graphics card Iced drew a frame of moving meters with 5 ms of processor time and egui with 24 ms, and
+  egui could not keep sixty frames a second on four cores. A VM without 3D acceleration draws in software too.
+  Iced keeps what does not move and redraws only what changed; egui draws the whole window every frame.
+- Iced's own test kit draws the window to pixels with no display and no card, so a picture of the mixer can be
+  compared in CI. egui's kit drives input without drawing, but drawing a picture needs `wgpu`, which this host
+  cannot run, or a renderer supplied by hand (a software one exists, `egui_software_backend` 0.0.3, not tried); the
+  egui picture here needed an X screen and software OpenGL.
+- Maolan, the lead engine candidate (`spikes/maolan/SPIKE.md`), builds its own widgets (`maolan-widgets` 0.1.8)
+  on Iced 0.14, the version pinned here.
+- For egui: its prototype is a quarter shorter, it has no ordering trap (below), and its input tests need no
+  renderer at all. If the editor test goes better with egui, these figures are not a reason to refuse it.
+
+Both drew the mockup equally well: the likeness is set by the shared list of shapes, not by the toolkit.
+
+## What was built
+
+| Part | What it is |
+| --- | --- |
+| `core` | What both prototypes share, with no toolkit in it: a control session (`xyn-control`) with an engine that accepts every command and plays nothing (`desk.rs`), the mixer's state as the session reports it (`mixer.rs`), and the strips as a list of plain shapes from the mockup's measures, the design's tokens and its rendered sprites, with what a pointer is on (`paint.rs`). 12 tests. |
+| `mixer-iced` | Iced 0.14.0 with tiny-skia (drawing in software) and winit: a stack of canvases, with the bar over them in Iced's own widgets. 3 tests. |
+| `mixer-egui` | egui and eframe 0.37.0 with glow (OpenGL) and winit: one painted area, with the bar in egui's own widgets. 2 tests. |
+| `assets/fonts` | The label font (Barlow Semi Condensed 600 and 700, SIL Open Font License) as TTF, made from the WOFF2 files in `design/preview/fonts`, because neither toolkit reads WOFF2. |
+| `tools` | `mockup.js` shoots the mockup's strips in Chromium; `measure.py` says how far a prototype's picture is from it. |
+
+Only what the control API can do today works: a fader's level, arming a track, selecting a strip, and undo. The
+light, the knobs and the other keys are pictures only, because the API has no call for them yet
+(`docs/design/08-tracks.md`). A change is shown only once the session has applied it; a refused change leaves the
+strip as it was, and the bar says why. Both prototypes' tests press the arm key, select a strip, press on the
+pictures (nothing may happen) and drag a fader to the top, the middle and past the foot, then undo the drag in one
+step, and read back from the session what it holds.
+
+## Findings
+
+| | Iced | egui |
+| --- | --- | --- |
+| Likeness to the mockup, at twice its size (1240 × 724): pixels the same | 77.8% | 77.2% |
+| Mean difference of a colour value, of 255 | 2.00 | 2.08 |
+| Pixels off by more than 32 (mostly edges of letters and of the knob bodies) | 1.70% | 1.79% |
+| Meters moving, frames a second (asked for 60) | 59.5 | 54.6 |
+| Processor time a frame, every thread of the program | 4.9 to 5.2 ms | 23.8 ms |
+| Share of one core | 29 to 31% | 130% |
+| The same, Iced with its caches off (`XYN_SPIKE_UNCACHED=1`) | 10.7 ms, 64% | |
+| X server's time in those 10 s | 0.13 s | 0.30 s |
+| At rest: processor time in 10 s, frames drawn | 0.00 s, none | 0.00 s, none |
+| Memory in use (resident) | 20 MB | 132 MB |
+| Threads | 6 | 11 |
+| Clean release build, four cores | 103 s, 188 units | 127 s, 218 units |
+| Debug rebuild after a change to `main.rs` | 24 s | 28 s |
+| Program, release (stripped) | 14.3 MB (10.1 MB) | 19.3 MB (13.8 MB) |
+| Crates built into the program (normal and build, Linux) | 188 | 218 |
+| Lines of the prototype, without tests, comments or blank lines | 507 | 373 |
+
+Frame times are the program's processor time over 10 s, read from `/proc` after 4 s to settle, divided by the
+frames it drew in that time (its own count). The meters move with a clock; everything else stands still. egui's
+figure includes Mesa's software OpenGL, which runs inside the program. Each was measured once (Iced with caches on
+twice: 5.2 and 4.9 ms).
+
+**Licences.** Every crate either program is built from is under a permissive licence (MIT, Apache-2.0, BSD,
+Zlib, ISC, Unicode), besides the project's own AGPL crates. `self_cell` is "Apache-2.0 OR GPL-2.0-only" and is
+taken under Apache-2.0. Both programs link only the C library, `libm` and `libgcc_s`; X11, Wayland and OpenGL are
+loaded at run time.
+
+**Iced.** A canvas layer is drawn in a fixed order, its shapes, then its pictures, then its text, whatever order
+they were added in, and every frame of one canvas goes into the same layer. So a mark that lies on a picture (the
+sign on a key, the pointer on a rendered knob) was hidden under it. The prototype sorts the shapes into layers by
+what lies on what, one canvas each, stacked (two layers for these strips), with the meters on a third that also
+takes the pointer. Text turned on its side is drawn as outlines, not as the toolkit's cached letters. The canvas
+caches halve the cost of a frame.
+
+**egui.** It has no arcs (a point every five degrees stands in), its lines end square (a dot at each end makes them
+round), and it has no font weights (each cut is a family of its own). Text turns about a corner, so the names on
+the plates are placed with the anchor the text shape offers. Everything is drawn again every frame, which is
+egui's way.
+
+**The same in both.** Neither reads WOFF2, so the label font was converted to TTF. Both take the sprite sheets as
+pictures with straight alpha and cut the cells from them. Neither drew the glow around a lit light, the soft
+shadow inside a fader's well (three lines stand in for it) or the spacing between letters; those are left out of
+the shared list.
+
+## Not tested here
+
+- **Plugin editor windows**, the test the roadmap waits for: putting a plugin's own window (VST3, CLAP, LV2) into
+  or beside the shell on X11 and on Wayland. Neither prototype opens one.
+- The RTX 5070 and `wgpu`: this host has no card and no Vulkan. On the card both would draw with the card rather than the processor; how much that saves was not measured.
+- Wayland and KDE Plasma: both are built with Wayland support, but no compositor ran here.
+- The VM: neither prototype ran in VirtualBox.
+- Keyboard use, a screen reader, input methods, and scales other than 1 and 2. egui is built with AccessKit here;
+  Iced 0.14 does not depend on AccessKit, so no screen reader support was found in it.
+- The ratatui prototype that D06 also names.
+
+## Reproduce
+
+```sh
+cargo test --workspace             # 17 tests; the Iced tests also write target/shots/iced-strips-tiny-skia.png
+cargo run -p xyn-spike-mixer-iced  # XYN_SPIKE_ANIMATE=1 moves the meters; XYN_SPIKE_UNCACHED=1 turns the caches off
+cargo run -p xyn-spike-mixer-egui  # XYN_SPIKE_SHOT=out.png XYN_SPIKE_SCALE=2 writes a picture and stops
+node tools/mockup.js target/shots/mockup-strips.png
+python3 tools/measure.py target/shots/mockup-strips.png target/shots/iced-strips-tiny-skia.png
+```
+
+Under Xvfb the egui window needs `libxkbcommon-x11` and `LIBGL_ALWAYS_SOFTWARE=1`. The mono and UI fonts
+(JetBrains Mono, Inter) are read from the system's font folders, or from the folders `XYN_SPIKE_FONTS` names.
+`cargo fmt --check` and `cargo clippy --all-targets` give no warnings. CI does not build this workspace.
+
+## Rules kept
+
+A workspace of its own, so neither toolkit enters the main `Cargo.lock`; both pinned exactly (`=0.14.0`,
+`=0.37.0`). The Codex crates are used as path dependencies and not changed. No engine internals are used: the fake
+engine stands behind the control API. Nothing of a commercial DAW's pixels or assets is used; the pictures are the
+project's own mockup, tokens and sprites.
