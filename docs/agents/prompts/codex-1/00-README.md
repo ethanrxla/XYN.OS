@@ -17,7 +17,10 @@ Run these prompts in order, one after the other, without waiting for Ethan betwe
 | H | xhigh | 28, 29 | done |
 | I | high | 30, 31, 32, 33 | done |
 | J | medium | 34, 35, 36 | done |
-| K | xhigh | 37, 38 | next |
+| Q | xhigh | 43, 44 | next |
+| R | high | 45, 46 | not started |
+| S | medium | 47, 48 | not started |
+| K | xhigh | 37, 38 | after chain 6 |
 | L | high | 39, 40 | not started |
 | M | medium | 41, 42 | not started |
 
@@ -34,6 +37,15 @@ Chain 4 (added 2026-11-29) is blocks H to J, run in file order. 28 is cut from `
 - 34: metronome and count-in, monitor-only.
 - 35: Codex Cloud benchmarks for chain 4.
 - 36: contracts and READMEs for chain 4. E2 (23a) fixes Devin's findings on #38, #40 and #41 at high effort before the medium block. Block C (20 alone) is folded into E as its first prompt, so the effort order is xhigh, then high, then medium with no switching back. 21 is a new crate cut from `main` and needs nothing from 20, so it can run first. In chain 3, go by the block table, not the file numbers: 21 runs before 20. 22 needs both 20's media fixes and 21's renderer, and 23 to 26 each build on the one before.
+
+Chain 6, the wiring chain (added 2026-11-30, see `docs/agents/wiring-plan.md`), is blocks Q to S and runs **before** chain 5: Ethan chose on 30 Nov to put the input chain behind it, because a keyboard piano needs an engine that sounds. 43 is cut from `origin/main`; each later prompt is cut from the one before. New crate `xyn-plugin-wrap`, the only crate allowed `unsafe` (Ethan approved the exception on 30 Nov 2026), confined to its `ffi` module. Don't depend on Maolan or `engine/`; Claude owns the adapter.
+
+- 43: Xyn Sampler as a plug-in Maolan's host can load (CLAP or LV2, checked from its source), in-process host tests.
+- 44: `MeterBus` in `xyn-meter`: wait-free per-track peak, RMS and true peak for Codex 2's meter stream.
+- 45: import a Maolan take as an asset and clip transaction; salvage crashed takes.
+- 46: render parity compare (`xyn-render compare`), tolerance profiles, JSON report.
+- 47: Xyn Click plug-in: metronome and count-in on host transport.
+- 48: contracts and benchmarks, then return to chain 5.
 
 Chain 5, the input chain (added 2026-11-30), is blocks K to M. 37 is cut from `origin/main`, not from the chain 4 stack; each later prompt is cut from the one before. New crate `xyn-input`, owned by Codex 1: OS-native DAW keyboard shortcuts as input modes (Off, Studio, Piano, and Typing forced while a text field has focus), keyboard to piano on a low-latency evdev path, FL Studio and Pro Tools keymaps as data, keys bound to XynOS routes, view actions, XynScript files and recorded macros. It depends on `xyn-script` read-only and on no other agent's crate. Don't edit `docs/design/` (the UI session's) or `crates/xyn-tui`, and don't add Control API routes: 41 writes them up as a proposal for Codex 2. Generated or recorded fixture input only; no live device.
 
@@ -72,7 +84,7 @@ The effort is also the first line of each prompt file.
 
 ## Blockers and workarounds
 
-- No engine selected (Maolan spike PR #4 and ADR 004 are pending). Do not integrate an engine or depend on the spike branch. Everything goes through the `EngineControl` trait and the mock engine.
+- Engine: Maolan 0.4.29 with patches is the lead (ADR 004, Claude, due 15 Dec). Claude builds the adapter in `engine/maolan/`, outside this workspace, because it needs Nix and audio headers that Codex Cloud lacks. Never depend on Maolan, `engine/` or `spikes/maolan`; everything goes through the `EngineControl` trait and mock engines.
 - No RXLA test build. Never obtain, download or imitate RXLA binaries. Use the open CC0-1.0 test manifest from prompt 10 under `tests/fixtures/`.
 - No Nix in Codex Cloud. Report `scripts/check`, lint and VM tests as "pending: Claude runs scripts/check". Never claim they passed.
 - Codex Cloud cannot open pull requests (api.github.com is blocked). Push and move on; Claude opens the draft PR for each branch, stacked on the previous one. Do not retry api.github.com or look for another route.

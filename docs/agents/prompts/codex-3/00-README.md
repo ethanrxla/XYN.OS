@@ -18,13 +18,27 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 | F | xhigh | 14, 15, 16 | done |
 | G | high | 17, 18, 19, 20 | done |
 | G2 | high | 20a | done |
-| G3 | high | 20b | running (H already ran; 20b merges into it) |
+| G3 | high | 20b | done |
 | G4 | high | 20c | done |
 | G5 | high | 20d | done |
 | G6 | high | 20e | done |
 | G7 | xhigh | 20f | done |
-| G8 | medium | 20g | next |
+| G8 | medium | 20g | done |
 | H | medium | 21, 22, 23 | done (ran before G3) |
+| T | xhigh | 24, 25 | next |
+| U | high | 26, 27, 28 | not started |
+| V | medium | 29, 30, 31 | not started |
+
+Chain 4, live PipeWire (added 2026-11-30, see `docs/agents/wiring-plan.md`), is blocks T to V, run in file order. 24 is cut from `origin/main`; each later prompt is cut from the one before. Ethan approved S1 and S2 on 30 Nov 2026, so they come first. PipeWire is reached only through child processes (`pw-dump --monitor`, `pw-link`, `pw-record`), never library bindings. Tests use fake binaries on `PATH` and recorded streams; Claude records real ones in the VM.
+
+- 24: S1, workers in a PID namespace with a trusted reaper.
+- 25: S2, refuse the scan when the seccomp filter can't be installed.
+- 26: live Trace from `pw-dump --monitor`.
+- 27: apply a Patch plan through `pw-link`, dry run and rollback.
+- 28: live Recall tap from `pw-record`.
+- 29: plug-in paths on NixOS and the registry file the daemon loads.
+- 30: `xyn-plugin-scan` and `xyn-trace` helper binaries.
+- 31: contracts.
 
 Chain 3 (added 2026-11-29) is blocks F to H, run in file order. 14 is cut from `origin/codex/c3-contracts`, the end of chain 2, with `origin/main` merged in; each later prompt is cut from the one before (21 from 20a's branch after 20b).
 
@@ -57,7 +71,7 @@ The effort is also the first line of each prompt file.
 ## Blockers and workarounds
 
 - No PipeWire, audio device or MIDI device in Codex Cloud. Everything is a pure library or a process supervisor tested with fixtures and fake inputs. Never claim live capture, live graph observation or real plugin scanning works.
-- No engine selected. Don't depend on Maolan, the spike branch or any engine crate.
+- Engine: Maolan 0.4.29 with patches is the lead (ADR 004, Claude, due 15 Dec). Claude builds the adapter in `engine/maolan/`, outside this workspace, because it needs Nix and audio headers that Codex Cloud lacks. Never depend on Maolan, `engine/` or `spikes/maolan`; everything goes through the `EngineControl` trait and mock engines.
 - No RXLA or third-party plugin binaries. Never obtain, download or imitate them. Scanner and validator tests use fake binaries built from this workspace. Never download pluginval or the VST3 SDK validator.
 - No Nix in Codex Cloud. Report `scripts/check`, lint and VM tests as "pending: Claude runs scripts/check". Never claim they passed.
 - Codex Cloud can't open pull requests (api.github.com is blocked). Push and move on; Claude opens the draft PR for each branch, stacked on the previous one. Don't retry api.github.com or look for another route.

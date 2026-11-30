@@ -90,7 +90,7 @@ agent instead of Codex: **Opus** for new architecture, real-time, crash and secu
 
 ### Codex 1, chain 6: what the engine hosts (prompts 43 to 48, cut from `main`)
 
-Run this before the written input chain (37 to 42): a keyboard piano needs an engine that sounds.
+Runs before the written input chain (37 to 42), as Ethan chose: a keyboard piano needs an engine that sounds.
 
 | Block | Effort | Prompts |
 |---|---|---|
@@ -100,7 +100,7 @@ Run this before the written input chain (37 to 42): a keyboard piano needs an en
 
 | # | Prompt | Model |
 |---|---|---|
-| 43 | Instrument boundary: wrap the sampler and click as a plug-in Maolan's host can load (check which formats it loads; CLAP or LV2). A plug-in wrapper needs FFI, so the workspace's `forbid(unsafe_code)` needs one scoped exception: flag it for Ethan before writing it | Opus |
+| 43 | Instrument boundary: wrap the sampler and click as a plug-in Maolan's host can load (check which formats it loads; CLAP or LV2). Uses the `unsafe_code` exception Ethan approved, confined to `xyn-plugin-wrap`'s `ffi` module | Opus |
 | 44 | Meter bus: engine-neutral lock-free per-track peak, RMS and true-peak frames from the audio side, consumed by Codex 2's 36 | Opus |
 | 45 | Take import: when a Maolan recording stops, verify the file, build its waveform cache, `asset.register` and `clip.place` in one transaction; salvage a take cut short by a crash at daemon start | Opus |
 | 46 | Render parity library: compare `xyn-render` output with an engine bounce (null test, stated tolerance); Claude runs it in the VM | Opus |
@@ -148,5 +148,6 @@ from the VM.
 3. Then Codex 2 block O, Codex 1 44 to 46 and Codex 3 block U, which the design thread wires into
    the Iced shell.
 
-Decisions this needs from Ethan: the `unsafe_code` exception for a plug-in wrapper (43), and whether the
-input chain waits behind chain 6.
+Ethan's decisions, 30 Nov 2026 (23:09 UTC): **yes** to one `unsafe_code` exception, scoped to a new
+`xyn-plugin-wrap` crate's `ffi` module, for 43; **yes**, Codex 1's input chain (37 to 42) waits behind
+chain 6. Prompt files for all three chains are under `docs/agents/prompts/codex-{1,2,3}/`.

@@ -15,9 +15,23 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 | C | medium | 20, 21 | done |
 | D | xhigh | 22, 23 | done |
 | E | high | 24, 25, 26, 27 | done |
-| E2 | high | 27a | running |
-| E3 | high | 27b | next |
-| F | medium | 28, 29, 30 | not started |
+| E2 | high | 27a | done |
+| E3 | high | 27b | done |
+| F | medium | 28, 29, 30 | done |
+| N | xhigh | 31, 32 | next |
+| O | high | 33, 34, 35, 36 | not started |
+| P | medium | 37, 38 | not started |
+
+Chain 3, the daemon chain (added 2026-11-30, see `docs/agents/wiring-plan.md`), is blocks N to P, run in file order. 31 is cut from `origin/main`; each later prompt is cut from the one before. New crate `xyn-daemon` with the `xynd` binary. The Maolan adapter is Claude's and lives outside this workspace; it calls `xyn_daemon::run`, so never name an engine type in `xyn-daemon`. Don't edit `modules/`, `hosts/` or `crates/xyn-preview` (Claude switches the systemd unit).
+
+- 31: `xyn-daemon` library and `xynd`: one control thread owns the session, per-client readers, `BUSY` on overload.
+- 32: lifecycle: writer lock, journal recovery, stale socket, sd_notify, clean save on SIGTERM.
+- 33: `engine.status` and `engine.restart`, `ENGINE_UNAVAILABLE` while the engine is failed.
+- 34: model to `RenderPlan`, `render.export` and `render.stems` off the control thread.
+- 35: solo, pan, input monitor, colour, order, height, fold, bus kind, main output, insert mix, phase, swap L/R, separation, track FX-off.
+- 36: meter frames on `events.subscribe` from Codex 1's `MeterBus` (skip if 44 hasn't landed).
+- 37: routes for Recall, Trace, Patch, the scanner and Plugin Lab; plug-in registry at restore.
+- 38: CLI, XynScript and TUI parity, contracts.
 
 Chain 2 in one line each:
 
@@ -48,7 +62,7 @@ Each prompt is stacked on the one before it in this order. 22 starts from `origi
 
 ## Blockers and workarounds
 
-- No engine selected (Maolan spike PR #4 and ADR 004 pending). Everything goes through the `EngineControl` trait and the mock engine. Don't depend on Maolan or the spike branch.
+- Engine: Maolan 0.4.29 with patches is the lead (ADR 004, Claude, due 15 Dec). Claude builds the adapter in `engine/maolan/`, outside this workspace, because it needs Nix and audio headers that Codex Cloud lacks. Never depend on Maolan, `engine/` or `spikes/maolan`; everything goes through the `EngineControl` trait and mock engines.
 - No RXLA test build. Never obtain, download or imitate RXLA binaries; use the CC0-1.0 test manifests under `tests/fixtures/`.
 - No Nix, audio device or PipeWire in Codex Cloud. Report `scripts/check`, lint and VM tests as "pending: Claude runs scripts/check". Never claim they passed, and never claim audio behaviour.
 - Codex Cloud can't open pull requests (api.github.com is blocked). Push and move on; Claude opens the draft PR for each branch, stacked on the previous one. Don't retry api.github.com or look for another route.
