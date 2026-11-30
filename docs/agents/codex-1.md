@@ -309,3 +309,50 @@ engine integration.
 
 - Branch `codex/c1-click`, implementation `60cb07f`. Prepared bar tempo and meter changes with the existing 960 PPQ tempo map, accented generated click tones and a one-shot block-relative record boundary. Count-in before bar zero extends the initial tempo and meter. The click has its own monitor buffer and is excluded from default bounces.
 - Five tests cover exact frame positions, count-in length, bit-identical block partitions, setup errors and zero process allocations. Formatting, workspace Clippy with warnings denied and 241 locked workspace tests passed with six FFmpeg cases ignored. Pending: Claude runs `scripts/check` and opens the stacked draft PR. Engine and device routing are pending.
+
+### Chain 35 done
+
+- Branch `codex/c1-benches-2`, implementation `5ce4e96`. Added four Criterion harnesses covering sampler interpolation and voice count, take drain and checkpoint throughput, live peak accumulation, onset detection and sampler-track render. Criterion remains a locked dev dependency.
+- Formatting, workspace Clippy with warnings denied, 241 locked workspace tests and the optimized workspace benchmark build passed. Six FFmpeg cases were ignored in the default run. Pending: Claude runs `scripts/check` and opens the stacked draft PR.
+
+**Codex Cloud benchmark run.** Linux 6.18.57 x86_64, Intel Xeon
+Platinum 8573C, five visible logical CPUs, four-CPU cgroup quota,
+Rust 1.99.1 optimized and Criterion 0.8.2. Ran each of the four
+chain4 harnesses sequentially with
+`cargo bench --locked -p <crate> --bench chain4 -- --warm-up-time 0.3 --measurement-time 0.75 --sample-size 10 --noplot`.
+All inputs were generated at 48 kHz. Values are Criterion point
+estimates on this Cloud machine. Native device latency and deadline
+behavior require separate measurement.
+
+| Sampler steady state (µs/block) | 64 frames | 256 frames | 1,024 frames |
+|---|---:|---:|---:|
+| Hermite / 1 voice | 1.773 | 9.784 | 59.152 |
+| Hermite / 8 voices | 14.013 | 52.187 | 208.110 |
+| Hermite / 32 voices | 44.199 | 197.800 | 739.630 |
+| Linear / 1 voice | 1.123 | 6.710 | 19.719 |
+| Linear / 8 voices | 7.956 | 30.488 | 120.800 |
+| Linear / 32 voices | 28.130 | 115.960 | 495.650 |
+
+The sampler uses sustained gated loops at fractional pitch. Setup
+and the initial MIDI events are outside the timed blocks.
+
+| One second of PCM (ms per job) | 64-frame blocks | 256-frame blocks | 1,024-frame blocks |
+|---|---:|---:|---:|
+| Take writer, final sync | 3.879 | 3.861 | 3.999 |
+| Take writer, 20 ms checkpoints | 26.626 | 31.209 | 32.673 |
+| Live stereo peak build | 0.398 | 0.414 | 0.703 |
+| Sampler render, 1 instrument track | 7.184 | 7.797 | 5.836 |
+| Sampler render, 16 instrument tracks | 102.820 | 103.980 | 105.370 |
+
+Take timing includes callback submissions, worker drain, checkpoint
+and final sync, WAV hashing and publication on the Cloud overlay
+filesystem. Temp directory creation and writer startup are outside
+the timed interval. At 256 frames, throughput was 94.84 MiB/s with
+final sync and 11.73 MiB/s with checkpoints every 20 ms of drained PCM. Peaks include live
+page allocation and exclude disk-cache publication. Each instrument
+renders four held voices with gain inserts and alternating track
+delay. Renderer preparation, file export and metering are outside
+this measurement.
+
+Mono onset detection processed one minute (2,880,000 frames) in 201.120 ms
+with the default window, hop and threshold settings, including FFT setup.
