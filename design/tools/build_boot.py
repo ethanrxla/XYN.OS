@@ -25,8 +25,13 @@ same spec, drawing, tokens and scripts, so a picture left in the folder by an ea
 
 Writes boot_preview.mp4 (needs ffmpeg) and boot_storyboard.jpg into the folder of the frames, or to --clip and
 --storyboard. Needs Pillow, numpy and CairoSVG.
+
+A build that stops leaves the clip and the storyboard of an earlier build as they were. Every 3D frame it is made
+from is looked for before anything is written. The two files are then written beside their places, as
+boot_preview.part.mp4 and boot_storyboard.part.jpg, and put there together when both are whole.
 """
 import argparse
+import contextlib
 import io
 import json
 import re
@@ -161,6 +166,28 @@ class Sequence:
         if name not in self.kept:
             self.kept[name] = self.shot(name)
         return self.kept[name]
+
+    def made_from(self, index):
+        """The 3D frames that a frame of the clip is made from."""
+        phase = self.cues[index][0]
+        return ("lines", "rise_000") if phase == "print" else ("rise_000",) if phase == "resolve" else (self.source(index),)
+
+    def require(self, indexes):
+        """Stop if a 3D frame that these frames of the clip are made from is missing or is left from another run.
+
+        shot() would stop at the first such frame too, but only when the build reaches it. This is asked before
+        anything is written, and names them all."""
+        files = list(dict.fromkeys(f"{name}.png" for index in indexes for name in self.made_from(index)))
+        missing = [file for file in files if not (self.folder / file).exists()]
+        left = [file for file in files if file not in self.listed and (self.folder / file).exists()]
+        if not missing and not left:
+            return
+        lines = [f"{len(missing) + len(left)} of the {len(files)} 3D frames this build is made from cannot be used, so nothing was written."]
+        for group, why in ((missing, "missing"), (left, "not listed in frames.json, so left from another run")):
+            if group:
+                lines.append(f"  {len(group)} {why}: {', '.join(group[:3])}" + (f" and {len(group) - 3} more" if len(group) > 3 else ""))
+        lines.append(f"Render them with design/blender/boot_sequence.py into {self.folder}")
+        sys.exit("\n".join(lines))
 
     def _logo(self):
         """The logo on the ground colour where the spec puts it, with and without its dot."""
@@ -297,15 +324,23 @@ class Sequence:
         return tiles
 
 
-def write_clip(sequence, path):
+@contextlib.contextmanager
+def in_place_of(path):
+    """A file beside `path` to write to. It takes the place of `path` when the writing is done, and is removed if the
+    writing stops, so `path` is never left half written. It keeps the ending: ffmpeg and Pillow tell the format by it."""
+    part = path.with_name(f"{path.stem}.part{path.suffix}")
+    try:
+        yield part
+        part.replace(path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def write_clip(sequence, path, ffmpeg):
     """The whole sequence as an H.264 clip. The colours are marked as BT.709 so that players do not guess.
 
     The clip stores colour at half size, so it cannot hold an odd number of rows. A frame of 720 x 405 is given one
     more row at the bottom, in the colour of the ground."""
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        print("NOT MADE: there is no ffmpeg on the PATH, so no clip was written.")
-        return False
     ground = "0x" + "".join(f"{int(v):02X}" for v in sequence.ground)
     even = f"pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:{ground}," if sequence.width % 2 or sequence.height % 2 else ""
     command = [ffmpeg, "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{sequence.width}x{sequence.height}",
@@ -313,12 +348,24 @@ def write_clip(sequence, path):
                "-c:v", "libx264", "-preset", "slow", "-crf", "17", "-colorspace", "bt709", "-color_primaries", "bt709",
                "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart", str(path)]
     encoder = subprocess.Popen(command, stdin=subprocess.PIPE)
-    for index in range(len(sequence.cues)):
-        encoder.stdin.write(sequence.frame(index).tobytes())
-    encoder.stdin.close()
-    if encoder.wait() != 0:
+    fed = False
+    try:
+        try:
+            for index in range(len(sequence.cues)):
+                encoder.stdin.write(sequence.frame(index).tobytes())
+            encoder.stdin.close()
+            fed = True
+        except BrokenPipeError:
+            pass                    # ffmpeg stopped reading before the last frame; what it exits with is read below
+    finally:
+        # However the frames ended (all sent, one that could not be made, a Ctrl-C), ffmpeg is not left running.
+        if not fed and encoder.poll() is None:
+            encoder.kill()
+        code = encoder.wait()
+        with contextlib.suppress(OSError):
+            encoder.stdin.close()
+    if code != 0 or not fed:
         sys.exit("ffmpeg failed; the clip was not written")
-    return True
 
 
 def write_storyboard(sequence, path, tile=640):
@@ -354,12 +401,20 @@ def main():
     count, fps = len(sequence.cues), sequence.spec["fps"]
     print(f"{count} frames of {sequence.width} x {sequence.height} at {fps} a second: {count / fps:.1f} seconds")
     storyboard = args.storyboard or args.frames / "boot_storyboard.jpg"
-    write_storyboard(sequence, storyboard)
+    clip = None if args.no_clip else args.clip or args.frames / "boot_preview.mp4"
+    ffmpeg = shutil.which("ffmpeg") if clip else None
+    # A build that stops must not cost the clip and the storyboard of an earlier one. So every 3D frame is looked
+    # for before anything is written, and both files are written beside their places and put there at the end.
+    sequence.require([index for index, _ in sequence.board()] + (list(range(count)) if ffmpeg else []))
+    with contextlib.ExitStack() as both:
+        write_storyboard(sequence, both.enter_context(in_place_of(storyboard)))
+        if ffmpeg:
+            write_clip(sequence, both.enter_context(in_place_of(clip)), ffmpeg)
     print(f"wrote {storyboard}")
-    if not args.no_clip:
-        clip = args.clip or args.frames / "boot_preview.mp4"
-        if write_clip(sequence, clip):
-            print(f"wrote {clip}")
+    if ffmpeg:
+        print(f"wrote {clip}")
+    elif clip:
+        print("NOT MADE: there is no ffmpeg on the PATH, so no clip was written.")
 
 
 if __name__ == "__main__":
