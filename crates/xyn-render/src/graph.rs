@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::instrument::InstrumentPlayer;
 use crate::processor::DelayLine;
 use crate::timeline::{Clips, Lane};
 use crate::{Error, Frame, Processor, RenderPlan, Renderer, Source, Tap, Track, add, valid_gain};
@@ -28,8 +29,9 @@ struct Input {
 #[derive(Debug)]
 pub(crate) struct Node {
     clips: Clips,
+    instrument: Option<InstrumentPlayer>,
     local_delay: DelayLine,
-    play_clips: bool,
+    play_local: bool,
     inputs: Vec<Input>,
     inserts: Vec<Box<dyn Processor>>,
     mute: bool,
@@ -42,8 +44,11 @@ pub(crate) struct Node {
 impl Node {
     /// O(inputs + inserts + active clips + newly reached automation points).
     pub(crate) fn process(&mut self, frame: usize, taps: &[Taps]) -> Taps {
-        let local = if self.play_clips {
-            self.clips.sample(frame)
+        let local = if self.play_local {
+            match &mut self.instrument {
+                Some(instrument) => instrument.sample(frame),
+                None => self.clips.sample(frame),
+            }
         } else {
             [0.0; 2]
         };
@@ -95,6 +100,8 @@ pub(crate) fn prepare(plan: RenderPlan) -> Result<Renderer, Error> {
         block_size,
         sources,
         mut tracks,
+        mut instruments,
+        tempo_map,
         master,
         ..
     } = plan;
@@ -120,6 +127,22 @@ pub(crate) fn prepare(plan: RenderPlan) -> Result<Renderer, Error> {
         }
     }
     let master = ids[master_id.as_str()];
+    let tempo = if instruments.is_empty() {
+        None
+    } else {
+        for id in instruments.keys() {
+            if id == &master_id || !ids.contains_key(id.as_str()) {
+                return Err(Error::InvalidInstrument {
+                    id: id.clone(),
+                    reason: "expected a non-master track".into(),
+                });
+            }
+        }
+        Some(
+            xyn_midi_sched::TempoMap::new(sample_rate, tempo_map)
+                .map_err(|_| Error::InvalidPlan("invalid instrument tempo map"))?,
+        )
+    };
     let mut incoming = vec![Vec::new(); tracks.len()];
     let mut outgoing = vec![Vec::new(); tracks.len()];
     for (from, track) in tracks.iter().enumerate() {
@@ -167,12 +190,38 @@ pub(crate) fn prepare(plan: RenderPlan) -> Result<Renderer, Error> {
     }
 
     let count = tracks.len();
+    let context = NodeContext {
+        latencies: &latencies,
+        solos: &solos,
+        sources: &sources,
+        centre_scale: centre,
+    };
     let nodes = tracks
         .into_iter()
         .zip(incoming)
         .enumerate()
         .map(|(index, (track, routes))| {
-            prepare_node(track, routes, &latencies, &solos, index, &sources, centre)
+            let instrument = instruments
+                .remove(&track.id)
+                .map(|instrument| {
+                    if !track.clips.is_empty() {
+                        return Err(Error::InvalidInstrument {
+                            id: track.id.clone(),
+                            reason: "instrument track cannot contain audio clips".into(),
+                        });
+                    }
+                    InstrumentPlayer::prepare(
+                        instrument,
+                        tempo.as_ref().expect("instrument tempo"),
+                        length_frames,
+                    )
+                    .map_err(|reason| Error::InvalidInstrument {
+                        id: track.id.clone(),
+                        reason,
+                    })
+                })
+                .transpose()?;
+            prepare_node(track, instrument, routes, index, &context)
         })
         .collect::<Result<_, _>>()?;
     Ok(Renderer {
@@ -216,15 +265,26 @@ fn input_latency(incoming: &[Route], latencies: &[usize]) -> usize {
         .unwrap_or(0)
 }
 
+struct NodeContext<'a> {
+    latencies: &'a [usize],
+    solos: &'a Solo,
+    sources: &'a BTreeMap<String, Source>,
+    centre_scale: f32,
+}
+
 fn prepare_node(
     track: Track,
+    instrument: Option<InstrumentPlayer>,
     routes: Vec<Route>,
-    latencies: &[usize],
-    solos: &Solo,
     index: usize,
-    sources: &BTreeMap<String, Source>,
-    centre_scale: f32,
+    context: &NodeContext<'_>,
 ) -> Result<Node, Error> {
+    let NodeContext {
+        latencies,
+        solos,
+        sources,
+        centre_scale,
+    } = *context;
     let Track {
         id,
         clips,
@@ -255,9 +315,9 @@ fn prepare_node(
         None
     };
     let clips = Clips::new(clips, &id, sources)?;
-    let play_clips = !clips.is_empty() && solos.local(index);
+    let play_local = (!clips.is_empty() || instrument.is_some()) && solos.local(index);
     let latency = input_latency(&routes, latencies);
-    let local_delay = DelayLine::new(if play_clips { latency } else { 0 })?;
+    let local_delay = DelayLine::new(if play_local { latency } else { 0 })?;
     // Routes arrived in source track ID order. Primary output precedes sends
     // on ties and sends retain the order specified by the source.
     let inputs = routes
@@ -274,8 +334,9 @@ fn prepare_node(
         .collect::<Result<_, Error>>()?;
     Ok(Node {
         clips,
+        instrument,
         local_delay,
-        play_clips,
+        play_local,
         inputs,
         inserts,
         mute,

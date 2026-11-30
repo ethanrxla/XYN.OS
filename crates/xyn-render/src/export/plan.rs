@@ -3,15 +3,19 @@ use std::{
     fs::{self, File},
     io::BufReader,
     path::{Component, Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
 
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde::Deserialize;
 use xyn_media::{AssetHash, decode_verified_file};
 use xyn_render::{
-    Clip, Delay, Fade, FadeCurve, Gain, PanLaw, Point, Polarity, RenderPlan, Send, Source, Tap,
-    Track,
+    Clip, Delay, Fade, FadeCurve, Gain, Instrument, MidiEvent, PanLaw, Point, Polarity, RenderPlan,
+    Send, Source, Tap, TempoMeter, TempoPoint, Track,
 };
+
+use xyn_sampler::{Channels, Interpolation, Message, SamplerConfig, SamplerZone, TriggerMode};
 
 use crate::Result;
 
@@ -23,6 +27,7 @@ struct Document {
     length_frames: usize,
     block_size: Option<usize>,
     centre_pan_db: Option<f32>,
+    tempo_map: Option<Vec<Tempo>>,
     #[serde(default)]
     sources: BTreeMap<String, Asset>,
     #[serde(default)]
@@ -43,6 +48,7 @@ struct Channel {
     id: Option<String>,
     #[serde(default)]
     kind: Kind,
+    instrument: Option<SamplerDocument>,
     #[serde(default)]
     clips: Vec<Region>,
     output: Option<String>,
@@ -62,12 +68,236 @@ struct Channel {
     inserts: Vec<Insert>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 enum Kind {
     #[default]
     Audio,
     Bus,
+    Instrument,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Tempo {
+    tick: u64,
+    micros_per_quarter: u32,
+    numerator: u8,
+    denominator: u8,
+}
+
+impl From<Tempo> for TempoPoint {
+    fn from(point: Tempo) -> Self {
+        Self {
+            tick: point.tick,
+            micros_per_quarter: point.micros_per_quarter,
+            meter: TempoMeter {
+                numerator: point.numerator,
+                denominator: point.denominator,
+            },
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SamplerDocument {
+    zones: Vec<Zone>,
+    events: Vec<MidiDocumentEvent>,
+    voice_count: Option<usize>,
+    interpolation: Option<InterpolationMode>,
+    declick_ms: Option<u64>,
+    fade_in: Option<Envelope>,
+    fade_out: Option<Envelope>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum InterpolationMode {
+    CubicHermite,
+    Linear,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Zone {
+    source: String,
+    root_key: Option<u8>,
+    key_range: Option<[u8; 2]>,
+    velocity_range: Option<[u8; 2]>,
+    gain: Option<f32>,
+    pan: Option<f32>,
+    coarse_semitones: Option<i16>,
+    fine_cents: Option<f32>,
+    trim: Option<[usize; 2]>,
+    #[serde(default)]
+    reverse: bool,
+    mode: Option<ZoneMode>,
+    loop_points: Option<[usize; 2]>,
+    choke_group: Option<u8>,
+    envelope: Option<SamplerEnvelope>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ZoneMode {
+    OneShot,
+    Gated,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SamplerEnvelope {
+    attack_ms: Option<u64>,
+    hold_ms: Option<u64>,
+    decay_ms: Option<u64>,
+    sustain: Option<f32>,
+    release_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
+enum MidiDocumentEvent {
+    NoteOn {
+        tick: u64,
+        channel: u8,
+        key: u8,
+        velocity: u8,
+    },
+    NoteOff {
+        tick: u64,
+        channel: u8,
+        key: u8,
+    },
+    Sustain {
+        tick: u64,
+        channel: u8,
+        down: bool,
+    },
+}
+
+impl From<MidiDocumentEvent> for MidiEvent {
+    fn from(note: MidiDocumentEvent) -> Self {
+        let (tick, message) = match note {
+            MidiDocumentEvent::NoteOn {
+                tick,
+                channel,
+                key,
+                velocity,
+            } => (
+                tick,
+                Message::NoteOn {
+                    channel,
+                    key,
+                    velocity,
+                },
+            ),
+            MidiDocumentEvent::NoteOff { tick, channel, key } => {
+                (tick, Message::NoteOff { channel, key })
+            }
+            MidiDocumentEvent::Sustain {
+                tick,
+                channel,
+                down,
+            } => (tick, Message::Sustain { channel, down }),
+        };
+        Self { tick, message }
+    }
+}
+
+impl SamplerDocument {
+    fn build(
+        self,
+        sources: &BTreeMap<String, Source>,
+        rates: &BTreeMap<String, u32>,
+    ) -> Result<Instrument> {
+        let mut config = SamplerConfig::default();
+        if let Some(count) = self.voice_count {
+            config.voice_count = count;
+        }
+        if let Some(mode) = self.interpolation {
+            config.interpolation = match mode {
+                InterpolationMode::Linear => Interpolation::Linear,
+                InterpolationMode::CubicHermite => Interpolation::CubicHermite,
+            };
+        }
+        if let Some(ms) = self.declick_ms {
+            config.declick = Duration::from_millis(ms);
+        }
+        let zones = self
+            .zones
+            .into_iter()
+            .map(|zone| zone.build(sources, rates))
+            .collect::<Result<_>>()?;
+        Ok(Instrument {
+            config,
+            zones,
+            events: self.events.into_iter().map(Into::into).collect(),
+            fade_in: self.fade_in.map(Into::into),
+            fade_out: self.fade_out.map(Into::into),
+        })
+    }
+}
+
+impl Zone {
+    fn build(
+        self,
+        sources: &BTreeMap<String, Source>,
+        rates: &BTreeMap<String, u32>,
+    ) -> Result<SamplerZone> {
+        let source = sources
+            .get(&self.source)
+            .ok_or_else(|| format!("missing sampler source {}", self.source))?;
+        let channels = if source.channels == 1 {
+            Channels::Mono
+        } else {
+            Channels::Stereo
+        };
+        let mut zone = SamplerZone::new(Arc::clone(&source.samples), channels, rates[&self.source]);
+        if let Some(root) = self.root_key {
+            zone.root_key = root;
+        }
+        if let Some([start, end]) = self.key_range {
+            zone.keys = start..=end;
+        }
+        if let Some([start, end]) = self.velocity_range {
+            zone.velocities = start..=end;
+        }
+        if let Some([start, end]) = self.trim {
+            zone.trim = start..end;
+        }
+        if let Some(mode) = self.mode {
+            zone.mode = match mode {
+                ZoneMode::OneShot => TriggerMode::OneShot,
+                ZoneMode::Gated => TriggerMode::Gated,
+            };
+        }
+        zone.gain = self.gain.unwrap_or(zone.gain);
+        zone.pan = self.pan.unwrap_or(zone.pan);
+        zone.coarse_semitones = self.coarse_semitones.unwrap_or_default();
+        zone.fine_cents = self.fine_cents.unwrap_or_default();
+        zone.reverse = self.reverse;
+        zone.loop_points = self.loop_points.map(|[start, end]| start..end);
+        zone.choke_group = self.choke_group;
+        if let Some(envelope) = self.envelope {
+            zone.envelope = xyn_sampler::Envelope {
+                attack: envelope
+                    .attack_ms
+                    .map_or(zone.envelope.attack, Duration::from_millis),
+                hold: envelope
+                    .hold_ms
+                    .map_or(zone.envelope.hold, Duration::from_millis),
+                decay: envelope
+                    .decay_ms
+                    .map_or(zone.envelope.decay, Duration::from_millis),
+                sustain: envelope.sustain.unwrap_or(zone.envelope.sustain),
+                release: envelope
+                    .release_ms
+                    .map_or(zone.envelope.release, Duration::from_millis),
+            };
+        }
+        Ok(zone)
+    }
 }
 
 #[derive(Deserialize)]
@@ -186,9 +416,9 @@ impl Channel {
                 })
                 .collect(),
             gain: self.gain.unwrap_or(1.0),
-            pan: self
-                .pan
-                .or_else(|| (!master && matches!(self.kind, Kind::Audio)).then_some(0.0)),
+            pan: self.pan.or_else(|| {
+                (!master && matches!(self.kind, Kind::Audio | Kind::Instrument)).then_some(0.0)
+            }),
             gain_automation: self.gain_automation.into_iter().map(Into::into).collect(),
             pan_automation: self.pan_automation.into_iter().map(Into::into).collect(),
             mute: self.mute,
@@ -238,18 +468,47 @@ pub(super) fn load(path: &Path) -> Result<(RenderPlan, Vec<PathBuf>)> {
     if let Some(centre_db) = document.centre_pan_db {
         plan.pan_law = PanLaw { centre_db };
     }
+    if let Some(points) = document.tempo_map {
+        plan.tempo_map = points.into_iter().map(Into::into).collect();
+    }
+    let tracks = document.tracks.iter().chain(document.master.iter());
+    let clip_sources: std::collections::BTreeSet<_> = tracks
+        .clone()
+        .flat_map(|track| track.clips.iter().map(|clip| clip.source.as_str()))
+        .collect();
+    let sampler_sources: std::collections::BTreeSet<_> = tracks
+        .filter_map(|track| track.instrument.as_ref())
+        .flat_map(|instrument| instrument.zones.iter().map(|zone| zone.source.as_str()))
+        .collect();
+    let mut rates = BTreeMap::new();
     for (id, asset) in document.sources {
-        let (source, resolved) = load_source(asset, &base, &root, document.sample_rate)
+        let must_match =
+            clip_sources.contains(id.as_str()) || !sampler_sources.contains(id.as_str());
+        let expected_rate = must_match.then_some(document.sample_rate);
+        let (source, resolved, rate) = load_source(asset, &base, &root, expected_rate)
             .map_err(|error| format!("source {id}: {error}"))?;
         inputs.push(resolved);
+        rates.insert(id.clone(), rate);
         plan.sources.insert(id, source);
     }
-    plan.tracks = document
-        .tracks
-        .into_iter()
-        .map(|track| track.into_track(false))
-        .collect::<Result<_>>()?;
+    for mut channel in document.tracks {
+        let instrument = channel.instrument.take();
+        if instrument.is_some() != (channel.kind == Kind::Instrument) {
+            return Err(
+                "instrument tracks require kind instrument and an instrument object".into(),
+            );
+        }
+        let track = channel.into_track(false)?;
+        if let Some(instrument) = instrument {
+            plan.instruments
+                .insert(track.id.clone(), instrument.build(&plan.sources, &rates)?);
+        }
+        plan.tracks.push(track);
+    }
     if let Some(master) = document.master {
+        if master.instrument.is_some() || master.kind == Kind::Instrument {
+            return Err("master cannot be an instrument track".into());
+        }
         plan.master = master.into_track(true)?;
     }
     Ok((plan, inputs))
@@ -259,8 +518,8 @@ fn load_source(
     asset: Asset,
     base: &Path,
     root: &rustix::fd::OwnedFd,
-    rate: u32,
-) -> Result<(Source, PathBuf)> {
+    rate: Option<u32>,
+) -> Result<(Source, PathBuf, u32)> {
     let non_relative = asset
         .path
         .components()
@@ -303,7 +562,7 @@ fn load_source(
     let hash = parse_hash(&asset.sha256)?;
     let mut samples = Vec::new();
     let info = decode_verified_file(file, hash, |spec, block| {
-        if spec.sample_rate != rate || !matches!(spec.channels, 1 | 2) {
+        if rate.is_some_and(|rate| spec.sample_rate != rate) || !matches!(spec.channels, 1 | 2) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "source must be mono or stereo at the render plan sample rate",
@@ -321,6 +580,7 @@ fn load_source(
             samples: samples.into(),
         },
         resolved,
+        info.spec.sample_rate,
     ))
 }
 

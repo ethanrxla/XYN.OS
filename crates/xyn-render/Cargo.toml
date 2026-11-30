@@ -13,6 +13,8 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 xyn-media = { path = "../xyn-media" }
+xyn-midi-sched = { path = "../xyn-midi-sched" }
+xyn-sampler = { path = "../xyn-sampler" }
 xyn-meter = { path = "../xyn-meter" }
 
 [dev-dependencies]

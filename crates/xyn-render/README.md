@@ -106,3 +106,43 @@ render accepted with `--allow-clip`. Other files at the rejected report
 path are preserved and cause a path conflict for rejected renders.
 are each published by atomic rename, with the WAV published last.
 Concurrent CLI publications in one output directory are serialized.
+
+### Sampler instrument tracks
+
+Schema v1 accepts `kind: "instrument"` tracks. The track uses the same
+inserts, sends, solo, mute, pan, gain automation and delay compensation
+as audio tracks. An instrument track has an `instrument` object in place
+of `clips`. For example, a track entry can be
+
+```json
+{
+  "id": "kick",
+  "kind": "instrument",
+  "instrument": {
+    "zones": [{"source": "kickSample", "rootKey": 60, "keyRange": [60, 60]}],
+    "events": [
+      {"kind": "noteOn", "tick": 0, "channel": 0, "key": 60, "velocity": 127},
+      {"kind": "noteOff", "tick": 240, "channel": 0, "key": 60}
+    ]
+  }
+}
+```
+
+`kickSample` refers to the usual hashed `sources` entry. Assets used
+only by instruments may use their native sample rate. The optional
+top-level `tempoMap` uses 960 PPQ. Each entry has `tick`,
+`microsPerQuarter`, `numerator` and `denominator`. The default is
+120 BPM in 4/4. Tick positions round once to the nearest frame, ties
+up. Events are sorted by tick and ties use document order. Available
+events are `noteOn`, `noteOff`, and `sustain` (with a boolean `down`).
+MIDI channels are zero-based.
+
+Zone options include `velocityRange`, `gain`, `pan`,
+`coarseSemitones`, `fineCents`, `trim`, `reverse`, `mode`
+(`oneShot` or `gated`), `loopPoints`, `chokeGroup` and `envelope`.
+Key and velocity ranges are inclusive. Trim and loop ranges are half
+open in source frames. Envelope fields are `attackMs`, `holdMs`,
+`decayMs`, `sustain` and `releaseMs`. Instrument options are
+`voiceCount`, `interpolation` (`cubicHermite` or `linear`),
+`declickMs`, and `fadeIn` and `fadeOut`. The latter use ordinary
+clip fade settings at the programme boundaries.

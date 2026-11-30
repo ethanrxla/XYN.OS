@@ -1,12 +1,15 @@
 //! Sample-accurate, deterministic stereo rendering from a self-contained plan.
 
 mod graph;
+mod instrument;
 mod processor;
 mod timeline;
 
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
+pub use instrument::{Instrument, MidiEvent};
 pub use processor::{Delay, Gain, Polarity, Processor};
+pub use xyn_midi_sched::{Meter as TempoMeter, TempoPoint};
 
 /// One stereo frame in left, right order, in linear floating-point units.
 pub type Frame = [f32; 2];
@@ -141,6 +144,8 @@ pub struct RenderPlan {
     pub pan_law: PanLaw,
     pub sources: BTreeMap<String, Source>,
     pub tracks: Vec<Track>,
+    pub instruments: BTreeMap<String, Instrument>,
+    pub tempo_map: Vec<TempoPoint>,
     pub master: Track,
 }
 
@@ -153,6 +158,15 @@ impl RenderPlan {
             pan_law: PanLaw::default(),
             sources: BTreeMap::new(),
             tracks: Vec::new(),
+            instruments: BTreeMap::new(),
+            tempo_map: vec![TempoPoint {
+                tick: 0,
+                micros_per_quarter: 500_000,
+                meter: TempoMeter {
+                    numerator: 4,
+                    denominator: 4,
+                },
+            }],
             master: Track::bus("master"),
         }
     }
@@ -230,6 +244,10 @@ pub enum Error {
         source: String,
         reason: &'static str,
     },
+    InvalidInstrument {
+        id: String,
+        reason: String,
+    },
     MissingTrack {
         from: String,
         target: String,
@@ -251,6 +269,7 @@ impl fmt::Display for Error {
                 source,
                 reason,
             } => write!(f, "clip from {source} on {track}: {reason}"),
+            Self::InvalidInstrument { id, reason } => write!(f, "instrument {id}: {reason}"),
             Self::MissingTrack { from, target } => {
                 write!(f, "route from {from} references missing track {target}")
             }

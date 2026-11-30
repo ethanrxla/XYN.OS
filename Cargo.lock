@@ -1196,6 +1196,8 @@ dependencies = [
  "tempfile",
  "xyn-media",
  "xyn-meter",
+ "xyn-midi-sched",
+ "xyn-sampler",
 ]
 
 [[package]]

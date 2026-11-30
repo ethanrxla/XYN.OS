@@ -79,7 +79,7 @@ fn progress(offset: usize, length: usize) -> f32 {
     (offset as f64 / (length - 1) as f64) as f32
 }
 
-fn fade_gain(fade: Option<Fade>, offset: usize) -> f32 {
+pub(crate) fn fade_gain(fade: Option<Fade>, offset: usize) -> f32 {
     match fade {
         Some(Fade { frames: 1, .. }) if offset == 0 => 0.0,
         Some(fade) if offset < fade.frames => fade.curve.level(progress(offset, fade.frames)),

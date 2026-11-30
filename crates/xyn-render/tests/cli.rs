@@ -376,3 +376,102 @@ fn a_symlink_to_an_owned_rejection_is_preserved() {
     assert_eq!(fs::read_link(rejected).unwrap(), target);
     assert_eq!(fs::read(target).unwrap(), bytes);
 }
+
+fn generate_kick(fixture: &Fixture, rate: u32) -> String {
+    let kick: Vec<_> = (0..256)
+        .map(|i| 0.25 * (-(i as f32) / 24.0).exp() * (i as f32 * 0.13).cos())
+        .collect();
+    export_wav(
+        &fixture.source,
+        WavOptions::new(rate, 1, WavEncoding::Float32),
+        |writer| writer.write(&kick),
+    )
+    .unwrap();
+    hash_file(&fixture.source).unwrap().to_string()
+}
+
+fn render_pcm(path: &Path) -> Vec<f32> {
+    let mut samples = Vec::new();
+    decode_file(path, |_, block| {
+        samples.extend_from_slice(block);
+        Ok(())
+    })
+    .unwrap();
+    samples
+}
+
+#[test]
+fn renders_four_sampler_steps_at_exact_tempo_mapped_frames_in_every_tested_block() {
+    let fixture = Fixture::new(256, 0.1);
+    let hash = generate_kick(&fixture, 24_000);
+    let events: Vec<_> = [0, 240, 480, 960]
+        .into_iter()
+        .map(|tick| json!({"tick":tick, "kind":"noteOn", "channel":0, "key":60, "velocity":127}))
+        .collect();
+    let mut document = json!({
+        "schemaVersion":1, "sampleRate":RATE, "lengthFrames":23_000, "blockSize":1,
+        "tempoMap":[
+            {"tick":0,"microsPerQuarter":500000,"numerator":4,"denominator":4},
+            {"tick":480,"microsPerQuarter":400000,"numerator":4,"denominator":4}
+        ],
+        "sources":{"kick":{"path":"source.wav","sha256":hash}},
+        "tracks":[{"id":"drum","kind":"instrument","instrument":{
+            "zones":[{"source":"kick","rootKey":60,"keyRange":[60,60],"trim":[0,256]}],
+            "events":events
+        }}]
+    });
+    fixture.set_document(document.clone());
+    ok(fixture.command(&["--format", "32"]));
+    let frames = render_pcm(&fixture.output);
+    let starts: Vec<_> = frames
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .enumerate()
+        .filter_map(|(i, frame)| {
+            (frame[0] != 0.0 && (i == 0 || frames[2 * (i - 1)] == 0.0)).then_some(i)
+        })
+        .collect();
+    assert_eq!(starts, [0, 6_000, 12_000, 21_600]);
+    let expected = fs::read(&fixture.output).unwrap();
+    for block in [2, 31, 128, 1024, 4093, 8192] {
+        document["blockSize"] = json!(block);
+        fixture.set_document(document.clone());
+        ok(fixture.command(&["--format", "32"]));
+        assert_eq!(
+            fs::read(&fixture.output).unwrap(),
+            expected,
+            "block {block}"
+        );
+    }
+}
+
+#[test]
+fn sampler_insert_latency_compensates_an_ordinary_audio_track() {
+    let fixture = Fixture::new(256, 0.1);
+    let hash = generate_kick(&fixture, RATE);
+    fixture.set_document(json!({
+        "schemaVersion":1, "sampleRate":RATE, "lengthFrames":384,
+        "sources":{"kick":{"path":"source.wav","sha256":hash}},
+        "tracks":[
+            {"id":"audio","pan":-1,"clips":[{"source":"kick","timelineStart":0,"length":256}]},
+            {"id":"instrument","kind":"instrument","pan":1,
+             "inserts":[{"kind":"delay","samples":37}],
+             "instrument":{
+                "zones":[{"source":"kick"}],
+                "events":[{"kind":"noteOn","tick":0,"channel":0,"key":60,"velocity":127}]
+             }}
+        ]
+    }));
+    ok(fixture.command(&["--format", "32"]));
+    let output = render_pcm(&fixture.output);
+    assert!(output[..74].iter().all(|&sample| sample == 0.0));
+    assert!(output[74] > 0.0 && output[75] > 0.0);
+}
+
+#[test]
+fn old_v1_plan_still_renders_the_same_float_samples() {
+    let fixture = Fixture::new(593, 0.125);
+    ok(fixture.command(&["--format", "32"]));
+    assert_eq!(render_pcm(&fixture.output), fixture.pcm);
+}
