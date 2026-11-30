@@ -91,13 +91,21 @@ repeats the hashes, rate, block size, channels and seed.
 
 | Public result | Calculation and units |
 | --- | --- |
-| `Latency` | Impulse uses the dominant peak offset in frames. Other signals use normalized absolute cross-correlation up to `max_lag_frames`. Each lag must cover the same signal-bearing reference window of at least two frames. The comparison budget is 16 Mi samples. All-zero scores leave the lag unknown. Record `measured_frames`, `reported_frames` from `reported_latency_frames`, `tolerance_frames` from `latency_tolerance_frames` and optional `mismatch`. An indeterminate measurement leaves comparison unknown. |
+| `Latency` | Impulse uses the dominant peak offset in frames. Other signals use normalized absolute cross-correlation over the full inclusive range from zero to `max_lag_frames`. Record the typed `LatencyOutcome`, optional `measured_frames`, `reported_frames` from `reported_latency_frames`, `tolerance_frames` and optional `mismatch`. A comparison is emitted only for `Measured`. |
 | `Sanity` | Counts `nan_samples`, `infinite_samples` and `denormal_samples_after_input`, records the zero-based interleaved `first_nonfinite_sample` and finite `dc_offset_per_channel` in full scale. |
 | `Tail` | Looks after the input end for the last frame at or above positive finite `tail_threshold` in full scale. Nonfinite values prevent settling. `Settled` gives frames and seconds. `Truncated` gives observed frames when the recording ends before a below-threshold tail. |
 | `Bypass`, `Null`, `NullDb` | Optional bypass `output` of the same length uses the level-match `gain_offset_db` before subtraction. `residual_rms` is full scale and `residual_dbfs` is `DbFs` or typed `NegativeInfinity`. Random or nonlinear fixtures require a seed to report a null. |
 
 Impulse, sanity, tail and bypass each take O(samples). Correlation takes
-O(input samples + eligible lags × reference samples). Scratch space is O(channels).
+O(input samples + requested lags × common-window samples), with a budget
+of 16 Mi sample comparisons. All lags use the longest input prefix that
+fits at the requested maximum lag. It must contain at least two frames and
+half the input's finite signal energy. An inadequate window results in
+`InsufficientCaptureCoverage`, with no measured latency or mismatch. An
+unscorable or silent signal gives `NoMatch`. The earliest lag wins tied
+scores. Output that ends before the input does can still return a report,
+with the tail marked truncated and zero observed tail frames. Scratch
+space is O(channels).
 `measure::Error` covers `InvalidGeometry`, `InvalidThreshold`,
 `InvalidBypass`, `ExcessiveCorrelation` and `NonDeterministicNull`. `measure::Report`
 exposes `latency`, `sanity`, `tail` and `bypass` via `json` and `csv`
