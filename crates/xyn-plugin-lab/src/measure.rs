@@ -49,7 +49,6 @@ pub struct Bypass<'a> {
 pub enum Error {
     InvalidGeometry,
     InvalidThreshold,
-    ExcessiveCorrelation,
     NonDeterministicNull,
     InvalidBypass,
 }
@@ -60,6 +59,7 @@ pub enum LatencyOutcome {
     Measured(u32),
     NoMatch,
     InsufficientCaptureCoverage,
+    WorkLimitExceeded,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -118,6 +118,7 @@ pub struct Report {
 /// costs O(input samples + requested lags × common-window samples) with at
 /// most 16 Mi sample comparisons. The common window must fit at every lag
 /// and retain at least two frames and half the input's finite signal energy.
+/// The comparison omits trailing all-zero frames beyond the minimum length.
 /// Scratch space is O(channels). Off-thread only.
 pub fn measure(
     input: &[f32],
@@ -146,7 +147,7 @@ pub fn measure(
         impulse_lag(input, output, channels, max_lag)
             .map_or(LatencyOutcome::NoMatch, LatencyOutcome::Measured)
     } else {
-        correlation(input, output, channels, max_lag)?
+        correlation(input, output, channels, max_lag)
     };
     let measured = match outcome {
         LatencyOutcome::Measured(frames) => Some(frames),
@@ -197,22 +198,27 @@ fn impulse_lag(input: &[f32], output: &[f32], channels: usize, max_lag: usize) -
     u32::try_from(peak(search)? / channels).ok()
 }
 
-fn correlation(
-    input: &[f32],
-    output: &[f32],
-    channels: usize,
-    max_lag: usize,
-) -> Result<LatencyOutcome, Error> {
+/// Remove only complete silent frames. Keep the minimum comparison length.
+fn trim_trailing_zero_frames(samples: &[f32], channels: usize) -> &[f32] {
+    let mut frames = samples.chunks_exact(channels);
+    let min_frames = MIN_CORRELATION_FRAMES.min(frames.len());
+    let end = frames
+        .rposition(|frame| frame.iter().any(|&sample| sample != 0.0))
+        .map_or(min_frames, |last| (last + 1).max(min_frames));
+    &samples[..end * channels]
+}
+
+fn correlation(input: &[f32], output: &[f32], channels: usize, max_lag: usize) -> LatencyOutcome {
     let common_frames = (output.len() / channels)
         .saturating_sub(max_lag)
         .min(input.len() / channels);
     if common_frames < MIN_CORRELATION_FRAMES {
-        return Ok(LatencyOutcome::InsufficientCaptureCoverage);
+        return LatencyOutcome::InsufficientCaptureCoverage;
     }
 
     // The longest prefix that fits at max_lag contains every reference frame
     // available across the range. Any shorter window can only lose energy.
-    let reference = &input[..common_frames * channels];
+    let reference = trim_trailing_zero_frames(&input[..common_frames * channels], channels);
     let energy = |samples: &[f32]| {
         samples
             .iter()
@@ -224,16 +230,16 @@ fn correlation(
     let reference_energy = energy(reference);
     let input_energy = reference_energy + energy(&input[reference.len()..]);
     if input_energy == 0.0 {
-        return Ok(LatencyOutcome::NoMatch);
+        return LatencyOutcome::NoMatch;
     }
     if reference_energy < MIN_CORRELATION_ENERGY_FRACTION * input_energy {
-        return Ok(LatencyOutcome::InsufficientCaptureCoverage);
+        return LatencyOutcome::InsufficientCaptureCoverage;
     }
     if (max_lag + 1)
         .checked_mul(reference.len())
         .is_none_or(|work| work > MAX_CORRELATION_WORK)
     {
-        return Err(Error::ExcessiveCorrelation);
+        return LatencyOutcome::WorkLimitExceeded;
     }
 
     let mut best = None;
@@ -264,9 +270,9 @@ fn correlation(
             best = Some((lag as u32, score));
         }
     }
-    Ok(best.map_or(LatencyOutcome::NoMatch, |(lag, _)| {
+    best.map_or(LatencyOutcome::NoMatch, |(lag, _)| {
         LatencyOutcome::Measured(lag)
-    }))
+    })
 }
 
 fn sanity(output: &[f32], channels: usize, input_end: usize) -> Sanity {
@@ -390,6 +396,7 @@ impl Report {
             match self.latency.outcome {
                 LatencyOutcome::Measured(_) => "measured",
                 LatencyOutcome::NoMatch => "no_match",
+                LatencyOutcome::WorkLimitExceeded => "work_limit_exceeded",
                 LatencyOutcome::InsufficientCaptureCoverage => "insufficient_capture_coverage",
             }
             .into(),
