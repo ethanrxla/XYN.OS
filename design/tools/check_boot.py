@@ -22,7 +22,10 @@ It asks thirteen questions:
      must be that colour to within the grain the renderer adds. The two programs smooth an edge differently, so
      both pictures are then given the same slight blur, after which no pixel may be far off.
   3. Do the joints hold? The frame after the last of the rise, and the frame after the last of the loop, must
-     both be the first frame of the loop again, pixel for pixel.
+     both be the first frame of the loop again, pixel for pixel. That is asked of frames a processor rendered, as
+     the check's own are. A graphics card does not render a frame the same twice: where frames.json gives the
+     device as GPU, which is what boot_sequence.py writes for a card, a joint may differ from the first frame by
+     what two renders of one frame differ by there (CARD_PIXELS and CARD_OFF below), and by no more.
   4. Do the flat phases meet the 3D ones? The print has to open on the bare ground and end on the first frame of
      the rise. The resolve has to open on that frame. And the 3D frames have to be played in an order in which
      each one is the neighbour of the one before.
@@ -99,6 +102,9 @@ EDGE = 0.02                 # this share of the frame along each of its edges ha
 CLEAR = 0.03                # and so has the row of steps' place, with this share of the frame's height above it and beside it
 EDGE_OFF = 12               # in both, no pixel may differ from the frame at rest by more, nor be brighter than BARE at rest
 BARE = 48                   # the bare ground there is nowhere brighter than this, of 255
+CARD_PIXELS = 0.0005        # at a joint of frames a graphics card rendered, at most this share of the pixels may differ
+CARD_OFF = 1                # and none by more than this, of 255. Measured on an RTX 5070 with OptiX at 960, 1280 and 1920
+                            # wide: two renders of one frame differ in 0.005% to 0.008% of the pixels, never by more than 1
 MOST_JOLT = 0.0015          # the coins' step from frame to frame may change by this share of the frame's width at most
 
 
@@ -354,9 +360,10 @@ def main():
         # on and asks the rest of them, so that what such a folder holds is still told.
         other = build_boot.not_from_here(folder)
         try:
-            codes = json.loads((folder / "frames.json").read_text(encoding="utf-8")).get("inputs")
+            note = json.loads((folder / "frames.json").read_text(encoding="utf-8"))
+            codes, device = note.get("inputs"), note.get("device")
         except (OSError, ValueError, AttributeError):
-            codes = None
+            codes = device = None
         if isinstance(codes, dict):
             other += [f"frames.json holds no code for {name}" for name in MADE_FROM if name not in codes]
             other += [f"{name} is not the file here by the check's own code" for name in MADE_FROM
@@ -404,13 +411,22 @@ def main():
               f"after the same blur the furthest pixel is {off.max():.1f} of 255 off, at ({worst[1]}, {worst[0]}), "
               f"and the mean is {off.mean():.3f} (limits {FAR_OFF} and {MOST_MEAN})")
 
-        # 3. The joints.
+        # 3. The joints. A processor repeats a frame to the pixel. A graphics card does not, so less is asked of frames
+        # whose frames.json gives the device as GPU. Any other word there, or none, is asked for exact joints.
+        on_card = device == "GPU"
         for name, what in ((f"rise_{counts['rise']:03d}", "the rise ends where the loop begins"),
                            (f"loop_{counts['loop']:03d}", "the loop ends where it begins")):
-            other = np.rint(seq.shot(name)).astype(int)
-            differ = int((np.abs(other - rest).max(axis=2) > 0).sum())
-            check(what, differ == 0, f"{name} is loop_000 again, pixel for pixel" if not differ else
-                  f"{differ:,} pixels of {name} differ from loop_000, by up to {int(np.abs(other - rest).max())}")
+            off = np.abs(np.rint(seq.shot(name)).astype(int) - rest).max(axis=2)
+            differ, most = int((off > 0).sum()), int(off.max())
+            if not differ:
+                check(what, True, f"{name} is loop_000 again, pixel for pixel")
+            elif on_card:
+                check(what, differ <= CARD_PIXELS * off.size and most <= CARD_OFF,
+                      f"{differ:,} of the {off.size:,} pixels of {name} differ from loop_000, by up to {most} of 255 (limits "
+                      f"{CARD_PIXELS:.2%} of the pixels and {CARD_OFF}); frames.json gives the device as GPU, and a graphics card "
+                      "does not render a frame the same twice")
+            else:
+                check(what, False, f"{differ:,} pixels of {name} differ from loop_000, by up to {most}")
 
         # 4. The flat phases meet the 3D ones, and the 3D frames are played in order.
         def shown(cue):
