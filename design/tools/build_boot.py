@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Put the Xyn.OS boot sequence together from its 3D frames, and make a preview clip and a storyboard of it.
 
-    blender --background --python design/blender/boot_sequence.py -- --out build/design/boot --width 1280 --samples 32
+    blender --background --python-exit-code 1 --python design/blender/boot_sequence.py -- --out build/design/boot --width 1280 --samples 32
     python3 design/tools/build_boot.py build/design/boot
 
 The sequence, with the lengths design/boot/sequence.json gives:
@@ -23,6 +23,9 @@ the lines), so the picture does not change by a single pixel where a flat phase 
 
 Only the frames that frames.json lists are used. boot_sequence.py lists there the frames that were made from the
 same spec, drawing, tokens and scripts, so a picture left in the folder by an earlier run is refused, not shown.
+It also writes there a code for each of those files. This tool works the codes out again from the files it finds,
+and stops before anything is written if one differs or is not there: the frames were then rendered from another
+spec, drawing, tokens or scripts, and the storyboard would caption them as what the spec says today.
 
 Writes boot_preview.mp4 (needs ffmpeg) and boot_storyboard.jpg into the folder of the frames, or to --clip and
 --storyboard. Needs Pillow, numpy and CairoSVG.
@@ -37,6 +40,7 @@ its name.
 """
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -45,7 +49,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import cairosvg
 import numpy as np
@@ -75,18 +79,23 @@ DOT = (44, 52)    # the frames of the resolve between which the logo's dot light
 # The storyboard: which frames, and what each one shows. The falling steps are timed in frames, so a frame of the
 # print or the resolve is counted from the start of its phase, and -1 is its last frame. The rise and the loop are
 # timed in shares of their length, so a frame of theirs is given as a share. The two ends of the swing are named:
-# `left` and `right` are the frames at which the spec turns the hand furthest to that side. A phase that is not
-# played is left out, and so is a side the swing does not go to.
+# `left` and `right` are the frames at which the spec turns the hand furthest to that side, and what they show is
+# said in SWINGS: the first line for the side the spec turns the hand to first, the second for the other. A phase
+# that is not played is left out, and so is a side the swing does not go to. The frames are shown in the order
+# in which the clip plays them.
 BOARD = (
     ("print", 34, "The drawing prints in, its lines first"),
     ("print", -1, "Then the hand, the cuff and the coins fill in"),
     ("rise", 28 / 48, "It turns to metal as the camera comes down"),
     ("loop", 0.0, "It rests here, and the loop begins"),
-    ("loop", "left", "The hand swings to the left to show the coins"),
-    ("loop", "right", "Then across to the right, and back to rest"),
+    ("loop", "left", None),
+    ("loop", "right", None),
     ("resolve", 16, "It lies flat again and the logo prints over it"),
     ("resolve", -1, "The amber dot lights with the sixteenth step"),
 )
+SWINGS = ("The hand swings to the {side} to show the coins", "Then across to the {side}, and back to rest")
+# The files a frame is made from that this tool reads too. frames.json has to hold a code for each of them.
+READ_HERE = ("design/boot/sequence.json", "design/tokens/xyn.tokens.json")
 
 
 def token(path):
@@ -113,6 +122,39 @@ def swing_ends(spec):
     at, long = spec["swing"]["at"], spec["phases"]["loop"]
     ends = {"left": min(at, key=lambda place: place[1]), "right": max(at, key=lambda place: place[1])}
     return {side: (min(round(share * long), long - 1), degrees) for side, (share, degrees) in ends.items() if degrees}
+
+
+def code_of(path):
+    """A short code for a file that changes when the file does. boot_sequence.py writes one into frames.json for
+    each file a frame is made from (its inputs). Line endings do not count: a checkout on Windows may give a file
+    other ones than the checkout that rendered."""
+    return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:16]
+
+
+def not_from_here(folder):
+    """Why the 3D frames in `folder` are not frames of what is here now: a list of reasons, empty if frames.json
+    says they were rendered from the spec, the drawing, the tokens and the scripts that are here.
+
+    Everything this tool draws and says follows the spec and the tokens of today: which frames are the ends of the
+    swing, what the storyboard says of them, the colour of the ground. Frames rendered from other files would be
+    shown as something they are not, so a build asks this before anything else."""
+    note = Path(folder) / "frames.json"
+    try:
+        codes = json.loads(note.read_text(encoding="utf-8")).get("inputs")
+    except (OSError, ValueError, AttributeError) as error:
+        return [f"{note} cannot be read ({getattr(error, 'strerror', None) or type(error).__name__})"]
+    if not isinstance(codes, dict) or not all(isinstance(code, str) for code in codes.values()):
+        return ["frames.json does not say which files its frames were rendered from: an earlier boot_sequence.py wrote it"]
+    reasons = [f"frames.json does not say which {name} its frames were rendered from" for name in READ_HERE if name not in codes]
+    for name, code in sorted(codes.items()):
+        parts = PurePosixPath(name).parts
+        if not parts or parts[0] != "design" or ".." in parts or "\\" in name:
+            reasons.append(f"frames.json names {name!r}, which is not a file of the design")
+        elif not (REPO / name).is_file():
+            reasons.append(f"{name} is not here, and the frames were rendered from it")
+        elif code_of(REPO / name) != code:
+            reasons.append(f"{name} has changed since the frames were rendered")
+    return reasons
 
 
 def scatter(i, salt):
@@ -330,20 +372,23 @@ class Sequence:
         return index / self.spec["fps"]
 
     def board(self):
-        """The storyboard's frames that this sequence plays: (frame of the clip, what it shows)."""
+        """The storyboard's frames that this sequence plays, in the order the clip plays them: (frame of the clip,
+        what it shows). Of the two ends of the swing, the one the spec turns the hand to first is shown and named
+        first, whichever side that is."""
         tiles, ends = [], swing_ends(self.spec)
+        in_turn = sorted(ends, key=lambda side: ends[side][0])
         for phase, where, says in BOARD:
             long = self.spec["phases"][phase]
             if isinstance(where, str):
                 if where not in ends:
                     continue
-                number = ends[where][0]
+                number, says = ends[where][0], SWINGS[min(in_turn.index(where), 1)].format(side=where)
             else:
                 number = round(where * long) if isinstance(where, float) else where if where >= 0 else long + where
             cue = (phase, min(max(number, 0), long - 1))
             if cue in self.cues:
                 tiles.append((self.cues.index(cue), says))
-        return tiles
+        return sorted(tiles, key=lambda tile: tile[0])
 
 
 def own_folder(path):
@@ -495,6 +540,14 @@ def main():
     parser.add_argument("--turns", type=int, default=2, help="how many times the clip plays the loop")
     parser.add_argument("--no-clip", action="store_true", help="make the storyboard only")
     args = parser.parse_args()
+    # Frames that were rendered from another spec, drawing, tokens or scripts are not built from: the storyboard
+    # would show them as what the spec says today. This is asked before a frame is chosen or a file written.
+    other = not_from_here(args.frames)
+    if other:
+        sys.exit("\n".join([f"The 3D frames in {args.frames} were not rendered from the files that are here now, so nothing was written."]
+                           + [f"  {reason}" for reason in other]
+                           + [f"Render them again with design/blender/boot_sequence.py into {args.frames}, or build them with the "
+                              "commit that rendered them."]))
     sequence = Sequence(args.frames, args.turns)
     count, fps = len(sequence.cues), sequence.spec["fps"]
     print(f"{count} frames of {sequence.width} x {sequence.height} at {fps} a second: {count / fps:.1f} seconds")

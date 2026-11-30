@@ -1,7 +1,9 @@
 """Render the 3D frames of the Xyn.OS boot sequence: the founder's drawing stands up as metal, and the hand swings
 from side to side in the light as a hand shows what it holds.
 
-    blender --background --python design/blender/boot_sequence.py -- --out build/design/boot --width 960 --samples 32
+    blender --background --python-exit-code 1 --python design/blender/boot_sequence.py -- --out build/design/boot --width 960 --samples 32
+
+Without --python-exit-code Blender exits 0 also when this script has stopped at an error.
 
 The scene is the relief of hand_relief.py with its lights and its metals: the drawing, every traced shape given
 a height and nothing redrawn. In this script nothing in the relief moves, and no part of it moves against
@@ -27,15 +29,20 @@ Frames, written into --out as PNG files:
 `rise:12` and `loop:0-23`, separated by commas.
 
 frames.json in --out lists the frames that belong together, with the seconds each took, the size, the samples,
-the device and a fingerprint of everything a frame is made from: the spec, the traced drawing, the tokens, this
-script and the two it imports, and the version of Blender. A run into a folder whose frames.json says the same
-adds to that list. A run that differs in any of them starts the list again, so that design/tools/build_boot.py
-does not show a frame the earlier run left behind. --skip-existing leaves alone the frames that are listed, and
-stops if the earlier run differs: its frames would not match the new ones.
+the device, the version of Blender and a code for each file a frame is made from: the spec, the traced drawing,
+the tokens, this script and the two it imports. A run into a folder whose frames.json says the same adds to that
+list. A run that differs in any of them starts the list again, so that design/tools/build_boot.py does not show
+a frame the earlier run left behind. --skip-existing leaves alone the frames that are listed, and stops if the
+earlier run differs: its frames would not match the new ones. build_boot.py works the codes out again from the
+files it finds, and builds only from frames that were rendered from those.
 
-A frame comes out the same, pixel for pixel, whichever frames a run renders and in whatever order. The renderer
-keeps the pattern of samples it set up for the first frame of a run, so a run that does not begin with a flat
-frame renders the flat drawing once first and throws it away.
+A run that does not begin with the frame of the lines renders the lines once first and throws the picture away,
+so that a frame comes out the same, pixel for pixel, whichever frames a run was asked for and in whatever order.
+A run's first render stays with the frames after it in two ways. The renderer keeps the pattern of samples it set
+up for it. And where that render showed the hand and a later frame of the lines hid it, the frames after the
+lines differed by a hair from the same frames before it; where the first render is the lines they do not. This
+was shown at 1280 x 720 for the loop's first frame and the two joints, rendered before and after the lines in
+one run.
 
 design/tools/build_boot.py adds the phases that are drawn flat (the print before the rise, the logo after it)
 and the row of steps, and makes the preview clip. Needs only Blender's own Python.
@@ -82,13 +89,14 @@ FLAT_SAMPLES = 64           # until the camera moves, a frame gets at least this
 PULSE = {"Warm": 0.35}      # how much stronger this light is at the widest of the swing, on the walls of the coins
 
 
-def fingerprint():
-    """A short code that changes when anything a frame is made from changes: the spec, the traced drawing, the
-    tokens, this script and the two it imports, or the Blender that renders."""
-    digest = hashlib.sha256(bpy.app.version_string.encode())
-    for path in (SPEC, relief.SOURCE, xyn.TOKENS, __file__, relief.__file__, xyn.__file__):
-        digest.update(Path(path).read_bytes())
-    return digest.hexdigest()[:16]
+def inputs():
+    """A short code for each file a frame is made from: the spec, the traced drawing, the tokens, this script and
+    the two it imports. A code changes when its file does. design/tools/build_boot.py works them out again in the
+    same way (its code_of), to tell frames that were rendered from other files than it finds. Line endings do not
+    count: a checkout on Windows may give a file other ones."""
+    files = (SPEC, relief.SOURCE, xyn.TOKENS, __file__, relief.__file__, xyn.__file__)
+    return {Path(file).resolve().relative_to(xyn.REPO).as_posix():
+            hashlib.sha256(Path(file).read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:16] for file in files}
 
 
 def smoother(x):
@@ -275,7 +283,7 @@ def main():
     scene.render.use_persistent_data = True   # the relief does not change, so it is prepared once
     note = args.out / "frames.json"
     settings = dict(width=args.width, height=height, samples=args.samples, device="CPU" if args.cpu else scene.cycles.device,
-                    inputs=fingerprint())
+                    blender=bpy.app.version_string, inputs=inputs())
     # The frames an earlier run wrote into this folder belong with the new ones only if nothing they are made
     # from has changed since. If something has, the list starts again and the old pictures are no longer on it.
     before = json.loads(note.read_text()) if note.exists() else {}
@@ -288,21 +296,27 @@ def main():
 
     rig = stage(scene, data, spec)
     fills = [obj for obj in scene.objects if obj.name.split("-")[0] in ("cuff", "hand", "coin")]
-    # Cycles sets up its pattern of samples for the first frame a run renders, and keeps it for the frames after.
-    # With fewer samples than FLAT_SAMPLES a frame therefore had other grain along its edges in a run that began
-    # with it than in a run that began with the flat drawing. So a run that does not begin with a flat frame (it
-    # carries on an earlier run, or was asked for the loop alone) renders the flat drawing once and throws it away.
-    # Its frames are then those of a whole run, pixel for pixel.
-    primed = rig["samples"] >= FLAT_SAMPLES
+    # A whole run begins with the frame of the lines, and a run's first render stays with the frames after it in
+    # two ways. Cycles sets up its pattern of samples for it and keeps it: with fewer samples than FLAT_SAMPLES, a
+    # frame had other grain along its edges in a run that began with it. And the lines hide the hand, the cuff and
+    # the coins' faces: where a run's first render showed them and the lines came later, the frames after the
+    # lines differed from the same frames before it, at 1280 x 720 in 61 pixels by 1 of 255. Where the first
+    # render is the lines, the frames before and after a later frame of the lines are the same. So a run that
+    # does not begin with the lines (it carries on an earlier run, or was asked for the loop alone, or for the
+    # loop first) renders the lines once and throws the picture away. Its frames are then those of a whole run,
+    # pixel for pixel.
+    primed = False
     for phase, number in todo:
         name = "lines.png" if phase == "lines" else f"{phase}_{number:03d}.png"
         if name in skip:
             continue
         frame = state("rise" if phase == "lines" else phase, number, spec, data)
-        if not primed and not frame["held"]:
+        if not primed and phase != "lines":
             apply(scene, rig, state("rise", 0, spec, data))
+            for obj in fills:
+                obj.hide_render = True
             bpy.ops.render.render(write_still=False)
-            print("[xyn] rendered the flat drawing once first, as a whole run does, and threw it away")
+            print("[xyn] rendered the lines once first, as a whole run does, and threw the picture away")
         primed = True
         began = time.time()
         apply(scene, rig, frame)

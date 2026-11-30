@@ -26,6 +26,9 @@ def script_args(parser: argparse.ArgumentParser):
     parser.add_argument("--samples", type=int, default=128, help="Cycles samples per pixel")
     parser.add_argument("--cpu", action="store_true", help="force CPU rendering")
     args = parser.parse_args(argv)
+    # Blender is given the folder in full. On Windows it puts a path that has no drive letter on the system drive,
+    # not in the folder the command was run from: frames asked for in build\design were saved to C:\build\design.
+    args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
     return args
 
@@ -285,6 +288,7 @@ def write_meta(path: Path, **meta):
 def render_to(scene, path: Path, alpha_floor: float = 0.0):
     """Render to `path`. alpha_floor removes the faint haze the shadow catcher leaves over an otherwise
     empty sprite: alpha at or below the floor becomes 0 and the rest is stretched back to the full range."""
+    path = Path(path).resolve()     # in full, for the reason given in script_args
     scene.render.filepath = str(path)
     bpy.ops.render.render(write_still=True)
     if alpha_floor > 0:

@@ -13,7 +13,7 @@ Usage:
 Needs Pillow, numpy and CairoSVG. To render it also needs Blender: either this Python has the `bpy` module, or
 `blender` is on the PATH. With neither it exits 2 and says the check did not run.
 
-It asks eleven questions:
+It asks thirteen questions:
 
   1. Did the script render the frames? It builds the relief with hand_relief.py, which stops by itself if the
      relief is not the drawing.
@@ -45,9 +45,22 @@ It asks eleven questions:
      both places must hold what they held before. And whatever else lies in the folder must be left as it is,
      also when it has a name the builder once gave its own spare files: the builder may write over, move and
      remove only what it made itself.
+ 12. Were the frames rendered from the files that are here? frames.json has to hold a code for each of the six
+     files a frame is made from (the spec, the traced drawing, the tokens, boot_sequence.py and the two scripts
+     it imports), and each has to be the code of the file as it is now. And does the builder refuse frames that
+     were not? build_boot.py is run on small folders of its own whose frames.json says nothing of the files, or
+     names another spec or another script: it has to stop before anything else and write nothing. Where
+     frames.json holds the codes of the files that are here it has to go on.
+ 13. Does the storyboard show the swing as the spec gives it? The builder is asked for the storyboard's frames
+     under the spec's swing and under four others: the other way round, to the left only, to the right only and
+     to neither side. Its frames have to come in the order the clip plays them, an end of the swing has to be
+     there for each side the hand turns to and for no other, and what is said of it has to name that side.
 
 Exits 1 if the render fails or an answer is no.
 """
+import contextlib
+import copy
+import hashlib
 import importlib.util
 import io
 import json
@@ -70,6 +83,9 @@ SCRIPT = REPO / "design" / "blender" / "boot_sequence.py"
 DRAWING = REPO / "design" / "brand" / "hand-coins-on-dark.svg"
 
 WIDTH, SAMPLES = 960, 8     # what the check renders at; the limits below were set at this size
+# The files a frame is made from. boot_sequence.py has to write a code for each of them into frames.json.
+MADE_FROM = ("design/boot/sequence.json", "design/brand/src/hand-coins.paths.json", "design/tokens/xyn.tokens.json",
+             "design/blender/boot_sequence.py", "design/blender/hand_relief.py", "design/blender/xyn_common.py")
 NEEDED = ("lines", "rise_000", "loop_000")
 INSIDE = 2                  # pixels inside a flat colour before the frame must show that colour
 GRAIN = 2                   # the renderer's dither moves a flat colour by at most this, of 255
@@ -213,6 +229,97 @@ def put_in_place():
     return len(cases), wrong
 
 
+def code_here(name):
+    """The code boot_sequence.py writes for a file a frame is made from, worked out here from the file as it is."""
+    return hashlib.sha256((REPO / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:16]
+
+
+def frames_from_elsewhere():
+    """Run the builder on small folders of its own that hold a frames.json and no pictures. Returns how many cases
+    were run and what did not hold.
+
+    Where frames.json does not say that its frames were rendered from the files that are here, the builder has to
+    stop for that reason, name the file, and write nothing. Where it does say so, the builder has to go on: it
+    then stops only because the pictures are missing."""
+    here = {name: code_here(name) for name in MADE_FROM}
+    spec, script = MADE_FROM[0], MADE_FROM[3]
+    cases = (   # what frames.json holds as its inputs, whether the builder has to refuse the frames, what it has to name
+        ("frames.json says nothing of the files, as an earlier boot_sequence.py wrote it", "ec25b8635db42a53", True, "frames.json"),
+        ("frames.json has no inputs at all", None, True, "frames.json"),
+        ("the spec has changed since the frames were rendered", {**here, spec: "0" * 16}, True, spec),
+        ("a script has changed since the frames were rendered", {**here, script: "0" * 16}, True, script),
+        ("frames.json holds no code for the spec", {name: code for name, code in here.items() if name != spec}, True, spec),
+        ("frames.json names a file by a path that leaves the design", {**here, "design/../design/boot/sequence.json": here[spec]}, True, "not a file of the design"),
+        ("frames.json holds the codes of the files that are here", here, False, "missing"),
+    )
+    wrong = []
+    with tempfile.TemporaryDirectory() as temp:
+        for number, (case, inputs, refuses, names) in enumerate(cases):
+            folder = Path(temp) / str(number)
+            folder.mkdir()
+            note = dict(width=480, height=270, samples=1, device="CPU", blender="none", inputs=inputs, frames={})
+            if inputs is None:
+                del note["inputs"]
+            (folder / "frames.json").write_text(json.dumps(note), encoding="utf-8")
+            argv, said = sys.argv, ""
+            sys.argv = ["build_boot.py", str(folder), "--no-clip"]
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    build_boot.main()
+            except SystemExit as stop:
+                said = stop.code if isinstance(stop.code, str) else ""
+            except Exception as error:      # the builder's own stop is a SystemExit; anything else is a fault
+                wrong.append(f"{case}: it broke off with {type(error).__name__}")
+                continue
+            finally:
+                sys.argv = argv
+            left = sorted(entry.name for entry in folder.iterdir())
+            if left != ["frames.json"]:
+                wrong.append(f"{case}: the folder then holds {', '.join(left)}")
+            elif not said:
+                wrong.append(f"{case}: the builder did not stop")
+            elif refuses != ("not rendered from the files that are here" in said):
+                wrong.append(f"{case}: the builder " + ("went on to the pictures" if refuses else "refused the frames"))
+            elif names not in said:
+                wrong.append(f"{case}: the builder did not name {names}")
+    return len(cases), wrong
+
+
+def storyboard_in_turn(seq):
+    """Ask the builder for the storyboard's frames under the spec's swing and under four others. Returns how many
+    cases were run and what did not hold."""
+    at = seq.spec["swing"]["at"]
+    cases = (("the swing as the spec has it", at),
+             ("the swing the other way round", [[share, -degrees] for share, degrees in at]),
+             ("a swing to the left only", [[0, 0], [0.4, -20], [1, 0]]),
+             ("a swing to the right only", [[0, 0], [0.6, 20], [1, 0]]),
+             ("a swing to neither side", [[0, 0], [1, 0]]))
+    plain = sum(1 for _, where, _ in build_boot.BOARD if not isinstance(where, str))
+    wrong = []
+    for case, places in cases:
+        shown = copy.copy(seq)
+        shown.spec = {**seq.spec, "swing": {**seq.spec["swing"], "at": places}}
+        tiles, ends = shown.board(), build_boot.swing_ends(shown.spec)
+        order, says = [index for index, _ in tiles], dict(tiles)
+        if order != sorted(set(order)):
+            wrong.append(f"{case}: the frames are not in the order the clip plays them ({', '.join(map(str, order))})")
+            continue
+        if len(tiles) != plain + len(ends):
+            wrong.append(f"{case}: {len(tiles)} frames are shown where {plain + len(ends)} are due")
+            continue
+        swung = sorted((shown.cues.index(("loop", frame)), side) for side, (frame, _) in ends.items())
+        for turn, (index, side) in enumerate(swung):
+            other = "right" if side == "left" else "left"
+            said = says.get(index)
+            if said is None:
+                wrong.append(f"{case}: the frame where the hand is furthest to the {side} is not shown")
+            elif side not in said or other in said:
+                wrong.append(f"{case}: the frame where the hand is furthest to the {side} is said to show {said!r}")
+            elif turn == 0 and said.startswith("Then"):
+                wrong.append(f"{case}: the first end of the swing is said to come after another ({said!r})")
+    return len(cases), wrong
+
+
 def main():
     if len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1].startswith("-")):
         sys.exit(__doc__)
@@ -243,6 +350,20 @@ def main():
         if lack or not (folder / "frames.json").exists():
             check("the frames the check needs are there", False, "missing " + ", ".join(lack or ["frames.json"]) + "; render with --frames lines,rise,loop,joints")
             done()
+        # 12, its first half. The builder would refuse frames that were rendered from other files. The check goes
+        # on and asks the rest of them, so that what such a folder holds is still told.
+        other = build_boot.not_from_here(folder)
+        try:
+            codes = json.loads((folder / "frames.json").read_text(encoding="utf-8")).get("inputs")
+        except (OSError, ValueError, AttributeError):
+            codes = None
+        if isinstance(codes, dict):
+            other += [f"frames.json holds no code for {name}" for name in MADE_FROM if name not in codes]
+            other += [f"{name} is not the file here by the check's own code" for name in MADE_FROM
+                      if name in codes and (REPO / name).is_file() and codes[name] != code_here(name) and not any(name in why for why in other)]
+        check("the frames were rendered from the files that are here", not other, "; ".join(dict.fromkeys(other)) or
+              f"frames.json holds a code for each of the {len(MADE_FROM)} files a frame is made from (the spec, the traced drawing, "
+              "the tokens and the three scripts), and each is the code of the file as it is now")
         try:
             seq = build_boot.Sequence(folder)
         except AssertionError as error:       # the builder's own stop: something does not fit the time it is given
@@ -466,6 +587,20 @@ def main():
               f"in {cases} cases on files of its own: where both were written both are in place and nothing of the build's is "
               "left beside them, where one could not be put in its place both places hold what they held before, and "
               "files that were not the build's are as they were, whatever their names")
+
+        # 12, its second half. The builder and frames that were not rendered from the files here.
+        cases, wrong = frames_from_elsewhere()
+        check("the builder refuses frames that were not rendered from the files here", not wrong, "; ".join(wrong) or
+              f"in {cases} cases on folders of its own: where frames.json says nothing of the files, lacks the spec, or holds another "
+              "code for the spec or for a script, the builder stops before anything else, names the file and writes nothing; "
+              "where it holds the codes of the files that are here the builder goes on to the pictures")
+
+        # 13. The storyboard's frames under other swings.
+        cases, wrong = storyboard_in_turn(seq)
+        check("the storyboard shows the swing in the order the spec gives it", not wrong, "; ".join(wrong) or
+              f"under {cases} swings (the spec's, the other way round, to the left only, to the right only, to neither side) its frames "
+              "come in the order the clip plays them, an end of the swing is shown for each side the hand turns to and for no "
+              "other, and what is said of it names that side")
         done()
 
 
