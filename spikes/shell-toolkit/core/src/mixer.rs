@@ -89,6 +89,8 @@ pub struct Mixer {
     drags: u64,
     /// The session's revision when the mixer last read the project.
     seen: Option<u64>,
+    /// How many times the strips were made anew; a shell keeps its layout while this stays the same.
+    shape: u64,
 }
 
 /// What a refresh found.
@@ -398,6 +400,7 @@ impl Mixer {
             refused: None,
             drags: 0,
             seen: None,
+            shape: 0,
         };
         let project = mixer.desk.snapshot()?;
         mixer.apply(&project)?;
@@ -407,6 +410,17 @@ impl Mixer {
             .position(|strip| demo_of(&strip.id).is_some_and(|demo| demo.8.contains('x')))
             .unwrap_or(0);
         Ok(mixer)
+    }
+
+    /// Changes whenever the strips are made anew, after any command or refresh: tracks were made or removed, so a
+    /// layout made before is out of date, and a strip's index may now be another track's.
+    pub fn shape(&self) -> u64 {
+        self.shape
+    }
+
+    /// Where a track's strip is now.
+    pub fn index_of(&self, id: &str) -> Option<usize> {
+        self.strips.iter().position(|strip| strip.id == id)
     }
 
     /// Whether the session is a control service reached through its socket, not one of the shell's own.
@@ -610,6 +624,7 @@ impl Mixer {
             strips.push(Strip { id, held, look });
         }
         self.strips = strips;
+        self.shape += 1;
         self.selected = chosen
             .and_then(|id| self.strips.iter().position(|strip| strip.id == id))
             .unwrap_or(0);

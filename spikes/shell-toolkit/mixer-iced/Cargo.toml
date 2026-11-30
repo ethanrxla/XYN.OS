@@ -14,6 +14,9 @@ iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia",
 
 [dev-dependencies]
 iced_test = "=0.14.0"
+xyn-control.workspace = true
+xyn-protocol.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

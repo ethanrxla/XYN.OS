@@ -4691,6 +4691,9 @@ version = "0.0.0"
 dependencies = [
  "iced",
  "iced_test",
+ "serde_json",
+ "xyn-control",
+ "xyn-protocol",
  "xyn-spike-shell-core",
 ]
 

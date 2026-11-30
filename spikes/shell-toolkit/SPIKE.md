@@ -35,7 +35,7 @@ Both drew the mockup equally well: the likeness is set by the shared list of sha
 | Part | What it is |
 | --- | --- |
 | `core` | What both prototypes share, with no toolkit in it: a control session (`xyn-control`) with an engine that accepts every command and plays nothing (`desk.rs`), the mixer's state as the session reports it (`mixer.rs`), and the strips as a list of plain shapes from the mockup's measures, the design's tokens and its rendered sprites, with what a pointer is on (`paint.rs`). `xyn-spike-control-service` stands in for the control service. 20 tests. |
-| `mixer-iced` | Iced 0.14.0 with tiny-skia (drawing in software) and winit: a stack of canvases, with the bar over them in Iced's own widgets. 3 tests. |
+| `mixer-iced` | Iced 0.14.0 with tiny-skia (drawing in software) and winit: a stack of canvases, with the bar over them in Iced's own widgets. 5 tests. |
 | `mixer-egui` | egui and eframe 0.37.0 with glow (OpenGL) and winit: one painted area, with the bar in egui's own widgets. 2 tests. |
 | `assets/fonts` | The label font (Barlow Semi Condensed 600 and 700, SIL Open Font License) as TTF, made from the WOFF2 files in `design/preview/fonts`, because neither toolkit reads WOFF2. |
 | `editor-probe` | Stands in for a plugin's editor window: makes a child window of the shell's window, as a plugin does on X11, and checks through the screen and XTEST what the shell does with it. x11rb 0.13.2. |
@@ -164,14 +164,20 @@ given, and saved after each request so that its journal never fills.
   service's: it takes back the service's last step, whoever made it.
 - **A change made elsewhere shows.** Four times a second the shell asks for the project and reads it again if its
   revision has moved. New or removed tracks give new strips, a new layout and a window to fit them; the selection
-  stays on its track.
+  stays on its track, and so does a fader held while strips move. The answer to any command can bring new strips
+  too (an Undo may take back a track made elsewhere), so the shell checks after every message, not only after a
+  poll.
 - **A service that is not there** is said so: the shell will not start, and a service that stops answering is
   named in the bar.
+- **The stand-in restarts.** Stopped with Ctrl+C it leaves its socket behind; the next start removes a socket no
+  service answers on, and refuses to start if one does.
 
 Checked: five tests start the stand-in in a thread and drive the mixer through the socket (the service's project
 shows as the demo shows its own; a change made in the shell is held by the service and seen by a second client;
 a gain set by another client shows after a refresh; a track made by another client gets a strip of its own, and
-its undo removes it; a missing service is reported). End to end under Xvfb: the stand-in, the Iced shell on its
+its undo removes it; a missing service is reported), and two Iced tests against it: an Undo from the shell that
+takes back a track made elsewhere gives a new layout, and a fader held while a strip before it is removed keeps
+moving its own track. Each of the two fails without its fix (the first by a panic in the drawing). End to end under Xvfb: the stand-in, the Iced shell on its
 socket, then the real `xyn` command line, built from `crates/xyn-cli`, ran `ch4 vol -18` with a bindings file
 naming the demo's Clap as channel 4. Within a second the shell showed Clap's fader at the foot and `-18.0` under it,
 and no other strip changed (1,442 pixels, all in Clap's fader and level).
@@ -197,7 +203,7 @@ hold the window (up to the socket's 3 seconds). A real shell would ask in the ba
 ## Reproduce
 
 ```sh
-cargo test --workspace             # 25 tests; the Iced tests also write target/shots/iced-strips-tiny-skia.png
+cargo test --workspace             # 27 tests; the Iced tests also write target/shots/iced-strips-tiny-skia.png
 cargo build --release --workspace
 tools/editor.sh iced animate       # the editor-window test: iced or egui, with or without animate; needs Xvfb
 cargo run -p xyn-spike-mixer-iced  # XYN_SPIKE_ANIMATE=1 moves the meters; XYN_SPIKE_UNCACHED=1 turns the caches off

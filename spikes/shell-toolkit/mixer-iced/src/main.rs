@@ -68,8 +68,10 @@ struct Shell {
     /// The part that does not move, cut into layers, and a cache for each layer.
     layers: Vec<Vec<Shape>>,
     caches: Vec<canvas::Cache>,
-    /// The strip whose fader is held, and the number of its drag.
-    held: Option<(usize, u64)>,
+    /// The track whose fader is held, and the number of its drag. By id, since a refresh may move its strip.
+    held: Option<(String, u64)>,
+    /// The mixer's shape the layout was made for.
+    shape: u64,
     animate: bool,
     /// Prints the window's X11 id and logs presses and keys, for the editor-window test.
     editor: bool,
@@ -116,8 +118,12 @@ fn fonts() -> Vec<Vec<u8>> {
 impl Shell {
     fn new() -> Self {
         let opened = OPENED.lock().ok().and_then(|mut opened| opened.take());
-        let mixer = opened.unwrap_or_else(Mixer::demo);
+        Self::with(opened.unwrap_or_else(Mixer::demo))
+    }
+
+    fn with(mixer: Mixer) -> Self {
         let layout = Layout::of(&mixer);
+        let shape = mixer.shape();
         // Every cell of every sheet, cut once. A canvas draws a whole image, so each cell is an image of its own.
         let mut sprites = HashMap::new();
         for sheet in Sheet::ALL {
@@ -147,6 +153,7 @@ impl Shell {
             layers: Vec::new(),
             caches: Vec::new(),
             held: None,
+            shape,
             animate: std::env::var_os("XYN_SPIKE_ANIMATE").is_some(),
             editor: std::env::var_os("XYN_SPIKE_EDITOR").is_some(),
             uncached: std::env::var_os("XYN_SPIKE_UNCACHED").is_some(),
@@ -197,11 +204,22 @@ impl Shell {
         let _ = match message {
             Message::Grabbed(index, position) => {
                 let drag = self.mixer.begin_drag();
-                self.held = Some((index, drag));
+                self.held = self
+                    .mixer
+                    .strips()
+                    .get(index)
+                    .map(|strip| (strip.id.clone(), drag));
                 self.mixer.set_fader(index, position, Some(drag))
             }
-            Message::Moved(position) => match self.held {
-                Some((index, drag)) => self.mixer.set_fader(index, position, Some(drag)),
+            Message::Moved(position) => match &self.held {
+                Some((id, drag)) => match self.mixer.index_of(id) {
+                    Some(index) => self.mixer.set_fader(index, position, Some(*drag)),
+                    // The track was removed elsewhere while its fader was held: the drag ends.
+                    None => {
+                        self.held = None;
+                        Ok(())
+                    }
+                },
                 None => Ok(()),
             },
             Message::Released => {
@@ -214,23 +232,12 @@ impl Shell {
                 Ok(())
             }
             Message::Undo => self.mixer.undo(),
-            Message::Poll => {
-                match self.mixer.refresh() {
-                    Ok(Refresh::Same) => return Task::none(),
-                    Ok(Refresh::Values) => {}
-                    Ok(Refresh::Tracks) => {
-                        // Tracks were made or removed elsewhere: new strips, a new layout, and a window to fit.
-                        self.layout = Layout::of(&self.mixer);
-                        self.relayer();
-                        let (wide, high) = self.layout.size();
-                        return window::latest()
-                            .and_then(move |id| window::resize(id, Size::new(wide, high + BAR)));
-                    }
-                    // The bar says why (`Mixer::status`), and the next poll tries again.
-                    Err(_) => {}
-                }
-                Ok(())
-            }
+            // On a failure the bar says why (`Mixer::status`), and the next poll tries again.
+            Message::Poll => match self.mixer.refresh() {
+                Ok(Refresh::Same) => return Task::none(),
+                Ok(_) => Ok(()),
+                Err(refusal) => Err(refusal),
+            },
             Message::Opened(id) => {
                 // What a host hands a plugin to put its editor in: the window's native handle.
                 return window::run(id, |window| {
@@ -248,8 +255,22 @@ impl Shell {
                 .discard();
             }
         };
+        self.reshape()
+    }
+
+    /// Draws the still part again, after any message. If the mixer's strips were made anew, by a refresh or by the
+    /// answer to any command (an Undo may take back a track made elsewhere), the layout is made anew first, and
+    /// the window is asked to fit it.
+    fn reshape(&mut self) -> Task<Message> {
+        if self.mixer.shape() == self.shape {
+            self.relayer();
+            return Task::none();
+        }
+        self.shape = self.mixer.shape();
+        self.layout = Layout::of(&self.mixer);
         self.relayer();
-        Task::none()
+        let (wide, high) = self.layout.size();
+        window::latest().and_then(move |id| window::resize(id, Size::new(wide, high + BAR)))
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -672,8 +693,83 @@ fn main() -> iced::Result {
 #[cfg(test)]
 mod tests {
     use iced_test::Simulator;
+    use serde_json::json;
+    use xyn_control::unix::LocalListener;
+    use xyn_spike_shell_core::mixer::seed;
 
     use super::*;
+
+    /// The stand-in control service, seeded with the demo, in a thread; its socket.
+    fn service(name: &str) -> std::path::PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("xyn-spike-iced-{}-{name}", std::process::id()));
+        let listener = LocalListener::bind(&directory).unwrap();
+        let socket = listener.path().to_owned();
+        std::thread::spawn(move || {
+            let mut desk = Desk::new();
+            seed(&mut desk);
+            desk.begin_here().unwrap();
+            panic!("the service stopped: {}", desk.serve(&listener));
+        });
+        socket
+    }
+
+    #[test]
+    fn an_undo_that_takes_back_a_track_made_elsewhere_gives_a_new_layout() {
+        let socket = service("undo");
+        let mut shell = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
+        let made = Desk::connect(&socket).send(
+            "track.create",
+            json!({"trackId": "0d1c5d3e-5a4b-4e61-9d0a-6f1f2b3c4d5e", "name": "Vox", "kind": "audio"}),
+        );
+        assert_eq!(made.status, xyn_protocol::Status::Applied);
+        let _ = shell.update(Message::Poll);
+        assert_eq!(shell.mixer.strips().len(), 16);
+        assert_eq!(shell.layout.size(), Layout::of(&shell.mixer).size());
+        // The service's last step is the other client's track: Undo from the shell takes it back.
+        let _ = shell.update(Message::Undo);
+        assert_eq!(shell.mixer.strips().len(), 15);
+        assert_eq!(shell.layout.size(), Layout::of(&shell.mixer).size());
+        assert!(!shell.layers.is_empty());
+    }
+
+    #[test]
+    fn a_held_fader_stays_on_its_track_when_a_strip_before_it_goes() {
+        let socket = service("drag");
+        let mut shell = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
+        let name = |shell: &Shell, index: usize| shell.mixer.strips()[index].held.name.clone();
+        assert_eq!(
+            (name(&shell, 2), name(&shell, 3), name(&shell, 4)),
+            ("Kick".into(), "Clap".into(), "Hat".into())
+        );
+        let (kick, hat) = (
+            shell.mixer.strips()[2].id.clone(),
+            shell.mixer.strips()[4].held.gain_db,
+        );
+        let _ = shell.update(Message::Grabbed(3, 0.5));
+        let removed = Desk::connect(&socket).send("track.remove", json!({"trackId": kick}));
+        assert_eq!(
+            removed.status,
+            xyn_protocol::Status::Applied,
+            "{:?}",
+            removed.error
+        );
+        let _ = shell.update(Message::Poll);
+        assert_eq!(name(&shell, 3), "Hat", "Clap is one strip to the left now");
+        let _ = shell.update(Message::Moved(0.25));
+        let _ = shell.update(Message::Released);
+        assert_eq!(name(&shell, 2), "Clap");
+        assert_eq!(
+            shell.mixer.strips()[2].held.gain_db,
+            -12.0,
+            "the drag moved Clap"
+        );
+        assert_eq!(
+            shell.mixer.strips()[3].held.gain_db,
+            hat,
+            "and left Hat as it was"
+        );
+    }
 
     fn settings() -> iced::Settings {
         iced::Settings {
