@@ -164,6 +164,16 @@ fn file_and_inline_scripts_share_live_state_and_repl_history_routes() {
     assert!(!invalid.status.success());
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("-c:2:3:"));
 
+    for arguments in [
+        vec!["run", "--dry-run", file.to_str().unwrap()],
+        vec!["--dry-run", "-c", "ch2 vol -12"],
+    ] {
+        let preview = xyn().args(arguments).output().unwrap();
+        assert!(preview.status.success(), "{preview:?}");
+        assert!(String::from_utf8_lossy(&preview.stdout).contains("Would apply at revision 5"));
+    }
+    assert_eq!(success(xyn().arg("get").output().unwrap()).revision, 4);
+
     let mut repl = xyn()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -173,18 +183,77 @@ fn file_and_inline_scripts_share_live_state_and_repl_history_routes() {
     repl.stdin
         .take()
         .unwrap()
-        .write_all(b":undo\n:redo\n:undo\n:undo\n:quit\n")
+        .write_all(b":preview ch2 vol -12\n:undo\n:redo\n:undo\n:undo\n:latency\n:quit\n")
         .unwrap();
     let output = repl.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Latency and compensation (samples)"));
+    assert!(stdout.contains("Would apply at revision 5"));
 
     let snapshot = success(xyn().arg("get").output().unwrap());
     assert_eq!(snapshot.revision, 8);
     let result = snapshot.result.unwrap();
     assert_eq!(result["tracks"][TRACK_ID]["effectChain"], json!([instance]));
     assert_eq!(result["redoDepth"], 2);
+    let client = xyn_cli::SocketClient::new(socket.clone());
+    let pattern = "00000000-0000-4000-8000-000000000009";
+    let note_id = "00000000-0000-4000-8000-000000000010";
+    client
+        .command(
+            "pattern.create",
+            json!({"patternId":pattern,"name":"Verse"}),
+            None,
+        )
+        .unwrap();
+    let script = format!("notes Verse add(\"{note_id}\", 0, 120, 60, 96)");
+    let reply = success(xyn().args(["-c", &script]).output().unwrap());
+    assert_eq!(reply.revision, 10);
+    let snapshot = client.query("project.get").unwrap().result.unwrap();
+    assert_eq!(snapshot["patterns"][pattern]["notes"][0]["noteId"], note_id);
     stop.store(true, Ordering::Release);
     UnixStream::connect(&socket).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn timeline_forms_work_from_native_cli_and_xynscript() {
+    let dir =
+        Scratch(std::env::temp_dir().join(format!("xyn-cli-timeline-{}", std::process::id())));
+    let listener = LocalListener::bind(&dir.0).unwrap();
+    let socket = listener.path().to_owned();
+    let server = thread::spawn(move || {
+        let mut session = Session::new(MockEngine);
+        for _ in 0..4 {
+            serve_client(listener.accept().unwrap(), &mut session).unwrap();
+        }
+    });
+    let run = |args: &[&str]| {
+        success(
+            Command::new(env!("CARGO_BIN_EXE_xyn"))
+                .arg("--socket")
+                .arg(&socket)
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    run(&[
+        "call",
+        "loop.set",
+        r#"{"startTick":0,"endTick":3840,"enabled":true}"#,
+    ]);
+    run(&[
+        "-c",
+        &format!(
+            r#"marker.add("{TRACK_ID}", 960, "Verse")
+tempoMap.setMeter(0, 7, 8)"#
+        ),
+    ]);
+    let model = run(&["get"]).result.unwrap();
+    assert_eq!(model["loop"]["endTick"], 3840);
+    assert_eq!(model["markers"][0]["name"], "Verse");
+    assert_eq!(model["tempoMap"][0]["numerator"], 7);
     server.join().unwrap();
 }

@@ -1,0 +1,29 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventKind {
+    Model,
+    Transport,
+    History,
+    Project,
+    Resync,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Subscribe {
+    pub from_sequence: Option<u64>,
+    pub kinds: Option<Vec<EventKind>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    pub sequence: u64,
+    pub revision: u64,
+    #[serde(rename = "type")]
+    pub kind: EventKind,
+    pub payload: Value,
+}

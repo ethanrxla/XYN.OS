@@ -268,6 +268,98 @@ fn aliases_and_calls_match_and_limits_reject_unavailable_operations() {
 }
 
 #[test]
+fn arrangement_statements_apply_together_through_the_mock_service() {
+    use std::fs;
+    use xyn_control::storage::RootedProjectStore;
+    let root = std::env::temp_dir().join(format!("xyn-script-arrangement-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    fs::write(root.join("kick.raw"), b"abc").unwrap();
+    let (session, bindings) = setup();
+    let mut session = session.with_project_store(RootedProjectStore::new(&root).unwrap());
+    assert_eq!(
+        direct(
+            &mut session,
+            "asset",
+            "asset.register",
+            json!({
+                "sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                "path":"kick.raw","sampleRate":48000,"frames":300
+            })
+        )
+        .status,
+        Status::Applied
+    );
+    let source = format!(
+        r#"
+bus "Room"
+let plate = bus("Plate")
+ch2 send "Room"
+Kick.send(plate, -6db, preFader)
+send("{}").sendSet(-12db, postFader)
+send("{}").sendRemove()
+sample("kick.raw").place(Kick, 0samples, 0samples, 240samples)
+clip("{}").trim(10samples, 200samples)
+clip("{}").fade(30samples, 10samples, equalPower)
+clip("{}").split(80samples)
+Kick.insert(comp)
+Kick.fx[1].automate(threshold, linear, [[0, -24db], [960, 0.75]])
+Kick.automate(step, [[0, -144db], [960, 1]])
+Kick.clearAutomation()
+"#,
+        uuid(103),
+        uuid(102),
+        uuid(104),
+        uuid(104),
+        uuid(104)
+    );
+    let before = snapshot(&mut session);
+    let request = script(&source, &before, &bindings, "arrange");
+    let reply = session.dispatch(request);
+    assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    assert_eq!(reply.revision, before.revision + 1);
+    let result = snapshot(&mut session).result.unwrap();
+    assert_eq!(result["sends"][uuid(103)]["gainDb"], -12.0);
+    assert!(result["sends"].get(uuid(102)).is_none());
+    assert_eq!(result["audioClips"][uuid(105)]["lengthSamples"], 80);
+    assert_eq!(result["audioClips"][uuid(106)]["offsetSamples"], 90);
+    assert_eq!(
+        result["audioClips"][uuid(106)]["fades"]["fadeIn"]["curve"],
+        "equalPower"
+    );
+    assert_eq!(
+        result["automationLanes"][format!("fx:{}:threshold", uuid(107))]["points"][0]["value"],
+        0.5
+    );
+    assert_eq!(
+        direct(&mut session, "undo", "project.undo", json!({})).status,
+        Status::Applied
+    );
+    let after = snapshot(&mut session).result.unwrap();
+    for key in ["tracks", "sends", "audioClips", "automationLanes"] {
+        assert_eq!(after[key], before.result.as_ref().unwrap()[key]);
+    }
+    assert!(
+        lower(
+            "let master = channel2\nmaster.insert(egg)",
+            &before,
+            &bindings,
+            "reserved".into(),
+            String::new
+        )
+        .unwrap_err()
+        .message
+        .contains("built-in")
+    );
+}
+
+#[test]
 fn aliases_resolve_ascii_case_insensitively_before_track_names() {
     let (mut session, bindings) = setup();
     let before = snapshot(&mut session);
@@ -360,4 +452,167 @@ fn quoted_track_references_prefer_ids_and_require_exact_unique_labels() {
     )
     .unwrap_err();
     assert!(duplicate.message.contains("ambiguous track"));
+}
+
+#[test]
+fn indexed_mixer_automation_sets_and_clears_track_gain() {
+    let (mut session, bindings) = setup();
+    for (request_id, source, present) in [
+        ("enable", "mixer[2].automate(step, [[0, 0.5]])", true),
+        ("clear", "mixer[2].clearAutomation()", false),
+    ] {
+        let before = snapshot(&mut session);
+        let reply = session.dispatch(script(source, &before, &bindings, request_id));
+        assert_eq!(reply.status, Status::Applied, "{reply:?}");
+        let model = snapshot(&mut session).result.unwrap();
+        assert_eq!(
+            model["automationLanes"].as_object().unwrap().len(),
+            usize::from(present)
+        );
+        if present {
+            let lane = model["automationLanes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .next()
+                .unwrap();
+            assert_eq!(lane["target"]["kind"], "trackGain");
+        }
+    }
+}
+
+#[test]
+fn sends_resolve_bus_names_independently_of_audio_track_names() {
+    let (mut session, bindings) = setup();
+    let bus = uuid(51);
+    let track = uuid(52);
+    for (route, id) in [("bus.create", &bus), ("track.create", &track)] {
+        let reply = direct(
+            &mut session,
+            route,
+            route,
+            json!({"trackId":id,"name":"Room"}),
+        );
+        assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    }
+    let before = snapshot(&mut session);
+    let reply = session.dispatch(script(r#"ch2 send "Room""#, &before, &bindings, "room"));
+    assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    let model = snapshot(&mut session).result.unwrap();
+    assert_eq!(
+        model["sends"].as_object().unwrap().values().next().unwrap()["targetBusId"],
+        bus
+    );
+
+    let by_id = format!(r#"ch2 send "{track}""#);
+    let error = lower(&by_id, &before, &bindings, "audio-id".into(), || uuid(99)).unwrap_err();
+    assert!(error.message.contains("must be a bus"));
+    let reply = direct(
+        &mut session,
+        "another-bus",
+        "bus.create",
+        json!({"trackId":uuid(53),"name":"Room"}),
+    );
+    assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    let error = lower(
+        r#"ch2 send "Room""#,
+        &snapshot(&mut session),
+        &bindings,
+        "two".into(),
+        || uuid(99),
+    )
+    .unwrap_err();
+    assert!(error.message.contains("ambiguous"));
+}
+
+#[test]
+fn quick_note_forms_share_one_mock_service_transaction() {
+    let (mut session, bindings) = setup();
+    let pattern = uuid(54);
+    let note = uuid(55);
+    let reply = direct(
+        &mut session,
+        "verse",
+        "pattern.create",
+        json!({"patternId":pattern,"name":"Verse"}),
+    );
+    assert_eq!(reply.status, Status::Applied);
+    let source = format!(
+        "notes Verse add(\"{note}\", 101, 100, 60, 96)\nnotes Verse move(\"{note}\", 10, -1)\nnotes Verse quantize(\"{note}\", 120, 100)\nnotes Verse transpose([\"{note}\"], 2)"
+    );
+    let before = snapshot(&mut session);
+    let reply = session.dispatch(script(&source, &before, &bindings, "notes"));
+    assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    let after = snapshot(&mut session);
+    assert_eq!(after.revision, before.revision + 1);
+    assert_eq!(
+        after.result.unwrap()["patterns"][pattern]["notes"][0],
+        json!({
+            "noteId":note,"startTick":120,"lengthTicks":100,"pitch":61,"velocity":96
+        })
+    );
+}
+
+#[test]
+fn a_track_named_notes_keeps_ordinary_member_calls() {
+    let (mut session, bindings) = setup();
+    let track = uuid(55);
+    let reply = direct(
+        &mut session,
+        "notes-track",
+        "track.create",
+        json!({"trackId":track,"name":"notes"}),
+    );
+    assert_eq!(reply.status, Status::Applied);
+    let before = snapshot(&mut session);
+    let reply = session.dispatch(script("notes.insert(egg)", &before, &bindings, "insert"));
+    assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    let after = snapshot(&mut session).result.unwrap();
+    assert_eq!(
+        after["tracks"][track]["effectChain"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_reopened_bundle_keeps_the_original_sample_selector() {
+    use xyn_control::storage::RootedProjectStore;
+    let folder = std::env::temp_dir().join(format!("xyn-script-bundle-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("kick.raw"), b"data").unwrap();
+    let hash = "3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7";
+    let (session, bindings) = setup();
+    let mut session = session.with_project_store(RootedProjectStore::new(&folder).unwrap());
+    for (id, command, args) in [
+        (
+            "asset",
+            "asset.register",
+            json!({"sha256":hash,"path":"kick.raw","sampleRate":48000,"frames":256}),
+        ),
+        ("export", "project.saveAs", json!({"path":"Song.xyn"})),
+        ("reopen", "project.open", json!({"path":"Song.xyn"})),
+        ("reexport", "project.saveAs", json!({"path":"Copy.xyn"})),
+        ("reopen-copy", "project.open", json!({"path":"Copy.xyn"})),
+    ] {
+        let reply = direct(&mut session, id, command, args);
+        assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    }
+    std::fs::remove_file(folder.join("kick.raw")).unwrap();
+    let before = snapshot(&mut session);
+    let source = r#"sample("kick.raw").place(Kick, 0samples, 0samples, 240samples)"#;
+    let lowered = lower(source, &before, &bindings, "lay-sample".into(), || {
+        uuid(101)
+    });
+    let result = lowered.map(|request| session.dispatch(request));
+    drop(session);
+    std::fs::remove_dir_all(folder).unwrap();
+    let reply = result.unwrap();
+    assert_eq!(reply.status, Status::Applied, "{reply:?}");
+    assert_eq!(
+        before.result.unwrap()["assets"][hash]["path"],
+        format!("assets/{hash}")
+    );
 }
