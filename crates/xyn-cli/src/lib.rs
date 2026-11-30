@@ -78,16 +78,19 @@ impl SocketClient {
 
     /// Connect to the native feed before reading the initial paged snapshot.
     pub fn subscribe(&self) -> Result<xyn_control::unix::EventStream> {
-        self.subscribe_with(json!({}), None)
+        self.subscribe_with(json!({}), None, None)
             .map(|(_, stream)| stream)
     }
 
     /// Subscribe with caller arguments (`kinds`, `fromSequence`) and return
     /// the acknowledgment with the stream that carries replay and live events.
+    /// An expected revision makes the service refuse the feed if the project
+    /// has moved on.
     pub fn subscribe_with(
         &self,
         args: Value,
         request_id: Option<String>,
+        expected_revision: Option<u64>,
     ) -> Result<(Response, xyn_control::unix::EventStream)> {
         let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
         loop {
@@ -95,7 +98,12 @@ impl SocketClient {
                 Some(id) => id.clone(),
                 None => fresh_id()?,
             };
-            let request = tool_request(id, "events.subscribe".into(), args.clone(), None);
+            let request = tool_request(
+                id,
+                "events.subscribe".into(),
+                args.clone(),
+                expected_revision,
+            );
             let (response, stream) = xyn_control::unix::subscribe(&self.socket, &request)
                 .map_err(|error| format!("{}: {error}", self.socket.display()))?;
             if response.request_id != request.request_id {
@@ -111,7 +119,15 @@ impl SocketClient {
             if error.code != xyn_protocol::ErrorCode::ResourceLimit
                 || std::time::Instant::now() >= until
             {
-                return Err(error.message.into());
+                return Err(format!(
+                    "{} at revision {}: {}",
+                    serde_json::to_value(error.code)?
+                        .as_str()
+                        .unwrap_or("control error"),
+                    response.revision,
+                    error.message
+                )
+                .into());
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }

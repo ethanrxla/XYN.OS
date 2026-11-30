@@ -226,10 +226,12 @@ fn stream_events(client: &Client, args: &str) -> Result<()> {
         revision,
         transaction,
     } = envelope("events.subscribe", args)?;
-    if revision.is_some() || transaction.is_some() {
-        return Err("events.subscribe takes no expectedRevision or transactionId".into());
+    if transaction.is_some() {
+        return Err("events.subscribe takes no transactionId".into());
     }
-    let (response, mut stream) = client.transport.subscribe_with(args, request_id)?;
+    let (response, mut stream) = client
+        .transport
+        .subscribe_with(args, request_id, revision)?;
     let mut stdout = io::stdout().lock();
     use io::Write;
     serde_json::to_writer(&mut stdout, &response)?;
