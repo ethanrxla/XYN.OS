@@ -401,7 +401,9 @@ mod tests {
         };
         assert_eq!(input.push(&[0.25; 3]), PushStatus::Accepted);
         assert_eq!(input.push(&[1.0; 2]), PushStatus::Dropped);
-        for position in 10..13 {
+        assert_eq!(input.push(&[0.125]), PushStatus::Accepted);
+        assert_eq!(input.xrun(7), EventStatus::Full);
+        for position in [10, 11, 12, 15] {
             assert!(
                 matches!(consumer.pop(), Ok(Entry::Frame { position: p, .. }) if p == position)
             );
@@ -410,7 +412,7 @@ mod tests {
         assert_eq!(input.push(&[0.5]), PushStatus::Accepted);
         assert!(matches!(
             consumer.pop(),
-            Ok(Entry::Frame { position: 15, .. })
+            Ok(Entry::Frame { position: 16, .. })
         ));
     }
 }

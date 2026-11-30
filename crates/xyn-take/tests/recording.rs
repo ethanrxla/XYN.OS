@@ -81,6 +81,9 @@ fn drop_and_device_events_keep_their_timeline_positions() {
 
     let take = writer.finish().unwrap();
     assert_eq!(take.start_position, 100);
+    assert_eq!(take.sample_rate, 48_000);
+    assert_eq!(take.channels, 1);
+    assert!(!take.salvaged);
     assert_eq!(take.frames, 3);
     assert_eq!(read_pcm(&take.path), [0.25, 0.5, -0.125]);
     let reason = |position, missing_frames, kind| Discontinuity {
@@ -287,4 +290,91 @@ fn take_waveform_matches_a_fresh_decode_in_both_recording_formats() {
             fs::read(decoded.path()).unwrap()
         );
     }
+}
+
+#[test]
+fn invalid_take_inputs_fail_without_staging_or_advancing() {
+    let root = tempdir().unwrap();
+    let options = TakeOptions::default();
+    assert_eq!(options.sample_rate, 48_000);
+    assert_eq!(options.channels, 2);
+    assert_eq!(options.format, SampleFormat::Float32);
+    assert_eq!(options.start_position, 0);
+    assert_eq!(options.ring_capacity, 16_384);
+    assert_eq!(options.commit_interval, Duration::from_secs(2));
+    for name in [
+        "../take.wav",
+        "/tmp/take.wav",
+        "take.WAV",
+        ".xyn-take-private.wav",
+    ] {
+        let error = TakeWriter::start(root.path(), name, options).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+    let invalid_options = [
+        TakeOptions {
+            sample_rate: 0,
+            ..options
+        },
+        TakeOptions {
+            sample_rate: u32::MAX,
+            ..options
+        },
+        TakeOptions {
+            channels: 0,
+            ..options
+        },
+        TakeOptions {
+            channels: 9,
+            ..options
+        },
+        TakeOptions {
+            ring_capacity: 0,
+            ..options
+        },
+        TakeOptions {
+            ring_capacity: (1 << 20) + 1,
+            ..options
+        },
+        TakeOptions {
+            commit_interval: Duration::ZERO,
+            ..options
+        },
+    ];
+    for options in invalid_options {
+        let error = TakeWriter::start(root.path(), "take.wav", options).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+
+    let options = TakeOptions {
+        start_position: u64::MAX - 1,
+        ..options
+    };
+    let (mut input, writer) = TakeWriter::start(root.path(), "end.wav", options).unwrap();
+    assert_eq!(input.push(&[0.25]), PushStatus::InvalidInput);
+    assert_eq!(input.xrun(2), EventStatus::InvalidInput);
+    assert_eq!(input.rate_change(0), EventStatus::InvalidInput);
+    assert_eq!(input.push(&[0.25, -0.25]), PushStatus::Accepted);
+    assert_eq!(input.push(&[0.0, 0.0]), PushStatus::InvalidInput);
+    let take = writer.finish().unwrap();
+    assert_eq!(take.start_position, u64::MAX - 1);
+    assert_eq!(take.frames, 1);
+    assert!(take.discontinuities.is_empty());
+}
+
+#[test]
+fn a_waveform_cache_failure_keeps_the_published_take() {
+    let root = tempdir().unwrap();
+    let cache = root.path().join("occupied");
+    fs::write(&cache, b"unrelated").unwrap();
+    let (mut input, writer, reader) =
+        TakeWriter::start_with_waveform(root.path(), "take.wav", TakeOptions::default(), &cache)
+            .unwrap();
+    assert_eq!(input.push(&[0.25; 512]), PushStatus::Accepted);
+    let take = writer.finish().unwrap();
+    assert!(matches!(take.waveform, Some(Err(_))));
+    assert_eq!(read_pcm(&take.path), [0.25; 512]);
+    assert_eq!(reader.snapshot().info().frames, 256);
+    assert_eq!(fs::read(cache).unwrap(), b"unrelated");
 }

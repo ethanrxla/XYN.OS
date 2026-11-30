@@ -631,6 +631,18 @@ mod tests {
             }
             assert!(first.info().frames <= reader.snapshot().info().frames);
             writer.join().unwrap();
+            let final_snapshot = reader.snapshot();
+            for zoom in Zoom::ALL {
+                let level = &reader.shared.levels[zoom as usize];
+                let allocated: usize = level
+                    .pages
+                    .iter()
+                    .filter_map(OnceLock::get)
+                    .map(|page| page.len())
+                    .sum();
+                let used = final_snapshot.point_count(zoom) as usize * spec().channels;
+                assert!((used..used * 2).contains(&allocated));
+            }
         });
     }
 }

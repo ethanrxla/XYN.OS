@@ -570,6 +570,16 @@ fn aligned_post_fader_stems_sum_to_the_mix_with_master_processing() {
     let before = directory_bytes(&fixture.output);
     ok(fixture.command(&["--format", "32", "--stems", "a,bus/b"]));
     assert_eq!(directory_bytes(&fixture.output), before);
+
+    let mut plan: Value = serde_json::from_slice(&fs::read(&fixture.plan).unwrap()).unwrap();
+    plan["tracks"][1]["id"] = json!("bus/b,aux");
+    fixture.set_document(plan);
+    ok(fixture.command(&["--format", "32", "--stems", "a", "--stem", "bus/b,aux"]));
+    assert_eq!(
+        render_pcm(&fixture.output.join("bus%2Fb%2Caux.wav")),
+        outputs[2]
+    );
+    assert!(!fixture.output.join("bus%2Fb.wav").exists());
 }
 
 #[test]
@@ -646,4 +656,47 @@ fn unrelated_single_output_is_preserved_without_creating_a_report() {
         b"earlier work from another application"
     );
     assert!(!fixture.report_path().exists());
+}
+
+#[test]
+fn instrument_fades_automation_and_pre_fader_sends_use_the_render_graph() {
+    let fixture = Fixture::new(256, 0.125);
+    export_wav(
+        &fixture.source,
+        WavOptions::new(RATE, 1, WavEncoding::Float32),
+        |wav| wav.write(&[0.25; 256]),
+    )
+    .unwrap();
+    let mut plan = json!({
+        "schemaVersion":1, "sampleRate":RATE, "lengthFrames":128,
+        "sources":{"sample":{"path":"source.wav","sha256":hash_file(&fixture.source).unwrap().to_string()}},
+        "tracks":[
+            {"id":"instrument","kind":"instrument","pan":-1,
+             "gainAutomation":[{"frame":0,"value":0.25},{"frame":64,"value":0.5}],
+             "sends":[{"target":"bus","tap":"preFader","gain":0.5}],
+             "instrument":{
+                "zones":[{"source":"sample"}],
+                "events":[{"kind":"noteOn","tick":0,"channel":0,"key":60,"velocity":127}],
+                "fadeIn":{"frames":3,"curve":"linear"},
+                "fadeOut":{"frames":2,"curve":"linear"}
+             }},
+            {"id":"bus","kind":"bus","pan":1}
+        ]
+    });
+    fixture.set_document(plan.clone());
+    ok(fixture.command(&["--format", "32"]));
+    let samples = render_pcm(&fixture.output);
+    let (frames, _) = samples.as_chunks::<2>();
+    assert_eq!(frames[0], [0.0; 2]);
+    assert!((frames[1][1] - 0.25 * (2.0 / 48.0) * 0.5 * 0.5).abs() < 1e-7);
+    assert!(frames[1][0] > 0.0 && frames[1][0] < frames[1][1]);
+    assert_eq!(frames[64], [0.125; 2]);
+    assert_eq!(frames[126], [0.125; 2]);
+    assert_eq!(frames[127], [0.0; 2]);
+
+    let original = fs::read(&fixture.output).unwrap();
+    plan["tracks"][0]["instrument"]["events"][0]["channel"] = json!(16);
+    fixture.set_document(plan);
+    fails(fixture.command(&["--format", "32"]), "invalid MIDI channel");
+    assert_eq!(fs::read(&fixture.output).unwrap(), original);
 }

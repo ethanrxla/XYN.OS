@@ -445,3 +445,28 @@ fn block_processing_allocates_and_frees_nothing_even_across_clip_changes() {
     assert_eq!(usage.bytes_total, 0, "{usage:?}");
     assert_eq!(usage.bytes_current, 0, "{usage:?}");
 }
+
+#[test]
+fn monitor_click_is_separate_from_bounce() {
+    use xyn_sampler::click::{BarTempo, Config, Metronome, Start};
+
+    let mut monitor = Metronome::new(
+        Config {
+            sample_rate: 48_000,
+            level: 0.5,
+            start: Start::Playback { bar: 0 },
+        },
+        &[BarTempo {
+            bar: 0,
+            beats_per_bar: 4,
+            bpm: 120.0,
+        }],
+    )
+    .unwrap();
+    let frames = 128;
+    let mut click = vec![SILENCE; frames];
+    assert_eq!(monitor.process(&mut click), None);
+    assert_eq!(click[0], [0.5; 2]);
+    let bounced = render(RenderPlan::new(48_000, frames, 64));
+    assert_eq!(bounced, vec![SILENCE; frames]);
+}

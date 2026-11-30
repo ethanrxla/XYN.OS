@@ -82,3 +82,5 @@ The disk worker supplies the written samples, including quantization
 for PCM24. After publishing the take it writes the standard cache under
 the take's SHA-256. `TakeRecord::waveform` carries the cache path or the
 cache error. A cache failure leaves the recording available.
+
+[Recording take contract and regression tests](../../contracts/take.md).

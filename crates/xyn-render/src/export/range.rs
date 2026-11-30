@@ -188,4 +188,23 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn until_silent_defaults_are_rate_relative() {
+        for rate in [44_100, 48_000, 96_000] {
+            let mut renderer = RenderPlan::new(rate, 8, 64).prepare().unwrap();
+            let selection = Selection::prepare(
+                &mut renderer,
+                &ExportSelection {
+                    tail: true,
+                    ..ExportSelection::default()
+                },
+            )
+            .unwrap();
+            let tail = selection.tail.unwrap();
+            assert!((tail.limit - 0.001).abs() < f32::EPSILON);
+            assert_eq!(tail.hold, rate as usize / 4);
+            assert_eq!(renderer.length_frames(), 8 + 10 * rate as usize);
+        }
+    }
 }

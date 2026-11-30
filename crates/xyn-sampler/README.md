@@ -105,3 +105,5 @@ any bars before zero. `process` overwrites only the monitor buffer
 and returns the record start's block-relative offset once. The host
 can split its capture block at that offset. The click continues
 through the boundary. The process path uses preallocated state.
+
+[Sampler and click contract and regression tests](../../contracts/sampler.md).

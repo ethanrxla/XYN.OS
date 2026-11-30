@@ -432,3 +432,73 @@ fn malformed_events_leave_sampler_and_output_unchanged() {
         Err(ConfigError::InvalidZone { index: 0, .. })
     ));
 }
+
+#[test]
+fn invalid_sampler_options_and_zone_geometry_fail_preparation() {
+    let defaults = SamplerConfig::default();
+    assert_eq!(defaults.sample_rate, 48_000);
+    assert_eq!(defaults.voice_count, 32);
+    assert_eq!(defaults.interpolation, Interpolation::CubicHermite);
+    assert_eq!(defaults.declick, Duration::from_millis(1));
+    for invalid in [
+        SamplerConfig {
+            sample_rate: 0,
+            ..defaults
+        },
+        SamplerConfig {
+            voice_count: 0,
+            ..defaults
+        },
+        SamplerConfig {
+            declick: Duration::ZERO,
+            ..defaults
+        },
+    ] {
+        assert!(matches!(
+            Sampler::new(invalid, Vec::new()),
+            Err(ConfigError::InvalidConfig)
+        ));
+    }
+    let changes: [fn(&mut SamplerZone); 7] = [
+        |zone| zone.root_key = 128,
+        |zone| zone.trim.end += 1,
+        |zone| zone.sample_rate = 0,
+        |zone| zone.gain = -0.1,
+        |zone| zone.pan = 1.01,
+        |zone| zone.envelope.sustain = f32::NAN,
+        |zone| zone.loop_points = Some(1..256),
+    ];
+    for change in changes {
+        let mut zone = constant_zone(60, 0.125);
+        change(&mut zone);
+        assert!(matches!(
+            Sampler::new(defaults, vec![zone]),
+            Err(ConfigError::InvalidZone { index: 0, .. })
+        ));
+    }
+}
+
+#[test]
+fn interpolation_modes_use_the_expected_fractional_sample() {
+    // A generated impulse with a fractional phase of 50.5 presents
+    // [0, 0, 1, 0] to the four-point kernel.
+    let mut impulse = vec![0.0; 256];
+    impulse[51] = 1.0;
+    let zone = SamplerZone::new(impulse.into(), Channels::Mono, RATE / 2);
+    for (interpolation, midpoint) in [
+        (Interpolation::Linear, 0.5),
+        (Interpolation::CubicHermite, 0.5625),
+    ] {
+        let mut sampler = Sampler::new(
+            SamplerConfig {
+                interpolation,
+                ..config(1)
+            },
+            vec![zone.clone()],
+        )
+        .unwrap();
+        let output = render::<128>(&mut sampler, &[note_on(0, 60)]);
+        assert_eq!(output[101], [midpoint; 2]);
+        assert_eq!(output[102], [1.0; 2]);
+    }
+}
