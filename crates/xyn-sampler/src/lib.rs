@@ -1,5 +1,6 @@
 //! Preallocated stereo sampler for real-time and offline engines.
 
+mod slices;
 mod voice;
 mod zone;
 
@@ -8,6 +9,7 @@ use std::{error::Error, fmt, time::Duration};
 use voice::{Gate, Slot, Voice};
 use zone::{PreparedZone, duration_frames};
 
+pub use slices::{DEFAULT_SLICE_KEY, slices_to_zones};
 pub use zone::{Channels, Envelope, Interpolation, SamplerZone, TriggerMode};
 
 #[derive(Clone, Copy, Debug)]

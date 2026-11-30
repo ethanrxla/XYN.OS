@@ -3,6 +3,7 @@
 mod audio;
 mod mp3;
 mod resample;
+mod slices;
 mod wav;
 mod waveform;
 
@@ -18,6 +19,7 @@ pub use audio::{
     AudioFormat, AudioInfo, AudioSpec, MAX_CHANNELS, decode_file, decode_verified_file,
 };
 pub use resample::{resample_file, resample_pcm};
+pub use slices::{Onset, OnsetSettings, detect_onsets, grid_starts, snap_slices};
 pub use wav::{WavEncoding, WavOptions, WavReport, WavStream, export_wav};
 pub use waveform::{
     LiveWaveform, LiveWaveformReader, LiveWaveformSnapshot, Peak, Waveform, Zoom, open_waveform,

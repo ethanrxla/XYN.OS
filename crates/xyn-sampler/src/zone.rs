@@ -11,7 +11,7 @@ pub enum Channels {
 }
 
 impl Channels {
-    fn count(self) -> usize {
+    pub(crate) fn count(self) -> usize {
         match self {
             Self::Mono => 1,
             Self::Stereo => 2,

@@ -62,3 +62,15 @@ Disk caches also contain the final partial window at each level.
 Reading a point takes O(channels). Each level retains one packed
 min/max pair per channel and point, with geometric pages reserving
 less than twice the used capacity and fixed page metadata.
+
+### Onsets and slice boundaries
+
+`detect_onsets` uses rustfft, Hann-windowed spectral flux of first
+differences, a trailing adaptive threshold and a minimum gap. It
+returns frame positions and strengths. The defaults at 48 kHz are
+a 1,024-frame window, 128-frame hop and 45 ms minimum gap. The
+detector is tuned on generated signals. Tuning on real drums remains
+pending. The first full window primes the detector.
+`grid_starts` provides a constant-tempo fallback. `snap_slices`
+moves starts back to preceding zero crossings where available and
+returns contiguous source ranges.

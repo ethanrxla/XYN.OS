@@ -80,3 +80,7 @@ for V voices, Z zones, M matching layers capped by V, E events, E_on
 note-ons and E_off note-offs and pedal events. Processing uses O(1)
 auxiliary space and does not allocate, lock, access files or perform
 syscalls. Drop the sampler on the control thread.
+
+`slices_to_zones` maps contiguous slices to consecutive gated MIDI
+keys. The default starts at MIDI note 24 (C1). Every zone shares the
+original sample allocation.
