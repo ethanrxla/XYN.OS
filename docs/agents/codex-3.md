@@ -328,15 +328,18 @@ The 16 Mi sample-comparison cap remains and rejected a full-range probe
 that exceeded it. Ties keep the earliest lag.
 
 These values were measured with the same fixture inputs against
-`cc9cec2` (20b), `c10ac74` (20c), and this implementation.
+`cc9cec2` (20b), `c10ac74` (20c), `e3238ca` (20d), and the 20e implementation.
 
-| Regression | 20b | `c10ac74` | 20d |
-| --- | --- | --- | --- |
-| Silent first frame, lag 17 requested with 25 captured frames | 5 frames | 5 frames | 5 frames |
-| Devin's short-tail match | 5 frames, mismatch | 1 frame | 1 frame |
-| Equal-length 48-frame capture with pure delay | 7 frames | 0 frames, mismatch | 7 frames |
-| Insufficient coverage, eight-frame capture or four-frame common prefix with too little energy | InvalidGeometry / 7 frames | InvalidGeometry / 0 frames, mismatch | InsufficientCaptureCoverage for both |
-| Equal-length 48-frame capture with gain and mild saturation | 7 frames | 0 frames, mismatch | 7 frames |
+| Regression | 20b | `c10ac74` | 20d | 20e |
+| --- | --- | --- | --- | --- |
+| Silent first frame, lag 17 requested with 25 captured frames | 5 frames | 5 frames | 5 frames | 5 frames |
+| Devin's short-tail match | 5 frames, mismatch | 1 frame | 1 frame | 1 frame |
+| Equal-length 48-frame capture with pure delay | 7 frames | 0 frames, mismatch | 7 frames | 7 frames |
+| Insufficient coverage, eight-frame capture or four-frame common prefix with too little energy | InvalidGeometry / 7 frames | InvalidGeometry / 0 frames, mismatch | InsufficientCaptureCoverage for both | InsufficientCaptureCoverage for both |
+| Equal-length 48-frame capture with gain and mild saturation | 7 frames | 0 frames, mismatch | 7 frames | 7 frames |
+| 384,000-frame padded fixture, max lag 44 | `ExcessiveCorrelation` | 7 frames | `ExcessiveCorrelation` | 7 frames |
+| Five-second fixture over the work cap | `ExcessiveCorrelation` | `ExcessiveCorrelation` | `ExcessiveCorrelation` | `WorkLimitExceeded`, sanity, tail and bypass available |
+| Clipped two-event capture | 6 frames, mismatch | 2 frames | 6 frames, mismatch | `Inconclusive` |
 
 The original silent-first fixture captured only 18 frames at the same
 requested maximum. Both previous versions reported 5 frames even though
@@ -364,3 +367,40 @@ specific encoders. Nix is unavailable here. Claude’s `scripts/check`, Nix lint
 and stacked PR updates remain pending.
 Roll back by reverting the implementation on `codex/c3-lab-measure` and
 merging the revert forward, then reverting the contract and notes on the tip.
+
+## Prompt 20e — done
+
+Both fixes are on `codex/c3-lab-measure` (#63) and merged through `codex/c3-lab-contracts`.
+
+- `2757abc` trims trailing all-zero frames and reports `WorkLimitExceeded` without losing sanity, tail, or bypass measurements.
+- `4c6ebcf` rescores up to four positive candidates and reports `Inconclusive` for closely matched scores.
+
+The 20d table includes the new fixtures, measured against all four
+implementations. The two budget regressions failed with
+`ExcessiveCorrelation` before the first fix. The clipped fixture returned
+six frames and the rescore-budget fixture returned zero frames before the
+second fix. The latter spends its entire budget on the common-window
+search, so the report now gives `WorkLimitExceeded` when confirmation
+requires additional comparisons. JSON and CSV export both new outcomes.
+All five 20d scenarios still pass.
+
+The measurement test target passed all 15 tests. Rust 1.99.1.
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+and `cargo test --workspace --locked` passed under umask 022 before each push.
+
+| Branch | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| `codex/c3-lab-measure` | 253 | 0 | 1 |
+| `codex/c3-validator` | 254 | 0 | 1 |
+| `codex/c3-trace-stats` | 262 | 0 | 1 |
+| `codex/c3-recall-consent` | 266 | 0 | 1 |
+| `codex/c3-recall-timeline` | 269 | 0 | 1 |
+| `codex/c3-patch-destinations` | 271 | 0 | 1 |
+| `codex/c3-lab-contracts` | 271 | 0 | 1 |
+
+No dependency changes. The ignored media fixture requires FFmpeg with
+specific encoders. Nix is unavailable here. Claude’s `scripts/check`,
+Nix lint, VM validation, and stacked PR updates remain pending.
+Roll back by reverting the affected commits newest first on
+`codex/c3-lab-measure` and merging the reverts forward. Revert the contract
+and notes commit on the tip when rolling back the full pass.

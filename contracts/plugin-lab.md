@@ -97,17 +97,25 @@ repeats the hashes, rate, block size, channels and seed.
 | `Bypass`, `Null`, `NullDb` | Optional bypass `output` of the same length uses the level-match `gain_offset_db` before subtraction. `residual_rms` is full scale and `residual_dbfs` is `DbFs` or typed `NegativeInfinity`. Random or nonlinear fixtures require a seed to report a null. |
 
 Impulse, sanity, tail and bypass each take O(samples). Correlation takes
-O(input samples + requested lags × common-window samples), with a budget
-of 16 Mi sample comparisons. All lags use the longest input prefix that
-fits at the requested maximum lag. It must contain at least two frames and
-half the input's finite signal energy. An inadequate window results in
-`InsufficientCaptureCoverage`, with no measured latency or mismatch. An
-unscorable or silent signal gives `NoMatch`. The earliest lag wins tied
-scores. Output that ends before the input does can still return a report,
-with the tail marked truncated and zero observed tail frames. Scratch
-space is O(channels).
-`measure::Error` covers `InvalidGeometry`, `InvalidThreshold`,
-`InvalidBypass`, `ExcessiveCorrelation` and `NonDeterministicNull`. `measure::Report`
+O(input samples + requested lags × common-window samples + up to four
+candidates × additional overlap samples). The initial search uses the same
+input prefix at every lag from zero to `max_lag_frames`. It omits trailing
+all-zero frames and must retain at least two frames and half the finite
+input energy. An inadequate window returns `InsufficientCaptureCoverage`.
+
+The four strongest positive matches are rescored across the fixture
+signal captured at each lag. The score multiplies normalized correlation
+by the fraction of input energy in that overlap. A gap of one percentage
+point or less between the best and runner-up yields `Inconclusive`. An
+unscorable signal gives `NoMatch`. Both passes share the 16 Mi
+sample-comparison cap. Re-scoring reuses the common-window sums and
+charges the extension to that cap. `WorkLimitExceeded` leaves the other
+measurements available. The latency outcome appears in JSON and CSV.
+
+Output ending before `input_end_frame` still gives a report with a
+truncated tail and zero observed tail frames. Scratch space is O(channels)
+plus a fixed four candidates. `measure::Error` covers `InvalidGeometry`,
+`InvalidThreshold`, `InvalidBypass` and `NonDeterministicNull`. `measure::Report`
 exposes `latency`, `sanity`, `tail` and `bypass` via `json` and `csv`
 in O(output bytes), with explicit unit labels in CSV.
 
