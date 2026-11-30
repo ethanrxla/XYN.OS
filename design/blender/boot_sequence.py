@@ -20,13 +20,20 @@ Frames, written into --out as PNG files:
                           pixel. design/tools/check_boot.py renders them to prove the two joints (--frames joints).
 
 --frames chooses among them: any of `lines`, `rise`, `loop`, `joints`, or single frames and runs such as
-`rise:12` and `loop:0-23`, separated by commas. frames.json in --out records the size, the samples and the
-seconds each frame took. --skip-existing leaves alone the frames a run with the same settings already wrote.
+`rise:12` and `loop:0-23`, separated by commas.
+
+frames.json in --out lists the frames that belong together, with the seconds each took, the size, the samples,
+the device and a fingerprint of everything a frame is made from: the spec, the traced drawing, the tokens, this
+script and the two it imports, and the version of Blender. A run into a folder whose frames.json says the same
+adds to that list. A run that differs in any of them starts the list again, so that design/tools/build_boot.py
+does not show a frame the earlier run left behind. --skip-existing leaves alone the frames that are listed, and
+stops if the earlier run differs: its frames would not match the new ones.
 
 design/tools/build_boot.py adds the phases that are drawn flat (the print before the rise, the logo after it)
 and the row of steps, and makes the preview clip. Needs only Blender's own Python.
 """
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -65,6 +72,15 @@ DRIFT_UP = 1.6       # and sinks this many degrees, lowest halfway through
 DRIFT_IN = 0.025     # and comes this much closer, nearest halfway through
 SWEEP = {"Rake": 30.0, "Card": -25.0}   # degrees these lights go round, to one side and then the other
 PULSE = {"Warm": 0.35}                  # how much stronger this light gets, twice in a loop
+
+
+def fingerprint():
+    """A short code that changes when anything a frame is made from changes: the spec, the traced drawing, the
+    tokens, this script and the two it imports, or the Blender that renders."""
+    digest = hashlib.sha256(bpy.app.version_string.encode())
+    for path in (SPEC, relief.SOURCE, xyn.TOKENS, __file__, relief.__file__, xyn.__file__):
+        digest.update(Path(path).read_bytes())
+    return digest.hexdigest()[:16]
 
 
 def smoother(x):
@@ -228,23 +244,26 @@ def main():
     height = args.width * 9 // 16
     todo = wanted(args.frames, spec)
 
-    note = args.out / "frames.json"
-    settings = dict(width=args.width, height=height, samples=args.samples)
-    done = {}
-    if args.skip_existing and note.exists():
-        before = json.loads(note.read_text())
-        if {key: before.get(key) for key in settings} != settings:
-            sys.exit(f"{note} is from a run with other settings; render into an empty folder or drop --skip-existing")
-        done = {name: took for name, took in before["frames"].items() if (args.out / name).exists()}
-
     scene = xyn.reset_scene(args.width, height, args.samples, transparent=False, force_cpu=args.cpu)
     scene.render.use_persistent_data = True   # the relief does not change, so it is prepared once
+    note = args.out / "frames.json"
+    settings = dict(width=args.width, height=height, samples=args.samples, device="CPU" if args.cpu else scene.cycles.device,
+                    inputs=fingerprint())
+    # The frames an earlier run wrote into this folder belong with the new ones only if nothing they are made
+    # from has changed since. If something has, the list starts again and the old pictures are no longer on it.
+    before = json.loads(note.read_text()) if note.exists() else {}
+    same = bool(before) and all(before.get(key) == value for key, value in settings.items())
+    if args.skip_existing and before and not same:
+        sys.exit(f"{note} is from a run with another size, other samples, another device or other inputs (the spec, the drawing, "
+                 "the tokens, the scripts or Blender have changed since); render into an empty folder or drop --skip-existing")
+    done = {name: took for name, took in before["frames"].items() if (args.out / name).exists()} if same else {}
+    skip = set(done) if args.skip_existing else set()
+
     rig = stage(scene, data)
     fills = [obj for obj in scene.objects if obj.name.split("-")[0] in ("cuff", "hand", "coin")]
-    settings["device"] = "CPU" if args.cpu else scene.cycles.device
     for phase, number in todo:
         name = "lines.png" if phase == "lines" else f"{phase}_{number:03d}.png"
-        if name in done:
+        if name in skip:
             continue
         began = time.time()
         apply(scene, rig, state("rise" if phase == "lines" else phase, number, spec, data))

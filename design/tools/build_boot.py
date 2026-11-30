@@ -20,6 +20,9 @@ step lights together with the logo's dot.
 The flat phases are made here from two of the 3D frames (the first frame of the rise, and that frame with only
 the lines), so the picture does not change by a single pixel where a flat phase meets a 3D one.
 
+Only the frames that frames.json lists are used. boot_sequence.py lists there the frames that were made from the
+same spec, drawing, tokens and scripts, so a picture left in the folder by an earlier run is refused, not shown.
+
 Writes boot_preview.mp4 (needs ffmpeg) and boot_storyboard.jpg into the folder of the frames, or to --clip and
 --storyboard. Needs Pillow, numpy and CairoSVG.
 """
@@ -57,16 +60,18 @@ LOGO_FALL = dict(wait=8.0, slow=1.2, fast=1.8, salt=2)
 FILL = (44, 62)   # the frames of the print between which the hand, the cuff and the coins fill in
 DOT = (44, 52)    # the frames of the resolve between which the logo's dot lights
 
-# The storyboard: which frames, and what each one shows.
+# The storyboard: which frames, and what each one shows. The falling steps are timed in frames, so a frame of the
+# print or the resolve is counted from the start of its phase, and -1 is its last frame. The rise and the loop are
+# timed in shares of their length, so a frame of theirs is given as a share. A phase that is not played is left out.
 BOARD = (
-    (("print", 16), "The drawing prints in, a column at a time"),
-    (("print", 34), "Its lines come first"),
-    (("print", 70), "Then the hand, the cuff and the coins fill in"),
-    (("rise", 28), "It turns to metal as the camera comes down"),
-    (("loop", 0), "It rests here, and the loop begins"),
-    (("loop", 40), "The light moves over it while the system starts"),
-    (("resolve", 16), "It lies flat again and the logo prints over it"),
-    (("resolve", 65), "The amber dot lights with the sixteenth step"),
+    ("print", 16, "The drawing prints in, a column at a time"),
+    ("print", 34, "Its lines come first"),
+    ("print", -1, "Then the hand, the cuff and the coins fill in"),
+    ("rise", 28 / 48, "It turns to metal as the camera comes down"),
+    ("loop", 0.0, "It rests here, and the loop begins"),
+    ("loop", 40 / 96, "The light moves over it while the system starts"),
+    ("resolve", 16, "It lies flat again and the logo prints over it"),
+    ("resolve", -1, "The amber dot lights with the sixteenth step"),
 )
 
 
@@ -110,6 +115,7 @@ class Sequence:
         self.spec = json.loads(SPEC.read_text(encoding="utf-8"))
         note = json.loads((self.folder / "frames.json").read_text(encoding="utf-8"))
         self.width, self.height = note["width"], note["height"]
+        self.listed = set(note["frames"])     # the frames that belong together; a picture left from another run is not among them
         assert self.width * 9 == self.height * 16, f"the frames are {self.width} x {self.height}, which is not 16:9"
         count = self.spec["phases"]
         # The last cell is printed, and its step has faded, before the next thing happens.
@@ -145,6 +151,8 @@ class Sequence:
         path = self.folder / f"{name}.png"
         if not path.exists():
             sys.exit(f"{path} is missing: render it with design/blender/boot_sequence.py")
+        if path.name not in self.listed:
+            sys.exit(f"{path} is not listed in frames.json, so it is left from another run: render it again with design/blender/boot_sequence.py")
         picture = np.asarray(Image.open(path).convert("RGB"))
         assert picture.shape == (self.height, self.width, 3), f"{path} is not {self.width} x {self.height}"
         return picture.astype(np.float32)
@@ -277,15 +285,31 @@ class Sequence:
     def seconds(self, index):
         return index / self.spec["fps"]
 
+    def board(self):
+        """The storyboard's frames that this sequence plays: (frame of the clip, what it shows)."""
+        tiles = []
+        for phase, where, says in BOARD:
+            long = self.spec["phases"][phase]
+            number = round(where * long) if isinstance(where, float) else where if where >= 0 else long + where
+            cue = (phase, min(max(number, 0), long - 1))
+            if cue in self.cues:
+                tiles.append((self.cues.index(cue), says))
+        return tiles
+
 
 def write_clip(sequence, path):
-    """The whole sequence as an H.264 clip. The colours are marked as BT.709 so that players do not guess."""
+    """The whole sequence as an H.264 clip. The colours are marked as BT.709 so that players do not guess.
+
+    The clip stores colour at half size, so it cannot hold an odd number of rows. A frame of 720 x 405 is given one
+    more row at the bottom, in the colour of the ground."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         print("NOT MADE: there is no ffmpeg on the PATH, so no clip was written.")
         return False
+    ground = "0x" + "".join(f"{int(v):02X}" for v in sequence.ground)
+    even = f"pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:{ground}," if sequence.width % 2 or sequence.height % 2 else ""
     command = [ffmpeg, "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{sequence.width}x{sequence.height}",
-               "-r", str(sequence.spec["fps"]), "-i", "-", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+               "-r", str(sequence.spec["fps"]), "-i", "-", "-vf", even + "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
                "-c:v", "libx264", "-preset", "slow", "-crf", "17", "-colorspace", "bt709", "-color_primaries", "bt709",
                "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart", str(path)]
     encoder = subprocess.Popen(command, stdin=subprocess.PIPE)
@@ -298,18 +322,18 @@ def write_clip(sequence, path):
 
 
 def write_storyboard(sequence, path, tile=640):
-    """Eight frames of the sequence in two rows, each with its time and what it shows."""
+    """Frames of the sequence in rows of four, each with its time and what it shows: eight when every phase plays."""
+    tiles = sequence.board()
     try:
         font = ImageFont.truetype(str(FONT), 22)
     except OSError:
         font = ImageFont.load_default(22)   # this Pillow cannot read the font file; the captions still say the same
     columns, gap, band = 4, 10, 44
     high = tile * 9 // 16
-    rows = -(-len(BOARD) // columns)
+    rows = -(-len(tiles) // columns)
     board = Image.new("RGB", (columns * tile + (columns + 1) * gap, rows * (high + band) + (rows + 1) * gap), tuple(rgb("color.bg.base")))
     pen = ImageDraw.Draw(board)
-    for n, (cue, says) in enumerate(BOARD):
-        index = sequence.cues.index(cue)
+    for n, (index, says) in enumerate(tiles):
         left, top = gap + (n % columns) * (tile + gap), gap + (n // columns) * (high + band + gap)
         board.paste(Image.fromarray(sequence.frame(index)).resize((tile, high), Image.LANCZOS), (left, top))
         when = f"{sequence.seconds(index):.1f} s"
