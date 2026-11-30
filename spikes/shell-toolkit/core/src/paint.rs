@@ -644,12 +644,12 @@ fn receives(strip: &Strip, chosen: &Strip) -> Option<bool> {
     }
     let folder = chosen.look.group.is_some() && chosen.look.kind != Kind::Bus;
     let plays_into = if folder { "B1" } else { "M" };
-    let sends: &[&str] = match chosen.look.number {
+    let sends: &[&str] = match chosen.look.number.as_str() {
         "8" | "10" => &["R1", "R2"],
         "9" => &["R1"],
         _ => &[],
     };
-    Some(strip.look.number == plays_into || sends.contains(&strip.look.number))
+    Some(strip.look.number == plays_into || sends.contains(&strip.look.number.as_str()))
 }
 
 struct Pen<'a> {
@@ -945,7 +945,7 @@ impl Pen<'_> {
             (Face::Mono400, design.text_secondary)
         };
         self.text(
-            look.number,
+            &look.number,
             face,
             10.0,
             ink,
@@ -1412,7 +1412,7 @@ mod tests {
                 .strips()
                 .iter()
                 .filter(|strip| receives(strip, chosen) == Some(true))
-                .map(|strip| strip.look.number)
+                .map(|strip| strip.look.number.clone())
                 .collect::<Vec<_>>()
         };
         // The demo selects the 808, which plays into the master.

@@ -13,12 +13,18 @@
 //! again every frame as well. Every sixty frames a line on stderr says how
 //! many have been drawn.
 //!
+//! `--socket PATH` wires the shell to a control service through its socket, as the `xyn` command line reaches one
+//! (`xyn-spike-control-service` stands in for the service): the strips are the service's tracks, every change goes
+//! to the service, and the shell reads the project again four times a second, so that a change made elsewhere
+//! shows. Without it the shell has a session of its own with the demo project.
+//!
 //! `XYN_SPIKE_EDITOR=1` is for the editor-window test (`editor-probe`): the shell prints its window's X11 id on
 //! stdout, as a host would hand it to a plugin, and writes each press and key it gets to stderr.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, LineCap, LineJoin, Path, Stroke, path};
@@ -28,11 +34,17 @@ use iced::{
     Background, Border, Color, Element, Event, Font, Length, Point, Radians, Rectangle, Renderer,
     Size, Subscription, Task, Theme, Vector, alignment, font, keyboard, mouse, window,
 };
-use xyn_spike_shell_core::mixer::Mixer;
+use xyn_spike_shell_core::desk::Desk;
+use xyn_spike_shell_core::mixer::{Mixer, Refresh};
 use xyn_spike_shell_core::paint::{Anchor, Colour, Design, Face, Hit, Layout, Shape, Sheet};
 
 const BAR: f32 = 28.0;
 const FRAME: Duration = Duration::from_micros(16_667);
+/// How often a shell wired to a control service reads the project again.
+const POLL: Duration = Duration::from_millis(250);
+
+/// The mixer `main` opened, for the application to take when it starts.
+static OPENED: Mutex<Option<Mixer>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Message {
@@ -45,6 +57,8 @@ enum Message {
     Undo,
     /// The window is open (`XYN_SPIKE_EDITOR`).
     Opened(window::Id),
+    /// Time to read the control service's project again.
+    Poll,
 }
 
 struct Shell {
@@ -63,6 +77,8 @@ struct Shell {
     uncached: bool,
     started: Instant,
     frames: Cell<u64>,
+    /// When the shell last read the control service's project.
+    polled: Cell<Instant>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -99,7 +115,8 @@ fn fonts() -> Vec<Vec<u8>> {
 
 impl Shell {
     fn new() -> Self {
-        let mixer = Mixer::demo();
+        let opened = OPENED.lock().ok().and_then(|mut opened| opened.take());
+        let mixer = opened.unwrap_or_else(Mixer::demo);
         let layout = Layout::of(&mixer);
         // Every cell of every sheet, cut once. A canvas draws a whole image, so each cell is an image of its own.
         let mut sprites = HashMap::new();
@@ -135,6 +152,7 @@ impl Shell {
             uncached: std::env::var_os("XYN_SPIKE_UNCACHED").is_some(),
             started: Instant::now(),
             frames: Cell::new(0),
+            polled: Cell::new(Instant::now()),
         };
         shell.relayer();
         shell
@@ -196,6 +214,23 @@ impl Shell {
                 Ok(())
             }
             Message::Undo => self.mixer.undo(),
+            Message::Poll => {
+                match self.mixer.refresh() {
+                    Ok(Refresh::Same) => return Task::none(),
+                    Ok(Refresh::Values) => {}
+                    Ok(Refresh::Tracks) => {
+                        // Tracks were made or removed elsewhere: new strips, a new layout, and a window to fit.
+                        self.layout = Layout::of(&self.mixer);
+                        self.relayer();
+                        let (wide, high) = self.layout.size();
+                        return window::latest()
+                            .and_then(move |id| window::resize(id, Size::new(wide, high + BAR)));
+                    }
+                    // The bar says why (`Mixer::status`), and the next poll tries again.
+                    Err(_) => {}
+                }
+                Ok(())
+            }
             Message::Opened(id) => {
                 // What a host hands a plugin to put its editor in: the window's native handle.
                 return window::run(id, |window| {
@@ -535,8 +570,17 @@ impl canvas::Program<Message> for Strips<'_> {
                 *held = false;
                 Some(canvas::Action::publish(Message::Released))
             }
-            Event::Window(window::Event::RedrawRequested(now)) if shell.animate => {
-                Some(canvas::Action::request_redraw_at(*now + FRAME))
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                let linked = shell.mixer.linked();
+                if linked && *now >= shell.polled.get() + POLL {
+                    shell.polled.set(*now);
+                    return Some(canvas::Action::publish(Message::Poll));
+                }
+                let poll = linked.then(|| shell.polled.get() + POLL);
+                let frame = shell.animate.then(|| *now + FRAME);
+                Some(canvas::Action::request_redraw_at(
+                    frame.into_iter().chain(poll).min()?,
+                ))
             }
             _ => None,
         }
@@ -591,7 +635,28 @@ fn theme() -> Theme {
 }
 
 fn main() -> iced::Result {
-    let (wide, high) = Layout::of(&Mixer::demo()).size();
+    let mut args = std::env::args().skip(1);
+    let mixer = match (args.next().as_deref(), args.next()) {
+        (Some("--socket"), Some(path)) => match Mixer::attach(Desk::connect(path)) {
+            Ok(mixer) => mixer,
+            Err(refusal) => {
+                eprintln!(
+                    "the shell cannot open the service's project: {}",
+                    refusal.message
+                );
+                std::process::exit(1);
+            }
+        },
+        (None, _) => Mixer::demo(),
+        _ => {
+            eprintln!("usage: xyn-spike-mixer-iced [--socket PATH]");
+            std::process::exit(2);
+        }
+    };
+    let (wide, high) = Layout::of(&mixer).size();
+    if let Ok(mut opened) = OPENED.lock() {
+        *opened = Some(mixer);
+    }
     let mut app = iced::application(Shell::new, Shell::update, Shell::view)
         .title("Xyn mixer, Iced")
         .theme(|_: &Shell| theme())

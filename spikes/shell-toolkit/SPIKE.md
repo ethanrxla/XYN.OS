@@ -10,12 +10,11 @@ Everything here ran on a cloud host with four cores and **no graphics card**, in
 OpenGL done by Mesa in software (llvmpipe). No figure here is from the founder's RTX 5070, from Wayland or from the
 VM. The ratatui prototype the roadmap also names for D06 is not part of this spike.
 
-## Verdict (provisional)
+## Verdict
 
-**Lean Iced.** The plugin editor test, on X11 with a stand-in for a plugin's editor, went the same in both: each
+**Iced: the founder chose it on 2026-11-30**, from the lean below. The plugin editor test, on X11 with a stand-in for a plugin's editor, went the same in both: each
 passed every question ([below](#the-editor-window-test-on-x11)). So it does not change the lean. What it could not
 test, a real plugin and Wayland, is the same question for both, since both open their windows through winit 0.30.
-The choice is the founder's.
 
 - Without a graphics card Iced drew a frame of moving meters with 5 ms of processor time and egui with 24 ms, and
   egui could not keep sixty frames a second on four cores. A VM without 3D acceleration draws in software too.
@@ -35,7 +34,7 @@ Both drew the mockup equally well: the likeness is set by the shared list of sha
 
 | Part | What it is |
 | --- | --- |
-| `core` | What both prototypes share, with no toolkit in it: a control session (`xyn-control`) with an engine that accepts every command and plays nothing (`desk.rs`), the mixer's state as the session reports it (`mixer.rs`), and the strips as a list of plain shapes from the mockup's measures, the design's tokens and its rendered sprites, with what a pointer is on (`paint.rs`). 15 tests. |
+| `core` | What both prototypes share, with no toolkit in it: a control session (`xyn-control`) with an engine that accepts every command and plays nothing (`desk.rs`), the mixer's state as the session reports it (`mixer.rs`), and the strips as a list of plain shapes from the mockup's measures, the design's tokens and its rendered sprites, with what a pointer is on (`paint.rs`). `xyn-spike-control-service` stands in for the control service. 20 tests. |
 | `mixer-iced` | Iced 0.14.0 with tiny-skia (drawing in software) and winit: a stack of canvases, with the bar over them in Iced's own widgets. 3 tests. |
 | `mixer-egui` | egui and eframe 0.37.0 with glow (OpenGL) and winit: one painted area, with the bar in egui's own widgets. 2 tests. |
 | `assets/fonts` | The label font (Barlow Semi Condensed 600 and 700, SIL Open Font License) as TTF, made from the WOFF2 files in `design/preview/fonts`, because neither toolkit reads WOFF2. |
@@ -148,6 +147,43 @@ of its own to the X server either way). The Maolan spike opened Dragonfly Room's
 host's own (`spikes/maolan/SPIKE.md`, patch C), the same way. Resizing the editor, scales other than 1, and a
 window manager were not tried: none ran, and the probe gave the shell's window the keyboard itself.
 
+## Wired to a control service
+
+The Iced shell can now run against a control service instead of a session of its own:
+`xyn-spike-mixer-iced --socket PATH`. It reaches the service as the `xyn` command line does, through the socket of
+`xyn_control::unix`, one request to a connection. There is no real service yet (a daemon, `xynd`, is proposed in the
+wiring plan of PR #70), so `xyn-spike-control-service` stands in: the same control session with the engine
+that plays nothing, seeded with the demo, served on `control.sock` in `$XDG_RUNTIME_DIR/xyn` or the folder it is
+given, and saved after each request so that its journal never fills.
+
+- **The strips are the service's tracks.** The shell reads the project and makes a strip for each track: the master,
+  the demo's tracks in the demo's order, and any other track after them in the order of its id, since the control
+  API keeps no order of tracks yet. A track the demo knows keeps the demo's look; any other gets a plain one (a
+  number such as `N1`, a colour in turn, the knobs in the middle).
+- **Every change goes to the service**, and is shown once the service has applied it, as before. Undo is the
+  service's: it takes back the service's last step, whoever made it.
+- **A change made elsewhere shows.** Four times a second the shell asks for the project and reads it again if its
+  revision has moved. New or removed tracks give new strips, a new layout and a window to fit them; the selection
+  stays on its track.
+- **A service that is not there** is said so: the shell will not start, and a service that stops answering is
+  named in the bar.
+
+Checked: five tests start the stand-in in a thread and drive the mixer through the socket (the service's project
+shows as the demo shows its own; a change made in the shell is held by the service and seen by a second client;
+a gain set by another client shows after a refresh; a track made by another client gets a strip of its own, and
+its undo removes it; a missing service is reported). End to end under Xvfb: the stand-in, the Iced shell on its
+socket, then the real `xyn` command line, built from `crates/xyn-cli`, ran `ch4 vol -18` with a bindings file
+naming the demo's Clap as channel 4. Within a second the shell showed Clap's fader at the foot and `-18.0` under it,
+and no other strip changed (1,442 pixels, all in Clap's fader and level).
+
+Two things this found in the stand-in, both fixed there: the command line sends a script as one transaction, so the
+quiet engine now accepts transactions; and two clients in one process used the same request ids, which a session
+refuses, so request ids now carry the process, its start time and a count.
+
+Not done: the shell asks the service from its update, on the window's thread, so a service slow to answer would
+hold the window (up to the socket's 3 seconds). A real shell would ask in the background, or be told of changes
+(the control API has no change feed on `main`). The egui prototype was not wired, since Iced was chosen.
+
 ## Not tested here
 
 - **A real plugin's editor, and Wayland**: the editor-window test above used a stand-in, on X11.
@@ -161,10 +197,12 @@ window manager were not tried: none ran, and the probe gave the shell's window t
 ## Reproduce
 
 ```sh
-cargo test --workspace             # 20 tests; the Iced tests also write target/shots/iced-strips-tiny-skia.png
+cargo test --workspace             # 25 tests; the Iced tests also write target/shots/iced-strips-tiny-skia.png
 cargo build --release --workspace
 tools/editor.sh iced animate       # the editor-window test: iced or egui, with or without animate; needs Xvfb
 cargo run -p xyn-spike-mixer-iced  # XYN_SPIKE_ANIMATE=1 moves the meters; XYN_SPIKE_UNCACHED=1 turns the caches off
+target/release/xyn-spike-control-service /tmp/xyn-spike &   # the stand-in service
+target/release/xyn-spike-mixer-iced --socket /tmp/xyn-spike/control.sock
 cargo run -p xyn-spike-mixer-egui  # XYN_SPIKE_SHOT=out.png XYN_SPIKE_SCALE=2 writes a picture and stops
 node tools/mockup.js target/shots/mockup-strips.png
 python3 tools/measure.py target/shots/mockup-strips.png target/shots/iced-strips-tiny-skia.png

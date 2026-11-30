@@ -55,7 +55,7 @@ pub struct Held {
 /// What the design draws on a strip and the control API has no word for yet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Look {
-    pub number: &'static str,
+    pub number: String,
     pub kind: Kind,
     /// A track colour of the tokens, such as `red`.
     pub colour: &'static str,
@@ -87,6 +87,19 @@ pub struct Mixer {
     selected: usize,
     refused: Option<String>,
     drags: u64,
+    /// The session's revision when the mixer last read the project.
+    seen: Option<u64>,
+}
+
+/// What a refresh found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refresh {
+    /// Nothing changed.
+    Same,
+    /// A track's held values changed.
+    Values,
+    /// Tracks were made or removed, so the strips and the layout are new.
+    Tracks,
 }
 
 // The mockup's demo project (design/preview/preview.js, TRACKS), in the order the mixer docks its strips:
@@ -254,99 +267,163 @@ fn track_id(index: usize) -> String {
     format!("5f845e90-2f87-4832-89ca-3730{index:08x}")
 }
 
-impl Mixer {
-    /// The mockup's demo project, made through the control API: every track is created and set by a command
-    /// the session applied. The project is then saved and opened again, so that Undo reaches only what is done
-    /// after it, and never the demo's own setup.
-    pub fn demo() -> Self {
-        let mut desk = Desk::new();
-        let master = desk.snapshot().expect("a new session reports its project")["masterTrackId"]
-            .as_str()
-            .expect("the session names its master track")
-            .to_owned();
-        let mut strips = Vec::with_capacity(DEMO.len());
-        for (index, &(number, name, kind, colour, group, position, level, separation, flags)) in
-            DEMO.iter().enumerate()
-        {
-            let id = if kind == Kind::Master {
-                master.clone()
-            } else {
-                track_id(index)
-            };
-            let made = match kind {
-                Kind::Master => None,
-                Kind::Bus | Kind::Return => {
-                    Some(desk.send("bus.create", json!({"trackId": id, "name": name})))
-                }
-                Kind::Instrument => Some(desk.send(
-                    "track.create",
-                    json!({"trackId": id, "name": name, "kind": "instrument"}),
-                )),
-                Kind::Audio => Some(desk.send(
-                    "track.create",
-                    json!({"trackId": id, "name": name, "kind": "audio"}),
-                )),
-            };
-            if let Some(answer) = made {
-                assert_eq!(
-                    answer.status,
-                    Status::Applied,
-                    "the session refused to make {name}: {:?}",
-                    answer.error
-                );
+/// The track colours a track the demo does not know is given, in turn.
+const PLAIN_COLOURS: [&str; 6] = ["red", "orange", "lime", "teal", "blue", "violet"];
+
+/// Makes the mockup's demo project in a session, through the control API: every track is created and set by a
+/// command the session applied. The stand-in control service seeds its session with it too.
+pub fn seed(desk: &mut Desk) {
+    let master = desk.snapshot().expect("a new session reports its project")["masterTrackId"]
+        .as_str()
+        .expect("the session names its master track")
+        .to_owned();
+    for (index, &(_, name, kind, _, _, position, _, _, flags)) in DEMO.iter().enumerate() {
+        let id = if kind == Kind::Master {
+            master.clone()
+        } else {
+            track_id(index)
+        };
+        let made = match kind {
+            Kind::Master => None,
+            Kind::Bus | Kind::Return => {
+                Some(desk.send("bus.create", json!({"trackId": id, "name": name})))
             }
-            let mut set = json!({"trackId": id, "gainDb": fader_to_db(position)});
-            if flags.contains('r') {
-                set["arm"] = Value::Bool(true);
-            }
-            let answer = desk.send("track.set", set);
+            Kind::Instrument => Some(desk.send(
+                "track.create",
+                json!({"trackId": id, "name": name, "kind": "instrument"}),
+            )),
+            Kind::Audio => Some(desk.send(
+                "track.create",
+                json!({"trackId": id, "name": name, "kind": "audio"}),
+            )),
+        };
+        if let Some(answer) = made {
             assert_eq!(
                 answer.status,
                 Status::Applied,
-                "the session refused to set {name}: {:?}",
+                "the session refused to make {name}: {:?}",
                 answer.error
             );
-            // The mockup gives each pan from the length of the name, so that the knobs differ.
-            let pan = 0.5 + ((name.len() * 7) % 5) as f32 * 0.07 - 0.14;
-            strips.push(Strip {
-                id,
-                held: Held {
-                    name: String::new(),
-                    gain_db: 0.0,
-                    armed: false,
-                },
-                look: Look {
-                    number,
-                    kind,
-                    colour,
-                    group,
-                    pan,
-                    separation,
-                    level,
-                    muted: flags.contains('m'),
-                    phase: flags.contains('p'),
-                    swapped: flags.contains('w'),
-                    effects_held: flags.contains('b'),
-                },
-            });
         }
+        let mut set = json!({"trackId": id, "gainDb": fader_to_db(position)});
+        if flags.contains('r') {
+            set["arm"] = Value::Bool(true);
+        }
+        let answer = desk.send("track.set", set);
+        assert_eq!(
+            answer.status,
+            Status::Applied,
+            "the session refused to set {name}: {:?}",
+            answer.error
+        );
+    }
+}
+
+/// The place in the demo of a track the demo made, by its id. The master is not found this way: its id is the
+/// session's.
+fn demo_index(id: &str) -> Option<usize> {
+    (1..DEMO.len()).find(|&index| track_id(index) == id)
+}
+
+fn demo_of(id: &str) -> Option<&'static Demo> {
+    demo_index(id).map(|index| &DEMO[index])
+}
+
+fn demo_look(&(number, name, kind, colour, group, _, level, separation, flags): &Demo) -> Look {
+    Look {
+        number: number.to_owned(),
+        kind,
+        colour,
+        group,
+        // The mockup gives each pan from the length of the name, so that the knobs differ.
+        pan: 0.5 + ((name.len() * 7) % 5) as f32 * 0.07 - 0.14,
+        separation,
+        level,
+        muted: flags.contains('m'),
+        phase: flags.contains('p'),
+        swapped: flags.contains('w'),
+        effects_held: flags.contains('b'),
+    }
+}
+
+/// The look of a track the demo does not know: its kind from the session, a number of its own, a colour in turn,
+/// the knobs in the middle and a quiet meter.
+fn plain_look(project: &Value, id: &str, count: usize) -> Look {
+    let kind = match project["tracks"][id]["kind"].as_str() {
+        Some("instrument") => Kind::Instrument,
+        Some("audio") => Kind::Audio,
+        Some("master") => Kind::Master,
+        _ => Kind::Bus,
+    };
+    Look {
+        number: format!("N{count}"),
+        kind,
+        colour: PLAIN_COLOURS[(count - 1) % PLAIN_COLOURS.len()],
+        group: None,
+        pan: 0.5,
+        separation: 0.0,
+        level: 0.0,
+        muted: false,
+        phase: false,
+        swapped: false,
+        effects_held: false,
+    }
+}
+
+fn ids(project: &Value) -> Option<Vec<String>> {
+    project["tracks"]
+        .as_object()
+        .map(|tracks| tracks.keys().cloned().collect())
+}
+
+impl Mixer {
+    /// The mockup's demo project, made through the control API in a session of the shell's own, with an engine
+    /// that plays nothing. The project is then saved and opened again, so that Undo reaches only what is done
+    /// after it, and never the demo's own setup.
+    pub fn demo() -> Self {
+        let mut desk = Desk::new();
+        seed(&mut desk);
         desk.begin_here()
             .expect("the session saves the demo and opens it again");
-        let selected = DEMO
-            .iter()
-            .position(|demo| demo.8.contains('x'))
-            .unwrap_or(0);
+        Self::attach(desk).expect("the session reports the project it just made")
+    }
+
+    /// The mixer of whatever project the desk's session holds: a strip for each of its tracks, in the shell's own
+    /// order. A track of the demo gets the demo's look; any other track a plain one.
+    pub fn attach(desk: Desk) -> Result<Self, Refusal> {
         let mut mixer = Self {
             desk,
-            strips,
-            selected,
+            strips: Vec::new(),
+            selected: 0,
             refused: None,
             drags: 0,
+            seen: None,
         };
-        mixer
-            .read()
-            .expect("the session reports the project it just made");
-        mixer
+        let project = mixer.desk.snapshot()?;
+        mixer.apply(&project)?;
+        mixer.selected = mixer
+            .strips
+            .iter()
+            .position(|strip| demo_of(&strip.id).is_some_and(|demo| demo.8.contains('x')))
+            .unwrap_or(0);
+        Ok(mixer)
+    }
+
+    /// Whether the session is a control service reached through its socket, not one of the shell's own.
+    pub fn linked(&self) -> bool {
+        self.desk.linked()
+    }
+
+    /// Reads the project again if the session's revision has moved since the mixer last read it: someone else,
+    /// such as the `xyn` command line, may have changed it.
+    pub fn refresh(&mut self) -> Result<Refresh, Refusal> {
+        let project = self.desk.snapshot().inspect_err(|error| {
+            self.refused = Some(error.message.clone());
+        })?;
+        if self.seen == Some(self.desk.revision()) {
+            return Ok(Refresh::Same);
+        }
+        self.apply(&project)
     }
 
     pub fn strips(&self) -> &[Strip] {
@@ -476,9 +553,66 @@ impl Mixer {
 
     fn read(&mut self) -> Result<(), Refusal> {
         let project = self.desk.snapshot()?;
-        for strip in &mut self.strips {
-            strip.held = held(&project, &strip.id)?;
+        self.apply(&project).map(|_| ())
+    }
+
+    /// Takes in a project the session reported: the held values if the tracks are the same, all strips if not.
+    fn apply(&mut self, project: &Value) -> Result<Refresh, Refusal> {
+        let same = ids(project).is_some_and(|ids| {
+            ids.len() == self.strips.len()
+                && self.strips.iter().all(|strip| ids.contains(&strip.id))
+        });
+        let refresh = if same {
+            for strip in &mut self.strips {
+                strip.held = held(project, &strip.id)?;
+            }
+            Refresh::Values
+        } else {
+            self.rebuild(project)?;
+            Refresh::Tracks
+        };
+        self.seen = Some(self.desk.revision());
+        Ok(refresh)
+    }
+
+    /// A strip for each track of the project: the master, the demo's tracks in the demo's order, then any other
+    /// track in the order of its id, since the control API keeps no order of tracks yet.
+    fn rebuild(&mut self, project: &Value) -> Result<(), Refusal> {
+        let master = project["masterTrackId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let mut ids = ids(project).ok_or_else(|| Error {
+            code: ErrorCode::InvalidArgument,
+            message: "the session reported a project with no tracks".to_owned(),
+            cycle_path: Vec::new(),
+        })?;
+        ids.sort_by_key(|id| {
+            let place = if *id == master {
+                0
+            } else {
+                demo_index(id).unwrap_or(DEMO.len())
+            };
+            (place, id.clone())
+        });
+        let chosen = self.strips.get(self.selected).map(|strip| strip.id.clone());
+        let mut plain = 0;
+        let mut strips = Vec::with_capacity(ids.len());
+        for id in ids {
+            let held = held(project, &id)?;
+            let look = match demo_of(&id).or(if id == master { Some(&DEMO[0]) } else { None }) {
+                Some(demo) => demo_look(demo),
+                None => {
+                    plain += 1;
+                    plain_look(project, &id, plain)
+                }
+            };
+            strips.push(Strip { id, held, look });
         }
+        self.strips = strips;
+        self.selected = chosen
+            .and_then(|id| self.strips.iter().position(|strip| strip.id == id))
+            .unwrap_or(0);
         Ok(())
     }
 }
