@@ -87,7 +87,7 @@ Run current block F first (28 Sonnet, 29 Sonnet, 30 Opus because it is event-dri
 | W2-1 | `xynd`: per-user daemon hosting `Session`, socket and MCP, journal, writer lock, crash recovery on start, clean shutdown | Opus xhigh |
 | W2-2 | Engine process boundary: run the adapter out of process behind a small IPC so an engine crash does not lose the project; reconnect and replay | Opus xhigh |
 | W2-3 | Model → `RenderPlan` adapter and `project.bounce` / `render.export` / `render.stems` routes over Codex 1's renderer | Opus |
-| W2-4 | Gaps from `docs/design/08-tracks.md`: solo, pan, input monitor, track colour, order, height, fold, bus vs return, track main output, insert mix | Sonnet |
+| W2-4 | Gaps from `docs/design/08-tracks.md`: solo, pan, input monitor, track colour, order, height, fold, bus vs return, track main output, insert mix; plus item 11, which Ethan asked for in full: phase invert (both channels), swap L/R, stereo separation from -1 to 1 (proposed `side *= 1 - amount`: 1 is mono, 0 untouched, -1 twice as wide), and a track FX-off switch that holds every insert without touching each insert's own bypass flag. The engine defines where these sit in the signal path | Sonnet |
 | W2-5 | Move or copy a plug-in with its state; patterns that play several tracks | Opus |
 | W2-6 | Meter stream: latest-value meter frames on `events.subscribe` at UI rate, tap point per track | Opus |
 | W2-7 | Routes for Codex 3's libraries: `recall.*`, `trace.graph`, `patch.destinations`, `plugin.scan`, `lab.*` | Sonnet |
