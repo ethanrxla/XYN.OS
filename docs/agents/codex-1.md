@@ -356,3 +356,8 @@ this measurement.
 
 Mono onset detection processed one minute (2,880,000 frames) in 201.120 ms
 with the default window, hop and threshold settings, including FFT setup.
+
+### Chain 36 done
+
+- Branch `codex/c1-contracts-4`, implementation `567edea`, stacked on `codex/c1-benches-2` at `4d28398`. Added recording, sampler and click contracts, updated the renderer contract and media README, and linked the behaviors to named regression tests. Added seven targeted tests for start-time validation, cache failure, fractional interpolation, tail defaults, instrument routing and monitor-only bounce behavior. Existing tests additionally cover waveform page capacity, event backpressure, literal stem IDs and invalid instrument MIDI. No production behavior or dependencies changed in prompt 36.
+- Rust 1.99.1 formatting, workspace Clippy with warnings denied and 248 locked workspace tests passed. All six separate FFmpeg tests passed. Verified every named test in the new contract sections against the source. Pending: Claude runs `scripts/check`, opens the stacked draft PRs and hands off for architect review. Device behavior, native timing, real-drum tuning and power-loss validation remain pending. To roll back this prompt, drop its documentation/evidence branch from the stack. Block J and Chain 4 end here.
