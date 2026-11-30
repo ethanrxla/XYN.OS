@@ -14,9 +14,35 @@ const MIN_CORRELATION_CONFIDENCE: f64 = 1e-6;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FixtureKind {
     Impulse,
+    /// A custom aperiodic timing fixture.
     Other,
+    /// Noise or another randomized timing fixture.
     Random,
+    /// An aperiodic fixture for nonlinear testing.
     Nonlinear,
+    Click,
+    Sweep,
+    /// A sine or other steady periodic tone.
+    SteadyTone,
+}
+
+enum LatencyMethod {
+    ImpulsePeak,
+    Correlation,
+    NotApplicable,
+}
+
+impl FixtureKind {
+    /// Choose the latency method in O(1) from fixture metadata.
+    fn latency_method(self) -> LatencyMethod {
+        match self {
+            Self::Impulse => LatencyMethod::ImpulsePeak,
+            Self::Click | Self::Sweep | Self::Other | Self::Random | Self::Nonlinear => {
+                LatencyMethod::Correlation
+            }
+            Self::SteadyTone => LatencyMethod::NotApplicable,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -56,6 +82,7 @@ pub enum Error {
 #[serde(rename_all = "snake_case", tag = "status", content = "frames")]
 pub enum LatencyOutcome {
     Measured(u32),
+    NotApplicable,
     NoMatch,
     InsufficientCaptureCoverage,
     WorkLimitExceeded,
@@ -72,6 +99,9 @@ pub enum LatencyPolarity {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Latency {
     pub outcome: LatencyOutcome,
+    /// Explanation when latency is not applicable to the fixture kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
     pub measured_frames: Option<u32>,
     /// Polarity of a successful correlation fit, derived from its signed gain.
     pub polarity: Option<LatencyPolarity>,
@@ -126,9 +156,9 @@ pub struct Report {
 }
 
 /// Off-thread only. Sanity, impulse latency, tail and bypass are O(samples).
-/// Other latency measurements fit a gain and delay over the entire capture.
-/// The capture must include the full fixture plus `max_lag_frames` of output
-/// after the fixture. Bypass uses a separate output the same length as the input.
+/// Correlation fits a gain and delay over the entire capture. It needs the full
+/// fixture plus `max_lag_frames` of output after the fixture. Steady tones skip
+/// latency measurement. Bypass uses a separate output the same length as the input.
 pub fn measure(
     input: &[f32],
     output: &[f32],
@@ -152,19 +182,21 @@ pub fn measure(
         return Err(Error::InvalidThreshold);
     }
     let max_lag = settings.max_lag_frames as usize;
-    let (outcome, polarity, confidence) = if settings.kind == FixtureKind::Impulse {
-        let outcome = impulse_lag(input, output, channels, max_lag)
-            .map_or(LatencyOutcome::NoMatch, LatencyOutcome::Measured);
-        (outcome, None, None)
-    } else {
-        match correlation(input, output, channels, max_lag) {
+    let (outcome, polarity, confidence) = match settings.kind.latency_method() {
+        LatencyMethod::ImpulsePeak => {
+            let outcome = impulse_lag(input, output, channels, max_lag)
+                .map_or(LatencyOutcome::NoMatch, LatencyOutcome::Measured);
+            (outcome, None, None)
+        }
+        LatencyMethod::Correlation => match correlation(input, output, channels, max_lag) {
             Ok(fit) => (
                 LatencyOutcome::Measured(fit.lag),
                 Some(fit.polarity),
                 Some(fit.confidence),
             ),
             Err(outcome) => (outcome, None, None),
-        }
+        },
+        LatencyMethod::NotApplicable => (LatencyOutcome::NotApplicable, None, None),
     };
     let measured = match outcome {
         LatencyOutcome::Measured(frames) => Some(frames),
@@ -184,6 +216,7 @@ pub fn measure(
         seed: settings.seed,
         latency: Latency {
             outcome,
+            reason: (outcome == LatencyOutcome::NotApplicable).then_some("periodic fixture"),
             measured_frames: measured,
             polarity,
             confidence,
@@ -434,6 +467,7 @@ impl Report {
             "latency_outcome",
             match self.latency.outcome {
                 LatencyOutcome::Measured(_) => "measured",
+                LatencyOutcome::NotApplicable => "not_applicable",
                 LatencyOutcome::NoMatch => "no_match",
                 LatencyOutcome::WorkLimitExceeded => "work_limit_exceeded",
                 LatencyOutcome::Inconclusive => "inconclusive",
@@ -442,6 +476,9 @@ impl Report {
             .into(),
             "status",
         );
+        if let Some(reason) = self.latency.reason {
+            line("latency_reason", reason.into(), "text");
+        }
         line(
             "latency_reported",
             self.latency.reported_frames.to_string(),
