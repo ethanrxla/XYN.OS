@@ -428,27 +428,32 @@ def lit_material(name, token, metallic, roughness, specular=0.5, gain=1.0, round
     return mat
 
 
+# How each part is finished when it is lit. Every part is metal in its token colour: the slate goes to gunmetal
+# and the silver and gold lines are the most polished. The ground is matt and gives nothing back, so it stays as
+# black as its token.
+FINISH = {
+    "plate": dict(metallic=0.0, roughness=1.0, specular=0.0, round_edges=0),
+    "cuff": dict(metallic=1.0, roughness=0.5),
+    "hand": dict(metallic=1.0, roughness=0.45),
+    "line": dict(metallic=1.0, roughness=0.25),
+    "coin": dict(metallic=1.0, roughness=0.5),
+    "line-coin": dict(metallic=1.0, roughness=0.2),
+}
+
+
 def materials(view):
     if view == "flat":
         return {part: flat_colour(part, token) for part, token in TOKENS.items()}
-    # Every part is metal in its token colour: the slate goes to gunmetal and the silver and gold lines are the
-    # most polished. The ground is matt and gives nothing back, so it stays as black as its token.
-    return {
-        "plate": lit_material("plate", TOKENS["plate"], metallic=0.0, roughness=1.0, specular=0.0, round_edges=0),
-        "cuff": lit_material("cuff", TOKENS["cuff"], metallic=1.0, roughness=0.5),
-        "hand": lit_material("hand", TOKENS["hand"], metallic=1.0, roughness=0.45),
-        "line": lit_material("line", TOKENS["line"], metallic=1.0, roughness=0.25),
-        "coin": lit_material("coin", TOKENS["coin"], metallic=1.0, roughness=0.5),
-        "line-coin": lit_material("line-coin", TOKENS["line-coin"], metallic=1.0, roughness=0.2),
-    }
+    return {part: lit_material(part, token, **FINISH[part]) for part, token in TOKENS.items()}
 
 
 # ---- Scenes ----
 
-def build(view, data, scene):
+def build(view, data, scene, mats=None):
+    """Put the relief and its ground into the scene, in the materials of the view or in the ones given."""
     size = data["size"]
     parts, outlines, report = relief_parts(data)
-    mats = materials(view)
+    mats = mats or materials(view)
     ground(mats["plate"])
     dark = xyn.black("under the coins")
     for name, token, height, points, tris, under in parts:
@@ -505,15 +510,28 @@ def camera(scene, towards, round_, up, dist, lens, sharp, fstop):
     return cam
 
 
+WORLD = 0.004   # how bright the empty space round the scene is, in the colour of the interface's background
+
+
+def coin_tops(data):
+    """The middle of each coin, at the height a flat coin's face lies: back, middle, front."""
+    return [place(data["size"], coin["cx"], coin["cy"], LINE + COIN_THICK) for coin in data["coins"]]
+
+
+def lights(scene, data):
+    """The world's glow and the five lights. Returns the lights by name."""
+    xyn.world_light(scene, WORLD, xyn.colour("color.bg.base"))
+    made = {}
+    for name, round_, up, dist, watts, width, token in LIGHTS:
+        made[name] = xyn.area_light(name, from_side(round_, up, dist), watts, width, xyn.colour(token) if token else (1, 1, 1, 1))
+    xyn.aim(made["Warm"], coin_tops(data)[1])
+    return made
+
+
 def lit_view(scene, data, view):
     """The lights, and the camera for the view."""
-    size = data["size"]
-    back, middle, front = (place(size, coin["cx"], coin["cy"], LINE + COIN_THICK) for coin in data["coins"])
-    xyn.world_light(scene, 0.004, xyn.colour("color.bg.base"))
-    for name, round_, up, dist, watts, width, token in LIGHTS:
-        light = xyn.area_light(name, from_side(round_, up, dist), watts, width, xyn.colour(token) if token else (1, 1, 1, 1))
-        if name == "Warm":
-            xyn.aim(light, middle)
+    back, middle, front = coin_tops(data)
+    lights(scene, data)
     if view == "close":
         between = tuple((a + b) / 2 for a, b in zip(middle, front))
         camera(scene, towards=between, round_=-18, up=27, dist=11.5, lens=85, sharp=between, fstop=0.3)

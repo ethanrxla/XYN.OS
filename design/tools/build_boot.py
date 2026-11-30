@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Put the Xyn.OS boot sequence together from its 3D frames, and make a preview clip and a storyboard of it.
+
+    blender --background --python design/blender/boot_sequence.py -- --out build/design/boot --width 1280 --samples 32
+    python3 design/tools/build_boot.py build/design/boot
+
+The sequence, with the lengths design/boot/sequence.json gives:
+
+  print     Steps of the channel rack fall down the frame in columns, silver and gold by turns of four as in
+            the rack. Where the head of a column passes, that cell of the founder's drawing is printed: its
+            lines first, then the hand, the cuff and the coins fill in.
+  rise      The 3D frames. The flat drawing turns to metal and the camera comes down.
+  loop      The 3D frames. It turns in the light for as long as the boot takes. The preview plays it twice.
+  settle    The rise played backwards: it lies down flat again.
+  resolve   The steps fall once more and print the Xyn.OS logo over the drawing. The logo's amber dot lights last.
+
+A row of sixteen steps along the bottom is the progress of the boot. It fills from the left, and the sixteenth
+step lights together with the logo's dot.
+
+The flat phases are made here from two of the 3D frames (the first frame of the rise, and that frame with only
+the lines), so the picture does not change by a single pixel where a flat phase meets a 3D one.
+
+Writes boot_preview.mp4 (needs ffmpeg) and boot_storyboard.jpg into the folder of the frames, or to --clip and
+--storyboard. Needs Pillow, numpy and CairoSVG.
+"""
+import argparse
+import io
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import cairosvg
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+REPO = Path(__file__).resolve().parents[2]
+SPEC = REPO / "design" / "boot" / "sequence.json"
+TOKENS = REPO / "design" / "tokens" / "xyn.tokens.json"
+LOGO = REPO / "design" / "brand" / "xyn-os-on-dark.svg"
+STEPS = REPO / "design" / "assets" / "skin" / "steps@3x.png"
+FONT = REPO / "design" / "preview" / "fonts" / "BarlowSemiCondensed-600.woff2"
+GROUND = "color.bg.well"    # the plate under the relief, and the colour the logo stands on
+
+# The falling steps. The frame is a grid of cells, each one a step of the rack in its pitch (14 wide in 18, 24
+# high in 28, corners of 4), so 80 across a 16:9 frame makes 29 down.
+COLUMNS, ROWS = 80, 29
+STEP = dict(pitch=(18.0, 28.0), size=(14.0, 24.0), radius=4.0)
+# A cell's life, in frames after the head of its column prints it: lit, then soft, then dark, then fading out.
+LIT, SOFT, DARK, GONE = 1.0, 3.0, 6.0, 10.0
+# Each column starts up to `wait` frames late and falls between `slow` and `fast` rows a frame. Nothing is printed
+# in a phase's first frame, so the print opens on the bare ground and the resolve on the drawing lying flat.
+PRINT_FALL = dict(wait=14.0, slow=1.0, fast=1.6, salt=1)
+LOGO_FALL = dict(wait=8.0, slow=1.2, fast=1.8, salt=2)
+FILL = (44, 62)   # the frames of the print between which the hand, the cuff and the coins fill in
+DOT = (44, 52)    # the frames of the resolve between which the logo's dot lights
+
+# The storyboard: which frames, and what each one shows.
+BOARD = (
+    (("print", 16), "The drawing prints in, a column at a time"),
+    (("print", 34), "Its lines come first"),
+    (("print", 70), "Then the hand, the cuff and the coins fill in"),
+    (("rise", 28), "It turns to metal as the camera comes down"),
+    (("loop", 0), "It rests here, and the loop begins"),
+    (("loop", 40), "The light moves over it while the system starts"),
+    (("resolve", 16), "It lies flat again and the logo prints over it"),
+    (("resolve", 65), "The amber dot lights with the sixteenth step"),
+)
+
+
+def token(path):
+    node = json.loads(TOKENS.read_text(encoding="utf-8"))
+    for key in path.split("."):
+        node = node[key]
+    return node["$value"]
+
+
+def rgb(path):
+    code = token(path).lstrip("#")
+    return [int(code[i:i + 2], 16) for i in (0, 2, 4)]
+
+
+def smoother(x):
+    """0 to 1 as x goes 0 to 1, starting and ending at rest."""
+    x = min(max(x, 0.0), 1.0)
+    return x * x * x * (x * (x * 6 - 15) + 10)
+
+
+def scatter(i, salt):
+    """A number from 0 up to 1 for column i that looks random and is the same on every machine."""
+    x = (i * 374761393 + salt * 668265263) & 0xFFFFFFFF
+    x = ((x ^ (x >> 13)) * 1274126177) & 0xFFFFFFFF
+    return (x ^ (x >> 16)) / 4294967296
+
+
+def fall(wait, slow, fast, salt):
+    """The frame at which each cell is printed: its column's late start, and then one row after another."""
+    late = np.array([1 + wait * scatter(j, salt) for j in range(COLUMNS)])
+    speed = np.array([slow + (fast - slow) * scatter(j, salt + 100) for j in range(COLUMNS)])
+    return late[None, :] + np.arange(ROWS)[:, None] / speed[None, :]
+
+
+class Sequence:
+    """The boot sequence at the size of one folder of 3D frames."""
+
+    def __init__(self, folder, turns=2):
+        self.folder = Path(folder)
+        self.spec = json.loads(SPEC.read_text(encoding="utf-8"))
+        note = json.loads((self.folder / "frames.json").read_text(encoding="utf-8"))
+        self.width, self.height = note["width"], note["height"]
+        assert self.width * 9 == self.height * 16, f"the frames are {self.width} x {self.height}, which is not 16:9"
+        count = self.spec["phases"]
+        # The last cell is printed, and its step has faded, before the next thing happens.
+        last_print = 1 + PRINT_FALL["wait"] + (ROWS - 1) / PRINT_FALL["slow"]
+        last_logo = 1 + LOGO_FALL["wait"] + (ROWS - 1) / LOGO_FALL["slow"]
+        assert last_print <= FILL[0] and max(last_print + GONE, FILL[1]) < count["print"], "the print does not fit its phase"
+        assert last_logo + GONE <= DOT[0] and DOT[1] < count["resolve"], "the logo does not fit the resolve"
+        self.cues = [("print", n) for n in range(count["print"])]
+        self.cues += [("rise", n) for n in range(count["rise"])]
+        self.cues += [("loop", n) for _ in range(turns) for n in range(count["loop"])]
+        self.cues += [("settle", n) for n in range(count["rise"] + 1)]
+        self.cues += [("resolve", n) for n in range(count["resolve"])]
+        # The step that lights with the dot is the last; the others are spread evenly over everything before it.
+        last = self.cues.index(("resolve", DOT[0]))
+        steps = self.spec["steps"]["count"]
+        self.lights_at = [round(k * last / steps) for k in range(1, steps + 1)]
+        self.ground = np.array(rgb(GROUND), np.float32)
+        self.kept = {}
+        self._grid()
+        self._logo()
+        self.sheet = Image.open(STEPS).convert("RGBA")
+        self.rows = {}
+        self.print_fall, self.logo_fall = fall(**PRINT_FALL), fall(**LOGO_FALL)
+        # Columns take the rack's two colourings by turns of four: silver on slate, gold on bronze.
+        self.side = (np.arange(COLUMNS) // 4) % 2
+        self.palette = np.array([[self.ground, rgb(f"color.step.on{s}"), rgb(f"color.step.soft{s}"), rgb(f"color.step.off{s}")]
+                                 for s in "AB"], np.float32)
+
+    # ---- pictures ----
+
+    def shot(self, name):
+        """One of the 3D frames."""
+        path = self.folder / f"{name}.png"
+        if not path.exists():
+            sys.exit(f"{path} is missing: render it with design/blender/boot_sequence.py")
+        picture = np.asarray(Image.open(path).convert("RGB"))
+        assert picture.shape == (self.height, self.width, 3), f"{path} is not {self.width} x {self.height}"
+        return picture.astype(np.float32)
+
+    def keep(self, name):
+        if name not in self.kept:
+            self.kept[name] = self.shot(name)
+        return self.kept[name]
+
+    def _logo(self):
+        """The logo on the ground colour where the spec puts it, with and without its dot."""
+        place, text = self.spec["logo"], LOGO.read_text(encoding="utf-8")
+        plain, removed = re.subn(r'<path id="dot"[^>]*/>', "", text)
+        assert removed == 1, "the logo file does not have exactly one path with the id dot"
+        box = re.search(r'viewBox="([-\d.]+) ([-\d.]+) ([\d.]+) ([\d.]+)"', text)
+        wide, tall = float(box.group(3)), float(box.group(4))
+        fine = 4                                                    # drawn this many times larger, then averaged down
+        across = place["width"] * self.width
+        box = (place["middle"][0] * self.width - across / 2, place["middle"][1] * self.height - across * tall / wide / 2,
+               across, across * tall / wide)                        # left, top, width and height, in pixels of the frame
+        for name, svg in (("logo_plain", plain), ("logo_dotted", text)):
+            art = Image.open(io.BytesIO(cairosvg.svg2png(bytestring=svg.encode(), output_width=round(box[2] * fine),
+                                                         output_height=round(box[3] * fine))))
+            frame = Image.new("RGBA", (self.width * fine, self.height * fine), tuple(int(v) for v in self.ground) + (255,))
+            frame.alpha_composite(art.convert("RGBA"), (round(box[0] * fine), round(box[1] * fine)))
+            large = np.asarray(frame.convert("RGB"), np.float32)
+            setattr(self, name, large.reshape(self.height, fine, self.width, fine, 3).mean(axis=(1, 3)))
+
+    # ---- the falling steps ----
+
+    def _grid(self):
+        """For every pixel: the cell it lies in, and how much of it the step drawn in that cell covers."""
+        fine = 4
+        wide, tall = self.width / COLUMNS, self.height / ROWS
+        x = (np.arange(self.width * fine, dtype=np.float32) + 0.5) / fine
+        y = (np.arange(self.height * fine, dtype=np.float32) + 0.5) / fine
+        scale = wide / STEP["pitch"][0]
+        half = (STEP["size"][0] * scale / 2, STEP["size"][1] * tall / STEP["pitch"][1] / 2)
+        radius = STEP["radius"] * scale
+        # The distance outside a rounded box: beyond the straight sides, and round the corners.
+        out_x = np.maximum(np.abs(x - (np.floor(x / wide) + 0.5) * wide) - (half[0] - radius), 0)
+        out_y = np.maximum(np.abs(y - (np.floor(y / tall) + 0.5) * tall) - (half[1] - radius), 0)
+        inside = (out_y[:, None] ** 2 + out_x[None, :] ** 2) <= radius * radius
+        self.body = inside.reshape(self.height, fine, self.width, fine).mean(axis=(1, 3)).astype(np.float32)
+        self.cell_row = np.minimum((np.arange(self.height) + 0.5) / tall, ROWS - 1).astype(int)
+        self.cell_col = np.minimum((np.arange(self.width) + 0.5) / wide, COLUMNS - 1).astype(int)
+
+    def rain(self, frame, printed_at):
+        """The falling steps at one frame: for every pixel their colour, how solid they are there, and whether
+        the cell the pixel lies in has been printed yet."""
+        age = frame - printed_at
+        stage = (age >= 0).astype(int) + (age >= LIT) + (age >= SOFT)      # 0 not yet, 1 lit, 2 soft, 3 dark
+        solid = np.clip((GONE - age) / (GONE - DARK), 0, 1) * (age >= 0)
+        colour = self.palette[self.side[None, :], stage]
+        rows, cols = self.cell_row[:, None], self.cell_col[None, :]
+        return colour[rows, cols], (solid[rows, cols] * self.body)[..., None], (age >= 0)[rows, cols][..., None]
+
+    def printed(self, frame):
+        """A frame of the print: the drawing as far as the falling steps have printed it."""
+        lines, full = self.keep("lines"), self.keep("rise_000")
+        drawing = lines + (full - lines) * smoother((frame - FILL[0]) / (FILL[1] - FILL[0]))
+        colour, solid, shown = self.rain(frame, self.print_fall)
+        return np.where(shown, drawing, self.ground) * (1 - solid) + colour * solid
+
+    def resolved(self, frame):
+        """A frame of the resolve: the logo as far as the falling steps have printed it over the drawing."""
+        logo = self.logo_plain + (self.logo_dotted - self.logo_plain) * smoother((frame - DOT[0]) / (DOT[1] - DOT[0]))
+        colour, solid, shown = self.rain(frame, self.logo_fall)
+        return np.where(shown, logo, self.keep("rise_000")) * (1 - solid) + colour * solid
+
+    # ---- the row of steps ----
+
+    def lit(self, index):
+        """How many steps of the row are lit at a frame of the clip."""
+        return sum(1 for at in self.lights_at if at <= index)
+
+    def row(self, lit):
+        """The row with `lit` steps lit and the next one soft, as it is laid over a frame: (left, top, picture)."""
+        if lit not in self.rows:
+            meta = json.loads(STEPS.with_suffix(".json").read_text(encoding="utf-8"))
+            times, pad = meta["scale"], meta["padding"]
+            cell = (round(meta["cellWidth"] * times), round(meta["cellHeight"] * times))
+            count, gap, group = self.spec["steps"]["count"], float(token("size.step.gap").rstrip("px")), float(token("size.step.groupGap").rstrip("px"))
+            lefts = [k * (meta["stepWidth"] + gap) + (k // 4) * group for k in range(count)]
+            long = lefts[-1] + meta["stepWidth"]                                  # the row from its first step's edge to its last's
+            strip = Image.new("RGBA", (round((long + 2 * pad) * times), cell[1]), (0, 0, 0, 0))
+            for k in range(count):
+                state = ("on" if k < lit else "soft" if k == lit else "off") + "AB"[(k // 4) % 2]
+                at = meta["states"].index(state)
+                strip.alpha_composite(self.sheet.crop((at * cell[0], 0, (at + 1) * cell[0], cell[1])), (round(lefts[k] * times), 0))
+            place = self.spec["steps"]
+            scale = place["width"] * self.width / long                            # frame pixels to one pixel of the interface
+            size = (round((long + 2 * pad) * scale), round(meta["cellHeight"] * scale))
+            small = np.asarray(strip.resize(size, Image.LANCZOS)).astype(np.float32)
+            left = round(place["middle"][0] * self.width - size[0] / 2)
+            top = round(place["middle"][1] * self.height - size[1] / 2)
+            self.rows[lit] = (left, top, small[..., :3], small[..., 3:] / 255)
+        return self.rows[lit]
+
+    # ---- frames ----
+
+    def source(self, index):
+        """Which 3D frame a frame of the clip shows, or None for a frame that is drawn here."""
+        phase, n = self.cues[index]
+        if phase in ("rise", "loop"):
+            return f"{phase}_{n:03d}"
+        if phase == "settle":
+            rise = self.spec["phases"]["rise"]
+            return "loop_000" if n == 0 else f"rise_{rise - n:03d}"
+        return None
+
+    def picture(self, index):
+        """A frame of the clip before the row of steps is laid over it."""
+        phase, n = self.cues[index]
+        if phase == "print":
+            return self.printed(n)
+        if phase == "resolve":
+            return self.resolved(n)
+        return self.shot(self.source(index))
+
+    def frame(self, index):
+        """A frame of the clip, as bytes of red, green and blue."""
+        out = self.picture(index)
+        left, top, colour, cover = self.row(self.lit(index))
+        tall, wide = cover.shape[:2]
+        under = out[top:top + tall, left:left + wide]
+        out[top:top + tall, left:left + wide] = under * (1 - cover) + colour * cover
+        return np.clip(np.rint(out), 0, 255).astype(np.uint8)
+
+    def seconds(self, index):
+        return index / self.spec["fps"]
+
+
+def write_clip(sequence, path):
+    """The whole sequence as an H.264 clip. The colours are marked as BT.709 so that players do not guess."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        print("NOT MADE: there is no ffmpeg on the PATH, so no clip was written.")
+        return False
+    command = [ffmpeg, "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{sequence.width}x{sequence.height}",
+               "-r", str(sequence.spec["fps"]), "-i", "-", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+               "-c:v", "libx264", "-preset", "slow", "-crf", "17", "-colorspace", "bt709", "-color_primaries", "bt709",
+               "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart", str(path)]
+    encoder = subprocess.Popen(command, stdin=subprocess.PIPE)
+    for index in range(len(sequence.cues)):
+        encoder.stdin.write(sequence.frame(index).tobytes())
+    encoder.stdin.close()
+    if encoder.wait() != 0:
+        sys.exit("ffmpeg failed; the clip was not written")
+    return True
+
+
+def write_storyboard(sequence, path, tile=640):
+    """Eight frames of the sequence in two rows, each with its time and what it shows."""
+    try:
+        font = ImageFont.truetype(str(FONT), 22)
+    except OSError:
+        font = ImageFont.load_default(22)   # this Pillow cannot read the font file; the captions still say the same
+    columns, gap, band = 4, 10, 44
+    high = tile * 9 // 16
+    rows = -(-len(BOARD) // columns)
+    board = Image.new("RGB", (columns * tile + (columns + 1) * gap, rows * (high + band) + (rows + 1) * gap), tuple(rgb("color.bg.base")))
+    pen = ImageDraw.Draw(board)
+    for n, (cue, says) in enumerate(BOARD):
+        index = sequence.cues.index(cue)
+        left, top = gap + (n % columns) * (tile + gap), gap + (n // columns) * (high + band + gap)
+        board.paste(Image.fromarray(sequence.frame(index)).resize((tile, high), Image.LANCZOS), (left, top))
+        when = f"{sequence.seconds(index):.1f} s"
+        pen.text((left + 2, top + high + 9), when, font=font, fill=tuple(rgb("color.accent.base")))
+        pen.text((left + 2 + pen.textlength(when + "  ", font=font), top + high + 9), says, font=font, fill=tuple(rgb("color.text.secondary")))
+    board.save(path, quality=88)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("frames", type=Path, help="the folder design/blender/boot_sequence.py rendered into")
+    parser.add_argument("--clip", type=Path, help="where to write the clip (default: boot_preview.mp4 beside the frames)")
+    parser.add_argument("--storyboard", type=Path, help="where to write the storyboard (default: boot_storyboard.jpg beside the frames)")
+    parser.add_argument("--turns", type=int, default=2, help="how many times the clip plays the loop")
+    parser.add_argument("--no-clip", action="store_true", help="make the storyboard only")
+    args = parser.parse_args()
+    sequence = Sequence(args.frames, args.turns)
+    count, fps = len(sequence.cues), sequence.spec["fps"]
+    print(f"{count} frames of {sequence.width} x {sequence.height} at {fps} a second: {count / fps:.1f} seconds")
+    storyboard = args.storyboard or args.frames / "boot_storyboard.jpg"
+    write_storyboard(sequence, storyboard)
+    print(f"wrote {storyboard}")
+    if not args.no_clip:
+        clip = args.clip or args.frames / "boot_preview.mp4"
+        if write_clip(sequence, clip):
+            print(f"wrote {clip}")
+
+
+if __name__ == "__main__":
+    main()
