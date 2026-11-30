@@ -146,3 +146,54 @@ open in source frames. Envelope fields are `attackMs`, `holdMs`,
 `voiceCount`, `interpolation` (`cubicHermite` or `linear`),
 `declickMs`, and `fadeIn` and `fadeOut`. The latter use ordinary
 clip fade settings at the programme boundaries.
+
+### Range, tail and stems
+
+```sh
+xyn-render plan.json loop.wav --format 32 --range 48000:96000
+xyn-render plan.json export --format 32 --stems drums,bass \
+  --range 48000:96000 --tail until-silent --tail-hold-frames 2400
+```
+
+`--range START:END` selects a half-open range of render frames at the
+plan rate, including the renderer's existing latency alignment.
+Processing starts at frame zero so automation, inserts and compensation
+have the same state as a full render. At the plan rate, a cut float
+export contains the same samples as the corresponding full render.
+Resampling and integer quantization operate on the selected material.
+
+The default `--tail cut` stops at the end of the range.
+`--tail until-silent` stops feeding local sources at the corresponding
+programme boundary and drains the graph. It includes the frame on
+which both master channels have stayed strictly below the threshold
+for the full hold, or stops at the cap. Defaults are -60 dBFS, 250 ms
+hold and a ten-second cap. Override them with
+`--tail-threshold-db`, `--tail-hold-frames` and `--tail-max-frames`.
+Tail decisions use the plan-rate mix. Each report gives `tailFrames`
+in output-rate frames.
+
+With `--stems`, the output is a directory containing `mix.wav`,
+one WAV per selected track or bus, and a metering report for each.
+Use `--stem ID` to select a literal ID containing a comma. File names
+percent-encode bytes outside ASCII letters, digits, underscores and
+hyphens. `mix.wav` is reserved.
+
+A stem taps the track after inserts, fader and pan, aligns it to the
+master PDC and applies the linear master inserts, fader and pan.
+Complete selections of independent direct post-fader master inputs
+sum to the mix within floating-point rounding. Selecting a bus and
+its upstream track includes both taps. Pre-fader sends and partial
+selections contribute to the mix separately. Float export preserves
+that summation most closely. Integer outputs are dithered independently.
+
+The renderer stages a stem set privately and renames the complete
+directory under the publication lock. A failed encode, clipping
+rejection or path conflict leaves any existing bundle intact.
+Successful reports carry an `ownership` marker with
+`kind: "xyn-render.output"`, `schemaVersion: 1` and the WAV's
+`wavSha256`. Replacement requires matching markers and hashes for
+every existing file. This preserves unmarked legacy pairs,
+unrelated files and edited WAVs. The rejection sidecar retains its
+separate `xyn-render.rejected` marker. Ordinary one-WAV exports keep
+their adjacent report and WAV-last publication under the lock. Stem
+bundle publication is atomic as a directory.

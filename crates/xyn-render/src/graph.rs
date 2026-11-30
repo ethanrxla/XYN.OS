@@ -9,6 +9,29 @@ use crate::{Error, Frame, Processor, RenderPlan, Renderer, Source, Tap, Track, a
 pub(crate) struct Taps {
     pub(crate) pre: Frame,
     pub(crate) post: Frame,
+    gain: f32,
+    balance: Frame,
+}
+
+#[derive(Debug)]
+pub(crate) struct Stem {
+    index: usize,
+    delay: DelayLine,
+    inserts: Vec<Box<dyn Processor>>,
+    pub(crate) block: Vec<Frame>,
+}
+
+impl Stem {
+    pub(crate) fn capture(&mut self, offset: usize, taps: &[Taps], master: Taps) {
+        let mut frame = self.delay.push(taps[self.index].post);
+        for insert in &mut self.inserts {
+            frame = insert.process(frame);
+        }
+        self.block[offset] = [
+            (frame[0] * master.gain) * master.balance[0],
+            (frame[1] * master.gain) * master.balance[1],
+        ];
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -43,8 +66,8 @@ pub(crate) struct Node {
 
 impl Node {
     /// O(inputs + inserts + active clips + newly reached automation points).
-    pub(crate) fn process(&mut self, frame: usize, taps: &[Taps]) -> Taps {
-        let local = if self.play_local {
+    pub(crate) fn process(&mut self, frame: usize, playing: bool, taps: &[Taps]) -> Taps {
+        let local = if self.play_local && playing {
             match &mut self.instrument {
                 Some(instrument) => instrument.sample(frame),
                 None => self.clips.sample(frame),
@@ -70,17 +93,27 @@ impl Node {
         let program_frame = frame.saturating_sub(self.latency);
         let gain = self.gain.sample(program_frame);
         let mut post = mixed.map(|sample| sample * gain);
+        let mut balance = [1.0; 2];
         if let Some(pan) = &mut self.pan {
             let pan = pan.sample(program_frame);
             let scale = pan.abs() + self.centre_scale * (1.0 - pan.abs());
-            post[0] *= ((1.0 - pan) * 0.5).sqrt() * scale;
-            post[1] *= ((1.0 + pan) * 0.5).sqrt() * scale;
+            balance = [
+                ((1.0 - pan) * 0.5).sqrt() * scale,
+                ((1.0 + pan) * 0.5).sqrt() * scale,
+            ];
+            post[0] *= balance[0];
+            post[1] *= balance[1];
         }
-        Taps { pre: mixed, post }
+        Taps {
+            pre: mixed,
+            post,
+            gain,
+            balance,
+        }
     }
 }
 
-pub(crate) fn prepare(plan: RenderPlan) -> Result<Renderer, Error> {
+pub(crate) fn prepare(plan: RenderPlan, stem_ids: &[String]) -> Result<Renderer, Error> {
     if plan.sample_rate == 0 || !(1..=8192).contains(&plan.block_size) {
         return Err(Error::InvalidPlan(
             "sample rate must be positive and block size must be 1–8192",
@@ -174,6 +207,25 @@ pub(crate) fn prepare(plan: RenderPlan) -> Result<Renderer, Error> {
         }
     }
 
+    let mut seen = std::collections::BTreeSet::new();
+    let mut stem_indices = Vec::with_capacity(stem_ids.len());
+    for id in stem_ids {
+        let index = *ids
+            .get(id.as_str())
+            .filter(|&&index| index != master)
+            .ok_or_else(|| Error::InvalidTrack {
+                id: id.clone(),
+                reason: "stem must select a non-master track or bus",
+            })?;
+        if !seen.insert(index) {
+            return Err(Error::InvalidTrack {
+                id: id.clone(),
+                reason: "duplicate stem selection",
+            });
+        }
+        stem_indices.push(index);
+    }
+
     let order = graph_order(&tracks, &outgoing)?;
     let solos = Solo::new(&tracks, &outgoing, &order);
     let mut latencies = vec![0; tracks.len()];
@@ -187,6 +239,25 @@ pub(crate) fn prepare(plan: RenderPlan) -> Result<Renderer, Error> {
                 .ok_or_else(|| Error::LatencyOverflow(track.id.clone()))?;
         }
         latencies[index] = latency;
+    }
+
+    let mut stems = Vec::with_capacity(stem_indices.len());
+    let master_input_latency = input_latency(&incoming[master], &latencies);
+    for index in stem_indices {
+        let mut inserts = Vec::with_capacity(tracks[master].inserts.len());
+        for insert in &tracks[master].inserts {
+            let mut replica = insert.stem_copy().ok_or(Error::InvalidPlan(
+                "master insert does not support linear stem export",
+            ))?;
+            replica.prepare(sample_rate)?;
+            inserts.push(replica);
+        }
+        stems.push(Stem {
+            index,
+            delay: DelayLine::new(master_input_latency - latencies[index])?,
+            inserts,
+            block: vec![[0.0; 2]; block_size],
+        });
     }
 
     let count = tracks.len();
@@ -227,13 +298,17 @@ pub(crate) fn prepare(plan: RenderPlan) -> Result<Renderer, Error> {
     Ok(Renderer {
         sample_rate,
         length_frames,
+        programme_frames: length_frames,
         position: 0,
+        program_end: length_frames,
+        last_block: 0,
         master,
         latency: latencies[master],
         order,
         nodes,
         taps: vec![Taps::default(); count],
         block: vec![[0.0; 2]; block_size],
+        stems,
     })
 }
 

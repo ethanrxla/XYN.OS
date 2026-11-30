@@ -15,6 +15,12 @@ pub trait Processor: Debug {
         0
     }
 
+    /// A fresh instance when a processor is linear and its transform
+    /// can be applied independently to each stem. Default is unsupported.
+    fn stem_copy(&self) -> Option<Box<dyn Processor>> {
+        None
+    }
+
     fn process(&mut self, input: Frame) -> Frame;
 }
 
@@ -29,6 +35,10 @@ impl Processor for Gain {
         Ok(())
     }
 
+    fn stem_copy(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Self(self.0)))
+    }
+
     fn process(&mut self, input: Frame) -> Frame {
         input.map(|sample| sample * self.0)
     }
@@ -38,6 +48,10 @@ impl Processor for Gain {
 pub struct Polarity;
 
 impl Processor for Polarity {
+    fn stem_copy(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Self))
+    }
+
     fn process(&mut self, input: Frame) -> Frame {
         input.map(|sample| -sample)
     }
@@ -66,6 +80,10 @@ impl Processor for Delay {
 
     fn latency_samples(&self) -> usize {
         self.samples
+    }
+
+    fn stem_copy(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Self::new(self.samples)))
     }
 
     fn process(&mut self, input: Frame) -> Frame {

@@ -1,6 +1,6 @@
 mod export;
 
-use std::{env, error::Error, ffi::OsString, path::PathBuf, process::ExitCode};
+use std::{env, error::Error, ffi::OsString, ops::Range, path::PathBuf, process::ExitCode};
 
 use xyn_media::WavEncoding;
 
@@ -12,10 +12,23 @@ struct Options {
     encoding: WavEncoding,
     rate: Option<u32>,
     allow_clip: bool,
+    selection: ExportSelection,
 }
 
-const USAGE: &str =
-    "Usage: xyn-render plan.json out.wav [--format 16|24|32] [--rate HZ] [--allow-clip]";
+#[derive(Default)]
+struct ExportSelection {
+    range: Option<Range<usize>>,
+    tail: bool,
+    tail_threshold_db: Option<f32>,
+    tail_hold: Option<usize>,
+    tail_max: Option<usize>,
+    stems: Vec<String>,
+}
+
+const USAGE: &str = "Usage: xyn-render plan.json out.wav [--format 16|24|32] [--rate HZ] [--allow-clip]\n\
+    [--range START:END] [--tail cut|until-silent] [--tail-threshold-db DB]\n\
+    [--tail-hold-frames N] [--tail-max-frames N] [--stems ID,ID,...] [--stem ID]\n\
+    With --stems, use a bundle directory as the output.";
 
 fn argument(value: Option<OsString>) -> Result<String> {
     value
@@ -32,6 +45,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
         encoding: WavEncoding::Int24,
         rate: None,
         allow_clip: false,
+        selection: ExportSelection::default(),
     };
     while let Some(flag) = args.next() {
         match flag.to_str() {
@@ -45,6 +59,38 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             Some("--rate") => options.rate = Some(argument(args.next())?.parse()?),
             Some("--allow-clip") => options.allow_clip = true,
+            Some("--range") => {
+                let span = argument(args.next())?;
+                let (start, end) = span.split_once(':').ok_or("range must be START:END")?;
+                options.selection.range = Some(start.parse()?..end.parse()?);
+            }
+            Some("--tail") => {
+                options.selection.tail = match argument(args.next())?.as_str() {
+                    "cut" => false,
+                    "until-silent" => true,
+                    _ => return Err("tail must be cut or until-silent".into()),
+                };
+            }
+            Some("--tail-threshold-db") => {
+                options.selection.tail_threshold_db = Some(argument(args.next())?.parse()?)
+            }
+            Some("--tail-hold-frames") => {
+                options.selection.tail_hold = Some(argument(args.next())?.parse()?)
+            }
+            Some("--tail-max-frames") => {
+                options.selection.tail_max = Some(argument(args.next())?.parse()?)
+            }
+            Some("--stem") => options.selection.stems.push(argument(args.next())?),
+            Some("--stems") => {
+                let list = argument(args.next())?;
+                if list.split(',').any(str::is_empty) {
+                    return Err("stems must list nonempty track or bus IDs".into());
+                }
+                options
+                    .selection
+                    .stems
+                    .extend(list.split(',').map(str::to_owned));
+            }
             _ => return Err(format!("unknown option {flag:?}").into()),
         }
     }

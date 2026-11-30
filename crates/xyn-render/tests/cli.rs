@@ -475,3 +475,175 @@ fn old_v1_plan_still_renders_the_same_float_samples() {
     ok(fixture.command(&["--format", "32"]));
     assert_eq!(render_pcm(&fixture.output), fixture.pcm);
 }
+
+#[test]
+fn loop_region_matches_full_float_render_and_reports_its_tail() {
+    let fixture = Fixture::new(3100, 0.25);
+    ok(fixture.command(&["--format", "32"]));
+    let full = render_pcm(&fixture.output);
+    ok(fixture.command(&["--format", "32", "--range", "312:2365"]));
+    assert_eq!(render_pcm(&fixture.output), full[624..4730]);
+    assert_eq!(fixture.report()["tailFrames"], 0);
+
+    ok(fixture.command(&[
+        "--format",
+        "32",
+        "--range",
+        "312:2365",
+        "--tail",
+        "until-silent",
+        "--tail-hold-frames",
+        "7",
+        "--tail-max-frames",
+        "12",
+    ]));
+    let with_tail = render_pcm(&fixture.output);
+    assert_eq!(&with_tail[..4106], &full[624..4730]);
+    assert_eq!(&with_tail[4106..], &[0.0; 14]);
+    assert_eq!(fixture.report()["tailFrames"], 7);
+    assert_eq!(fixture.report()["lengthFrames"], 2060);
+}
+
+fn stem_fixture() -> Fixture {
+    let fixture = Fixture::new(256, 0.1);
+    let hash = generate_kick(&fixture, RATE);
+    fixture.set_document(json!({
+        "schemaVersion":1, "sampleRate":RATE, "lengthFrames":384, "blockSize":31,
+        "sources":{"kick":{"path":"source.wav","sha256":hash}},
+        "tracks":[
+            {"id":"a","kind":"bus","pan":0.25,"gain":0.5,
+             "clips":[{"source":"kick","timelineStart":0,"length":256}]},
+            {"id":"bus/b","kind":"bus","gain":0.7,"inserts":[{"kind":"delay","samples":13}],
+             "clips":[{"source":"kick","timelineStart":0,"length":256}]}
+        ],
+        "master":{"gain":0.75,"pan":-0.2,"inserts":[{"kind":"delay","samples":7},{"kind":"gain","gain":0.8}]}
+    }));
+    fixture
+}
+
+fn directory_bytes(path: &Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
+    fs::read_dir(path)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), fs::read(entry.path()).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn aligned_post_fader_stems_sum_to_the_mix_with_master_processing() {
+    let mut fixture = stem_fixture();
+    ok(fixture.command(&["--format", "32"]));
+    let standalone = fs::read(&fixture.output).unwrap();
+    fixture.output = fixture.temp.path().join("bundle");
+    ok(fixture.command(&["--format", "32", "--stems", "a,bus/b"]));
+
+    let mix = fixture.output.join("mix.wav");
+    assert_eq!(fs::read(&mix).unwrap(), standalone);
+    let outputs = ["mix.wav", "a.wav", "bus%2Fb.wav"].map(|name| {
+        let pcm = render_pcm(&fixture.output.join(name));
+        assert_eq!(pcm.len(), 768);
+        let first = pcm
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .position(|frame| *frame != [0.0; 2]);
+        assert_eq!(first, Some(20));
+        let report: Value =
+            serde_json::from_slice(&fs::read(fixture.output.join(format!("{name}.json"))).unwrap())
+                .unwrap();
+        assert_eq!(report["lengthFrames"], 384);
+        assert_eq!(
+            report["ownership"]["wavSha256"],
+            hash_file(fixture.output.join(name)).unwrap().to_string()
+        );
+        pcm
+    });
+    assert!(
+        outputs[0]
+            .iter()
+            .zip(&outputs[1])
+            .zip(&outputs[2])
+            .all(|((&mix, &a), &b)| (mix - (a + b)).abs() <= 1e-6)
+    );
+    let before = directory_bytes(&fixture.output);
+    ok(fixture.command(&["--format", "32", "--stems", "a,bus/b"]));
+    assert_eq!(directory_bytes(&fixture.output), before);
+}
+
+#[test]
+fn any_unrelated_bundle_file_or_tampered_wav_refuses_the_whole_export() {
+    let mut fixture = stem_fixture();
+    fixture.output = fixture.temp.path().join("bundle");
+    ok(fixture.command(&["--format", "32", "--stems", "a,bus/b"]));
+    let unrelated = fixture.output.join("notes.txt");
+    fs::write(&unrelated, b"unrelated notes").unwrap();
+    let before = directory_bytes(&fixture.output);
+    fails(
+        fixture.command(&["--format", "32", "--stems", "a,bus/b"]),
+        "path conflict",
+    );
+    assert_eq!(directory_bytes(&fixture.output), before);
+    fs::remove_file(unrelated).unwrap();
+
+    fs::write(fixture.output.join("a.wav"), b"unrelated replacement").unwrap();
+    let before = directory_bytes(&fixture.output);
+    fails(
+        fixture.command(&["--format", "32", "--stems", "a,bus/b"]),
+        "path conflict",
+    );
+    assert_eq!(directory_bytes(&fixture.output), before);
+}
+
+#[test]
+fn a_bundle_name_that_contains_an_input_or_collides_with_mix_is_refused() {
+    let mut fixture = stem_fixture();
+    fixture.output = fixture.plan.parent().unwrap().to_path_buf();
+    let before = directory_bytes(&fixture.output);
+    fails(
+        fixture.command(&["--stems", "a"]),
+        "collides with a render input",
+    );
+    assert_eq!(directory_bytes(&fixture.output), before);
+    fixture.output = fixture.temp.path().join("bundle");
+    let mut plan: Value = serde_json::from_slice(&fs::read(&fixture.plan).unwrap()).unwrap();
+    plan["tracks"][0]["id"] = json!("mix");
+    fixture.set_document(plan);
+    fails(
+        fixture.command(&["--stems", "mix"]),
+        "stem filename path conflict",
+    );
+    assert!(!fixture.output.exists());
+}
+
+#[test]
+fn clipping_a_stem_after_rendering_the_mix_preserves_the_prior_bundle() {
+    let mut fixture = stem_fixture();
+    fixture.output = fixture.temp.path().join("bundle");
+    ok(fixture.command(&["--format", "32", "--stems", "a,bus/b"]));
+    let before = directory_bytes(&fixture.output);
+    let mut plan: Value = serde_json::from_slice(&fs::read(&fixture.plan).unwrap()).unwrap();
+    plan["tracks"][0]["pan"] = Value::Null;
+    plan["tracks"][0]["gain"] = json!(8.0);
+    plan["tracks"][1]["gain"] = json!(8.0);
+    plan["tracks"][0]["inserts"] = json!([{"kind":"polarity"}]);
+    fixture.set_document(plan);
+    fails(
+        fixture.command(&["--format", "32", "--stems", "a,bus/b"]),
+        "render clipped in a.wav",
+    );
+    assert_eq!(directory_bytes(&fixture.output), before);
+}
+
+#[test]
+fn unrelated_single_output_is_preserved_without_creating_a_report() {
+    let fixture = Fixture::new(1000, 0.125);
+    fs::write(&fixture.output, b"earlier work from another application").unwrap();
+    fails(fixture.command(&[]), "path conflict");
+    assert_eq!(
+        fs::read(&fixture.output).unwrap(),
+        b"earlier work from another application"
+    );
+    assert!(!fixture.report_path().exists());
+}

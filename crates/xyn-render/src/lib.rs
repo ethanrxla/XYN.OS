@@ -177,7 +177,14 @@ impl RenderPlan {
     /// a track, A automation points, P inserts, D total delay storage, and
     /// B block size. Custom processor setup costs are additional.
     pub fn prepare(self) -> Result<Renderer, Error> {
-        graph::prepare(self)
+        graph::prepare(self, &[])
+    }
+
+    /// Prepare selected tracks' post-fader taps with master latency,
+    /// linear inserts and fader applied. Setup adds O(stems × (block
+    /// size + master inserts + compensated delay storage)).
+    pub fn prepare_stems(self, tracks: &[String]) -> Result<Renderer, Error> {
+        graph::prepare(self, tracks)
     }
 }
 
@@ -185,13 +192,17 @@ impl RenderPlan {
 pub struct Renderer {
     sample_rate: u32,
     length_frames: usize,
+    programme_frames: usize,
     position: usize,
+    program_end: usize,
+    last_block: usize,
     master: usize,
     latency: usize,
     order: Vec<usize>,
     nodes: Vec<graph::Node>,
     taps: Vec<graph::Taps>,
     block: Vec<Frame>,
+    stems: Vec<graph::Stem>,
 }
 
 impl Renderer {
@@ -208,6 +219,31 @@ impl Renderer {
         self.latency
     }
 
+    /// Configure a tail before rendering. End uses the same frame coordinates
+    /// as the original mix, including initial compensated latency. Local
+    /// inputs stop at the corresponding programme boundary. Existing insert
+    /// state and PDC continue to run for up to max_tail frames.
+    pub fn extend_with_silence(&mut self, end: usize, max_tail: usize) -> Result<(), Error> {
+        if self.position != 0 || end > self.programme_frames {
+            return Err(Error::InvalidPlan("invalid tail extent"));
+        }
+        self.length_frames = end
+            .checked_add(max_tail)
+            .ok_or(Error::InvalidPlan("tail length overflows"))?;
+        self.program_end = end.saturating_sub(self.latency);
+        Ok(())
+    }
+
+    /// Last master block, without advancing the renderer.
+    pub fn current_block(&self) -> &[Frame] {
+        &self.block[..self.last_block]
+    }
+
+    /// Aligned stem block in the order passed to prepare_stems.
+    pub fn stem_block(&self, stem: usize) -> Option<&[Frame]> {
+        Some(&self.stems.get(stem)?.block[..self.last_block])
+    }
+
     /// Return the next block, or an empty slice at end. The configured render
     /// length includes latency. Work is O(F * (N + E + P) + K + A), where F is
     /// returned frames, K counts active-clip visits and starts in this block,
@@ -218,11 +254,17 @@ impl Renderer {
         for (offset, sample) in self.block[..count].iter_mut().enumerate() {
             let frame = self.position + offset;
             for &node in &self.order {
-                self.taps[node] = self.nodes[node].process(frame, &self.taps);
+                self.taps[node] =
+                    self.nodes[node].process(frame, frame < self.program_end, &self.taps);
             }
-            *sample = self.taps[self.master].post;
+            let master = self.taps[self.master];
+            *sample = master.post;
+            for stem in &mut self.stems {
+                stem.capture(offset, &self.taps, master);
+            }
         }
         self.position += count;
+        self.last_block = count;
         &self.block[..count]
     }
 }
