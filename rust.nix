@@ -8,6 +8,7 @@
   clippy,
   rustfmt,
   stdenv,
+  cargo-about,
 }:
 let
   # Only Rust inputs, so Nix-only or doc changes don't rebuild the workspace.
@@ -62,6 +63,30 @@ in
     cargoTestFlags = [ "--workspace" ];
     meta.description = "XynOS Rust workspace";
     meta.license = lib.licenses.agpl3Plus;
+  };
+
+  # Third-party notices for every crate compiled into XynOS (licensing/, CREDITS.md). Fails if a
+  # crate's licence isn't accepted in licensing/about.toml, so new licences get reviewed first.
+  notices = stdenv.mkDerivation {
+    name = "xyn-rust-third-party-notices";
+    src = checkedSrc;
+    inherit cargoDeps;
+    nativeBuildInputs = [
+      rustPlatform.cargoSetupHook
+      cargo
+      cargo-about
+    ];
+    buildPhase = ''
+      runHook preBuild
+      cargo about generate --frozen \
+        --config ${./licensing/about.toml} \
+        --output-file THIRD-PARTY-RUST.md \
+        ${./licensing/about.hbs}
+      runHook postBuild
+    '';
+    installPhase = ''
+      install -Dm644 THIRD-PARTY-RUST.md $out/THIRD-PARTY-RUST.md
+    '';
   };
 
   fmt = cargoCheck "fmt" [ rustfmt ] "cargo fmt --all -- --check";
