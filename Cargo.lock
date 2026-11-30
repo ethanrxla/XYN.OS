@@ -1314,6 +1314,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "xyn-daemon"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "xyn-control",
+ "xyn-protocol",
+]
+
+[[package]]
 name = "xyn-media"
 version = "0.0.0"
 dependencies = [

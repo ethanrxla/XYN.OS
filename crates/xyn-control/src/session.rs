@@ -20,7 +20,7 @@ use crate::manifests::Manifests;
 use crate::project::{MAX_LABEL_CHARS, Project, error};
 use crate::storage::{ProjectFileAccess, ProjectStore, validate_path};
 
-const MAX_ERROR_MESSAGE_BYTES: usize = 512;
+pub(crate) const MAX_ERROR_MESSAGE_BYTES: usize = 512;
 const MAX_PREVIEW_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 const RECEIPTS: usize = 128;
 const MAX_RECEIPT_BYTES: usize = 8192;
@@ -179,6 +179,11 @@ impl<E: EngineControl> Session<E> {
     ) -> Result<(), Error> {
         self.manifests
             .register_build(manifest, installed_version, sha256)
+    }
+
+    /// The current revision, including engine-acknowledged transport changes.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn dispatch(&mut self, request: Request) -> Response {
