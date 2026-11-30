@@ -105,11 +105,13 @@ tool call before forwarding events as `notifications/message` with level
 `info` and logger `xyn.events`. Each bridge has one subscription. It forwards
 one event at a time, so a blocked output uses the native queue and resync rule.
 A native event read error ends the subscription and sends a terminal
-notification with level `error` and data code `EVENT_STREAM_ERROR`. A new
-subscription call replaces the previous filter and releases its native slot
-before retrying a subscriber-limit response. Stdio writes have a one-second
-deadline per JSON line. A failed write disables further output and stops
-the subscription so EOF can shut down the bridge.
+notification with level `error` and data code `EVENT_STREAM_ERROR`. A
+successful replacement closes the old feed before acknowledging the new
+filter. Validation errors keep the old feed. At the native subscriber cap,
+the bridge closes the old feed and retries for its slot. If that retry
+fails, the tool error states that the previous subscription was closed.
+Stdio writes have a one-second deadline per JSON line. A failed write stops further request dispatch and
+wakes the stdio reader even when stdin remains open.
 
 ### Connection capabilities
 
@@ -553,7 +555,8 @@ segment, in track UUID then time order. It copies the elapsed one-shot portion
 of each source into arrangement clips while preserving source offsets.
 Audio uses the asset, source bounds and anchored fades acknowledged at
 launch. Capture rounds the audio start up and the end down to whole
-source-rate samples. Pattern clips accept optional `offsetTicks` and
+source-rate samples. The source offset advances by whole source-rate
+samples elapsed since launch. Pattern clips accept optional `offsetTicks` and
 `lengthTicks` within the pattern. Capture is one reversible edit, subject
 to normal arrangement overlap rules, and journal replay stores its resolved
 placement commands. Work is O(transitions + captured clips × model validation).

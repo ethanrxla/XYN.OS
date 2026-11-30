@@ -543,6 +543,42 @@ fn mixed_capture_rounds_audio_inward_at_fractional_sample_boundaries() {
 }
 
 #[test]
+fn fractional_launch_capture_preserves_the_first_source_sample() {
+    const SOURCE: &str = "00000000-0000-4000-8000-000000000007";
+    for (source_length, since_tick, arrangement_start, source_skip) in
+        [(2000, 0, 23, 0), (1, 0, 23, 0), (2000, 2, 46, 22)]
+    {
+        let (dir, mut session) = audio_fixture("fractional-launch", 44_100);
+        apply(
+            &mut session,
+            "size",
+            "audioClip.trim",
+            json!({"clipId":SOURCE,"offsetSamples":150,"lengthSamples":source_length}),
+        );
+        apply(
+            &mut session,
+            "launch",
+            "session.launchScene",
+            json!({"sceneId":SECOND,"atTick":1,"quantum":"none"}),
+        );
+        apply(&mut session, "seek", "transport.seek", json!({"tick":100}));
+        apply(
+            &mut session,
+            "capture",
+            "session.capture",
+            json!({"sinceTick":since_tick,"clipIds":[CAPTURE]}),
+        );
+        let model = apply(&mut session, "project", "project.get", json!({}));
+        let clip = &model["audioClips"][CAPTURE];
+        assert_eq!(clip["startSample"], arrangement_start);
+        assert_eq!(clip["offsetSamples"], 150 + source_skip);
+        assert_eq!(clip["lengthSamples"], source_length - source_skip);
+        drop(session);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn capture_preserves_launched_fade_anchors_in_journal_and_after_trim() {
     const SOURCE: &str = "00000000-0000-4000-8000-000000000007";
     let (dir, mut session) = audio_fixture("fades", 48_000);

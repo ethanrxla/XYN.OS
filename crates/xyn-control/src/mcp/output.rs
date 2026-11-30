@@ -1,6 +1,9 @@
 use std::{
     io::{self, Write},
+    net::Shutdown,
     os::fd::AsFd,
+    os::unix::net::UnixStream,
+    sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -10,7 +13,53 @@ use rustix::{
     io::{Errno, write},
 };
 
+use serde_json::Value;
+
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(1);
+
+pub(super) struct Responses<W> {
+    writer: Mutex<Option<W>>,
+    wake_input: Option<UnixStream>,
+}
+
+impl<W: Write> Responses<W> {
+    pub(super) fn new(writer: W, wake_input: Option<UnixStream>) -> Self {
+        Self {
+            writer: Mutex::new(Some(writer)),
+            wake_input,
+        }
+    }
+
+    fn lock(&self) -> io::Result<MutexGuard<'_, Option<W>>> {
+        self.writer
+            .lock()
+            .map_err(|_| io::Error::other("MCP output lock poisoned"))
+    }
+
+    /// Admit a request only while output can still acknowledge it.
+    pub(super) fn require_open(&self) -> io::Result<()> {
+        self.lock()?
+            .as_ref()
+            .map(|_| ())
+            .ok_or(io::ErrorKind::BrokenPipe.into())
+    }
+
+    /// O(line bytes). Any partial write makes the output terminal.
+    pub(super) fn write(&self, response: &Value) -> io::Result<()> {
+        let mut line = serde_json::to_vec(response).map_err(io::Error::other)?;
+        line.push(b'\n');
+        let mut output = self.lock()?;
+        let writer = output.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        let result = writer.write_all(&line).and_then(|()| writer.flush());
+        if result.is_err() {
+            output.take();
+            if let Some(wake) = &self.wake_input {
+                let _ = wake.shutdown(Shutdown::Write);
+            }
+        }
+        result
+    }
+}
 
 pub(super) struct TimedOutput<F: AsFd> {
     fd: F,

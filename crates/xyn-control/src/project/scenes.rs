@@ -309,16 +309,16 @@ impl Project {
             }
             SessionTarget::AudioClip { .. } => {
                 let (clip, rate) = source.audio.as_ref().expect("acknowledged audio source");
-                let samples = |tick| {
-                    self.tempo_map
-                        .tick_to_sample(tick, *rate)
-                        .expect("validated asset rate")
-                };
-                let numerator =
-                    u128::from(self.tempo_map.time_numerator(start)) * u128::from(*rate);
-                let start_sample = numerator.div_ceil(u128::from(TICK_TIME_DENOMINATOR)) as u64;
-                let offset = start_sample - samples(launch);
-                let length = samples(end)
+                let rate = u128::from(*rate);
+                let denominator = u128::from(TICK_TIME_DENOMINATOR);
+                let time = |tick| u128::from(self.tempo_map.time_numerator(tick));
+                let start_time = time(start);
+                let start_sample = (start_time * rate).div_ceil(denominator) as u64;
+                let end_sample = (time(end) * rate / denominator) as u64;
+                // Source frames advance from launch, independently of the
+                // inward rounding used for the arrangement's absolute times.
+                let offset = ((start_time - time(launch)) * rate / denominator) as u64;
+                let length = end_sample
                     .saturating_sub(start_sample)
                     .min(clip.length_samples.saturating_sub(offset));
                 Ok((length != 0).then(|| {
