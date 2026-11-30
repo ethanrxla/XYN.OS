@@ -634,22 +634,27 @@ fn native_client_rejects_a_response_one_item_over_its_limit() {
     handle.join().unwrap();
 }
 
-#[test]
-fn mcp_exits_with_a_stalled_stdout_reader() {
+fn stall_mcp_stdout(
+    path: &Path,
+    listener: &std::os::unix::net::UnixListener,
+    session: &mut Session<MockEngine>,
+) -> (
+    std::process::Child,
+    std::process::ChildStdin,
+    BufReader<UnixStream>,
+    UnixStream,
+) {
     use std::os::fd::OwnedFd;
     use std::process::{Command as Process, Stdio};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    let dir = std::env::temp_dir().join(format!("xyn-mcp-stalled-{}", std::process::id()));
-    let listener = unix::LocalListener::bind(&dir).unwrap();
-    let path = listener.path().to_owned();
     let (output, stdout) = UnixStream::pair().unwrap();
     output
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
     let probe = stdout.try_clone().unwrap();
     let mut child = Process::new(env!("CARGO_BIN_EXE_xyn-control-mcp"))
-        .arg(&path)
+        .arg(path)
         .stdin(Stdio::piped())
         .stdout(Stdio::from(OwnedFd::from(stdout)))
         .spawn()
@@ -663,8 +668,7 @@ fn mcp_exits_with_a_stalled_stdout_reader() {
     ] {
         writeln!(input, "{message}").unwrap();
     }
-    let mut session = Session::new(MockEngine::default());
-    unix::serve_client(listener.accept().unwrap(), &mut session).unwrap();
+    unix::serve_client(listener.accept().unwrap().0, session).unwrap();
     for id in [1, 2] {
         let mut line = String::new();
         std::io::BufRead::read_line(&mut output, &mut line).unwrap();
@@ -706,20 +710,84 @@ fn mcp_exits_with_a_stalled_stdout_reader() {
         .unwrap(),
         0
     );
-    drop(input);
+    (child, input, output, probe)
+}
+
+fn wait_for_mcp_exit(mut child: std::process::Child) -> bool {
+    use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(3);
-    let exited = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status.success();
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            return true;
         }
         if Instant::now() >= deadline {
             child.kill().unwrap();
             child.wait().unwrap();
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn mcp_exits_with_a_stalled_stdout_reader() {
+    let dir = InputFiles::new();
+    let path = dir.0.join("mcp.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let mut session = Session::new(MockEngine::default());
+    let (child, input, _output, _probe) = stall_mcp_stdout(&path, &listener, &mut session);
+    drop(input);
+    assert!(
+        wait_for_mcp_exit(child),
+        "bridge hung waiting for the notification writer"
+    );
+}
+
+#[test]
+fn mcp_notification_timeout_stops_dispatch_with_stdin_open() {
+    use rustix::fs::{OFlags, fcntl_getfl};
+    use std::time::{Duration, Instant};
+
+    let dir = InputFiles::new();
+    let path = dir.0.join("mcp.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let mut session = Session::new(MockEngine::default());
+    let (mut child, mut input, _output, probe) = stall_mcp_stdout(&path, &listener, &mut session);
+
+    // The notification writer restores the descriptor flags when the write
+    // deadline expires. Leave both stdin and the stalled stdout reader open.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while fcntl_getfl(&probe).unwrap().contains(OFlags::NONBLOCK) {
+        assert!(
+            Instant::now() < deadline,
+            "notification write did not time out"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let idle_deadline = Instant::now() + Duration::from_secs(1);
+    let woke_idle_input = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() >= idle_deadline {
             break false;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    drop(listener);
-    std::fs::remove_dir(dir).unwrap();
-    assert!(exited, "bridge hung waiting for the notification writer");
+    let late =
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"xyn_project_undo"}});
+    if let Err(err) = writeln!(input, "{late}") {
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+    let exited = wait_for_mcp_exit(child);
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "a later edit reached the native service after stdout failed"
+    );
+    assert!(
+        woke_idle_input && exited,
+        "stdout failure did not wake idle stdin"
+    );
 }
