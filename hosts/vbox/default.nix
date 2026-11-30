@@ -24,6 +24,9 @@
   };
 
   xyn.desktop.autoLogin = true;
+  # Test guest: run the silent preview control service so `xyn` and `xyn-tui` have something to
+  # talk to until the engine adapter and daemon exist.
+  xyn.apps.previewService = true;
   # Disposable guest: let `passwd` changes survive reboot and activation (base default is immutable).
   users.mutableUsers = true;
   # Test guest only; SSH stays key-only. Change after first boot with `passwd`.
