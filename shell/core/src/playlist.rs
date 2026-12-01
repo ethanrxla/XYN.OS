@@ -11,8 +11,15 @@ use xyn_protocol::{TICKS_PER_BEAT, TempoMap};
 use crate::mixer::{Kind, Mixer, Strip};
 use crate::paint::{Anchor, Colour, Design, Face, Rect, Shape};
 
-/// The track header column.
-pub const HEAD: f32 = 196.0;
+/// The track header's columns, as the tokens size them (`size.trackHeader`): the tag, then INSERTS and SENDS.
+pub const TAG: f32 = 140.0;
+pub const INSERTS: f32 = 160.0;
+pub const SENDS: f32 = 80.0;
+/// The whole track header.
+pub const HEAD: f32 = TAG + INSERTS + SENDS;
+/// An insert or send slot's height (`size.trackSlot`), and the gap between slots.
+const SLOT: f32 = 16.0;
+const SLOT_GAP: f32 = 2.0;
 /// The bar numbers over the timeline.
 pub const RULER: f32 = 22.0;
 /// One track's row: the mockup's "small" row height.
@@ -69,6 +76,16 @@ impl Transport {
             0.0
         };
         self.position as f64 + run
+    }
+
+    /// The playhead as the mockup's counter writes it: bar, beat and tick in the beat, `001:01:000`, the bar and beat
+    /// counted from 1, with beats of `beat_ticks`.
+    pub fn clock(ticks: f64, beats_per_bar: u32, beat_ticks: u32) -> String {
+        let unit = u64::from(beat_ticks.max(1));
+        let ticks = ticks.max(0.0) as u64;
+        let (beats, rest) = (ticks / unit, ticks % unit);
+        let per = u64::from(beats_per_bar.max(1));
+        format!("{:03}:{:02}:{:03}", beats / per + 1, beats % per + 1, rest)
     }
 
     /// The playhead's place in bars and beats, counted from 1 as a DAW's counter shows it, with beats of
@@ -313,9 +330,13 @@ impl View {
     }
 }
 
-const LIGHT_AT: f32 = 34.0;
-const ARM_AT: f32 = 50.0;
+/// The middles of a header's light and arm key, across, and of its second line, down from the row's top.
+pub const LIGHT_AT: f32 = 21.0;
+pub const ARM_AT: f32 = 41.0;
+pub const KEYS_AT: f32 = 26.0;
 const DOT: f32 = 5.0;
+/// A small key on the header's second line, as `.btn.compact` (14 px).
+const KEY: f32 = 14.0;
 
 impl Arrangement {
     /// What is under a point of the view.
@@ -336,10 +357,11 @@ impl Arrangement {
             return (row == self.rows.len() && x < HEAD).then_some(Spot::Add);
         }
         let strip = self.rows[row];
-        let middle = row as f32 * ROW + ROW / 2.0;
+        let keys = row as f32 * ROW + KEYS_AT;
         if x < HEAD {
-            let near =
-                |at: f32| (x - at).abs() <= DOT + 3.0 && (down - (middle + 7.0)).abs() <= DOT + 3.0;
+            let near = |at: f32| {
+                (x - at).abs() <= KEY / 2.0 + 1.0 && (down - keys).abs() <= KEY / 2.0 + 1.0
+            };
             if near(LIGHT_AT) {
                 return Some(Spot::Light(strip));
             }
@@ -518,23 +540,8 @@ impl Arrangement {
                 let y = inner.1 + (1.0 - height) * (inner.3 - 4.0);
                 fill(&mut out, x, y, w, 4.0, 1.0, ink);
             }
-            if block.audio {
-                // A wave of the clip's own length; the file's samples are not read here.
-                let mut x = inner.0;
-                while x < inner.0 + inner.2 {
-                    let swing = ((x * 0.37).sin() * 0.5 + 0.5) * inner.3 * 0.8;
-                    fill(
-                        &mut out,
-                        x,
-                        inner.1 + (inner.3 - swing) / 2.0,
-                        1.0,
-                        swing.max(1.0),
-                        0.0,
-                        ink,
-                    );
-                    x += 2.0;
-                }
-            }
+            // An audio clip shows no wave yet: the session reports no peaks of the file, and the shell draws none it
+            // did not read.
         }
         // The ruler: bar numbers over the timeline.
         fill(
@@ -580,129 +587,371 @@ impl Arrangement {
                 colour: design.accent,
             });
         }
-        // The track headers, over everything that scrolls under them.
-        fill(&mut out, 0.0, 0.0, HEAD, view.height, 0.0, design.chassis);
-        text(
-            &mut out,
-            "TRACK",
-            Face::Label600,
-            10.0,
-            design.text_secondary,
-            (8.0, RULER / 2.0),
-            Anchor::Start,
-        );
-        fill(&mut out, 0.0, RULER - 1.0, HEAD, 1.0, 0.0, design.border);
+        // The track headers, over everything that scrolls under them: each is the track's strip laid along its row
+        // (docs/design/08-tracks.md), a tag in the track's colour, then its plug-ins and its sends.
+        self.headers(&mut out, mixer, view);
+        // Words are not cut at the view's edge by every renderer: a row half out of the view leaves its words out
+        // rather than write them over what lies below.
+        out.retain(|shape| match shape {
+            Shape::Text { at, size, .. } => at.1 + size * 0.6 <= view.height,
+            _ => true,
+        });
+        out
+    }
+}
+
+impl Arrangement {
+    fn headers(&self, out: &mut Vec<Shape>, mixer: &Mixer, view: View) {
+        let design = Design::get();
+        let strips = mixer.strips();
+        let mut pen = Pen { out, design };
+        pen.fill(0.0, 0.0, HEAD, view.height, 0.0, design.panel);
+        pen.fill(0.0, 0.0, HEAD, RULER, 0.0, design.chassis);
+        for (words, x) in [
+            ("TRACK", 8.0),
+            ("INSERTS", TAG + 6.0),
+            ("SENDS", TAG + INSERTS + 6.0),
+        ] {
+            pen.text(
+                words,
+                Face::Label600,
+                10.0,
+                design.text_secondary,
+                (x, RULER / 2.0),
+                Anchor::Start,
+            );
+        }
+        for x in [TAG, TAG + INSERTS] {
+            pen.fill(x, 0.0, 1.0, RULER, 0.0, design.border);
+        }
+        pen.fill(0.0, RULER - 1.0, HEAD, 1.0, 0.0, design.border);
         for (row, &index) in self.rows.iter().enumerate() {
             let top = RULER + row as f32 * ROW - view.top;
             if top + ROW < RULER || top > view.height {
                 continue;
             }
             let strip = &strips[index];
-            let tint = design.track(strip.look.colour);
             let selected = index == mixer.selected();
-            fill(
-                &mut out,
-                0.0,
-                top + 1.0,
-                HEAD - 2.0,
-                ROW - 2.0,
-                2.0,
-                if selected {
-                    design.hover
-                } else {
-                    design.raised
-                },
-            );
-            fill(&mut out, 0.0, top + 1.0, 4.0, ROW - 2.0, 0.0, tint);
-            fill(
-                &mut out,
-                9.0,
-                top + 4.0,
-                32.0,
-                14.0,
-                2.0,
-                if selected { design.select } else { design.well },
-            );
-            text(
-                &mut out,
-                &strip.look.number,
-                Face::Mono600,
-                10.0,
-                if selected {
-                    design.on_accent
-                } else {
-                    design.text
-                },
-                (25.0, top + 11.0),
-                Anchor::Middle,
-            );
-            text(
-                &mut out,
-                &strip.held.name,
-                Face::Label600,
-                12.0,
-                if strip.held.muted {
-                    design.text_muted
-                } else {
-                    design.text
-                },
-                (48.0, top + 11.0),
-                Anchor::Start,
-            );
-            let dots = top + ROW / 2.0 + 7.0;
-            out.push(Shape::Disc {
-                centre: (LIGHT_AT, dots),
-                radius: DOT - 1.0,
-                colour: if strip.held.muted {
-                    design.well
-                } else {
-                    design.play
-                },
-            });
-            if records(strip) {
-                out.push(Shape::Disc {
-                    centre: (ARM_AT, dots),
-                    radius: DOT - 1.0,
-                    colour: if strip.held.armed {
-                        design.record
-                    } else {
-                        design.record.dimmed(0.35)
-                    },
-                });
-            }
-            text(
-                &mut out,
-                &crate::mixer::db_text(strip.held.gain_db),
-                Face::Mono400,
-                9.0,
-                design.text_secondary,
-                (HEAD - 10.0, dots),
-                Anchor::End,
-            );
+            pen.row(strip, strips, top, selected);
         }
         let add = RULER + self.rows.len() as f32 * ROW - view.top;
         if add < view.height {
-            text(
-                &mut out,
-                "+  Add track",
+            pen.fill(8.0, add + 6.0, 16.0, 16.0, 3.0, design.control);
+            pen.text(
+                "+",
+                Face::Label700,
+                12.0,
+                design.text,
+                (16.0, add + 14.0),
+                Anchor::Middle,
+            );
+            pen.text(
+                "Add track",
                 Face::Label600,
                 12.0,
-                design.text_secondary,
-                (12.0, add + ADD / 2.0),
+                design.text,
+                (32.0, add + ADD / 2.0),
                 Anchor::Start,
             );
         }
-        fill(
-            &mut out,
-            HEAD - 1.0,
-            0.0,
-            1.0,
-            view.height,
-            0.0,
-            design.border,
-        );
-        out
+        pen.fill(HEAD - 1.0, 0.0, 1.0, view.height, 0.0, design.border);
     }
+}
+
+/// Draws a track header's parts into a list of shapes.
+struct Pen<'a> {
+    out: &'a mut Vec<Shape>,
+    design: &'a Design,
+}
+
+impl Pen<'_> {
+    fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, colour: Colour) {
+        if w > 0.0 && h > 0.0 {
+            self.out.push(Shape::Fill {
+                rect: Rect::new(x, y, w, h),
+                radius,
+                colour,
+            });
+        }
+    }
+
+    fn text(
+        &mut self,
+        words: &str,
+        face: Face,
+        size: f32,
+        colour: Colour,
+        at: (f32, f32),
+        anchor: Anchor,
+    ) {
+        self.out.push(Shape::Text {
+            text: words.to_owned(),
+            face,
+            size,
+            colour,
+            at,
+            anchor,
+            up: false,
+        });
+    }
+
+    /// A raised key with a bevel: a slot, or a small key on the tag.
+    fn key(&mut self, x: f32, y: f32, w: f32, h: f32, face: Colour) {
+        let design = self.design;
+        self.fill(x, y, w, h, 3.0, design.border);
+        self.fill(x + 1.0, y + 1.0, w - 2.0, h - 2.0, 2.0, face);
+        self.fill(x + 2.0, y + 1.0, w - 4.0, 1.0, 0.0, design.bevel_light);
+        self.fill(x + 2.0, y + h - 2.0, w - 4.0, 1.0, 0.0, design.bevel_dark);
+    }
+
+    /// A sunk socket, as the next free slot and every display are drawn.
+    fn socket(&mut self, x: f32, y: f32, w: f32, h: f32, words: &str) {
+        let design = self.design;
+        self.fill(x, y, w, h, 3.0, design.border);
+        self.fill(x + 1.0, y + 1.0, w - 2.0, h - 2.0, 2.0, design.well);
+        self.fill(
+            x + 1.0,
+            y + 1.0,
+            w - 2.0,
+            1.0,
+            0.0,
+            Colour::rgba(0, 0, 0, 128),
+        );
+        self.text(
+            words,
+            Face::Label600,
+            11.0,
+            design.text_muted,
+            (x + w / 2.0, y + h / 2.0),
+            Anchor::Middle,
+        );
+    }
+
+    fn row(&mut self, strip: &Strip, strips: &[Strip], top: f32, selected: bool) {
+        let design = self.design;
+        let muted = strip.held.muted;
+        let tint = design.track(strip.look.colour);
+        // The row's ground and its line under it.
+        self.fill(
+            0.0,
+            top,
+            HEAD,
+            ROW,
+            0.0,
+            if selected {
+                design.select.dimmed(0.3)
+            } else {
+                design.panel
+            },
+        );
+        // The tag: the track's colour, a sheen at its top, a bevel line, and a line on its right.
+        let tag = if muted {
+            tint.dimmed(0.5)
+        } else {
+            tint.dimmed(0.78)
+        };
+        self.fill(0.0, top, TAG, ROW - 1.0, 0.0, tag);
+        self.fill(0.0, top, TAG, 10.0, 0.0, Colour::rgba(255, 255, 255, 18));
+        self.fill(0.0, top, TAG, 1.0, 0.0, design.bevel_light);
+        self.fill(TAG - 1.0, top, 1.0, ROW, 0.0, design.border);
+        // First line: the number on a sunk plate, then the name.
+        self.fill(6.0, top + 3.0, 24.0, 14.0, 3.0, design.border);
+        self.fill(7.0, top + 4.0, 22.0, 12.0, 2.0, design.well);
+        self.text(
+            &strip.look.number,
+            Face::Mono400,
+            10.0,
+            design.text,
+            (18.0, top + 10.0),
+            Anchor::Middle,
+        );
+        let name_colour = if muted {
+            design.text_muted
+        } else {
+            design.text
+        };
+        let name = fit(&strip.held.name, TAG - 35.0 - 18.0, 12.0);
+        self.text(
+            &name,
+            Face::Label600,
+            12.0,
+            Colour::rgba(0, 0, 0, 128),
+            (35.0, top + 11.0),
+            Anchor::Start,
+        );
+        self.text(
+            &name,
+            Face::Label600,
+            12.0,
+            name_colour,
+            (35.0, top + 10.0),
+            Anchor::Start,
+        );
+        // Second line: the light (lit = unmuted) and, on a track that records, the arm key.
+        let keys = top + KEYS_AT;
+        self.out.push(Shape::Disc {
+            centre: (LIGHT_AT, keys),
+            radius: DOT - 1.0,
+            colour: design.well,
+        });
+        self.out.push(Shape::Disc {
+            centre: (LIGHT_AT, keys),
+            radius: DOT - 2.0,
+            colour: if muted { design.well } else { design.play },
+        });
+        if records(strip) {
+            self.key(
+                ARM_AT - KEY / 2.0,
+                keys - KEY / 2.0,
+                KEY,
+                KEY,
+                design.control,
+            );
+            self.out.push(Shape::Disc {
+                centre: (ARM_AT, keys),
+                radius: 3.5,
+                colour: if strip.held.armed {
+                    design.record
+                } else {
+                    design.record.dimmed(0.4)
+                },
+            });
+        }
+        // The meter's two wells at the tag's right. The engine reports no levels yet, so they stay empty.
+        for x in [TAG - 13.0, TAG - 9.0] {
+            self.fill(x, top + 4.0, 3.0, ROW - 9.0, 0.0, design.well);
+        }
+        // INSERTS: two slots across and two lines; the next free slot is a socket with a plus, and a chain longer
+        // than the row shows ends in a count of the rest.
+        let inserts = &strip.held.inserts;
+        let wide = INSERTS / 2.0 - 4.0;
+        let cells = 4;
+        let shown = if inserts.len() > cells {
+            cells - 1
+        } else {
+            inserts.len()
+        };
+        let used = if inserts.len() > cells {
+            cells
+        } else {
+            cells.min(shown + 1)
+        };
+        for cell in 0..used {
+            let x = TAG + 3.0 + (cell % 2) as f32 * (wide + 2.0);
+            let y = top + 1.0 + (cell / 2) as f32 * (SLOT + SLOT_GAP);
+            match inserts.get(cell) {
+                Some(insert) if cell < shown => {
+                    self.slot(x, y, wide, insert, strip.look.effects_held)
+                }
+                _ if inserts.len() > shown => {
+                    self.socket(x, y, wide, SLOT, &format!("+{}", inserts.len() - shown));
+                }
+                _ => self.socket(x, y, wide, SLOT, "+"),
+            }
+        }
+        self.fill(TAG + INSERTS - 1.0, top, 1.0, ROW, 0.0, design.border);
+        // SENDS: the bus's colour, its name and the level in dB; then a socket for the next.
+        if !matches!(strip.look.kind, Kind::Master) {
+            let x = TAG + INSERTS + 3.0;
+            let wide = SENDS - 6.0;
+            for (line, send) in strip.held.sends.iter().take(2).enumerate() {
+                let y = top + 1.0 + line as f32 * (SLOT + SLOT_GAP);
+                let target = strips.iter().find(|other| other.id == send.target);
+                self.key(x, y, wide, SLOT, design.control);
+                let mark =
+                    target.map_or(design.text_muted, |target| design.track(target.look.colour));
+                self.fill(x + 3.0, y + 3.0, 3.0, 10.0, 1.0, mark);
+                let name = fit(
+                    target.map_or("?", |target| target.held.name.as_str()),
+                    wide - 36.0,
+                    11.0,
+                );
+                self.text(
+                    &name,
+                    Face::Label600,
+                    11.0,
+                    design.text,
+                    (x + 9.0, y + SLOT / 2.0),
+                    Anchor::Start,
+                );
+                self.fill(
+                    x + wide - 26.0,
+                    y + 2.0,
+                    24.0,
+                    SLOT - 4.0,
+                    0.0,
+                    design.control,
+                );
+                self.text(
+                    &format!("{:.0}", send.gain_db),
+                    Face::Mono400,
+                    9.0,
+                    design.text_secondary,
+                    (x + wide - 3.0, y + SLOT / 2.0),
+                    Anchor::End,
+                );
+            }
+            if strip.held.sends.len() < 2 {
+                let y = top + 1.0 + strip.held.sends.len() as f32 * (SLOT + SLOT_GAP);
+                self.socket(x, y, wide, SLOT, "+");
+            }
+        }
+        self.fill(0.0, top + ROW - 1.0, HEAD, 1.0, 0.0, design.border);
+        if selected {
+            for (x, y, w, h) in [
+                (0.0, top, HEAD, 1.0),
+                (0.0, top + ROW - 1.0, HEAD, 1.0),
+                (0.0, top, 1.0, ROW),
+                (HEAD - 1.0, top, 1.0, ROW),
+            ] {
+                self.fill(x, y, w, h, 0.0, design.select);
+            }
+        }
+    }
+
+    /// One plug-in: a raised key with its light and its name. A bypassed one has its light out and its name
+    /// dimmed; with the track's effects off every plug-in is struck through.
+    fn slot(&mut self, x: f32, y: f32, wide: f32, insert: &crate::mixer::Insert, held: bool) {
+        let design = self.design;
+        self.key(x, y, wide, SLOT, design.control);
+        let on = !insert.bypassed && !held;
+        self.out.push(Shape::Disc {
+            centre: (x + 7.0, y + SLOT / 2.0),
+            radius: 3.0,
+            colour: if on { design.play } else { design.well },
+        });
+        let ink = if on { design.text } else { design.text_muted };
+        self.text(
+            &fit(&insert.name, wide - 16.0, 11.0),
+            Face::Label600,
+            11.0,
+            ink,
+            (x + 13.0, y + SLOT / 2.0),
+            Anchor::Start,
+        );
+        if held {
+            self.fill(
+                x + 13.0,
+                y + SLOT / 2.0,
+                wide - 17.0,
+                1.0,
+                0.0,
+                design.text_secondary,
+            );
+        }
+    }
+}
+
+/// A name cut to fit a width, with an ellipsis, by the width of the label face's letters (about half their size).
+/// The canvas does not clip text, so a long name would run over its neighbour.
+pub fn fit(name: &str, width: f32, size: f32) -> String {
+    let most = (width / (size * 0.5)).floor().max(1.0) as usize;
+    if name.chars().count() <= most {
+        return name.to_owned();
+    }
+    let mut cut: String = name.chars().take(most.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
 }
 
 fn records(strip: &Strip) -> bool {
@@ -773,6 +1022,16 @@ mod tests {
         let (natural, marks) = pattern_marks(&pattern);
         assert_eq!(natural, 1920);
         assert_eq!(marks, [(0.5, 0.625, 0.5)]);
+    }
+
+    #[test]
+    fn the_clock_writes_bar_beat_and_tick() {
+        assert_eq!(Transport::clock(0.0, 4, 960), "001:01:000");
+        assert_eq!(
+            Transport::clock(8.0 * 3840.0 + 960.0 + 48.0, 4, 960),
+            "009:02:048"
+        );
+        assert_eq!(Transport::clock(3.0 * 480.0, 3, 480), "002:01:000");
     }
 
     #[test]

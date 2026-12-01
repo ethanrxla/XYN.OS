@@ -41,11 +41,120 @@ use iced::{
     Size, Subscription, Task, Theme, Vector, alignment, font, keyboard, mouse, window,
 };
 use xyn_shell_core::desk::Desk;
-use xyn_shell_core::mixer::{Mixer, Refresh};
+use xyn_shell_core::mixer::{Kind, Mixer, Refresh};
 use xyn_shell_core::paint::{Anchor, Colour, Control, Design, Face, Hit, Layout, Shape, Sheet};
 use xyn_shell_core::playlist::{Arrangement, Spot, Transport, View};
 
-const BAR: f32 = 32.0;
+const BAR: f32 = 36.0;
+
+/// The mixer's title bar, the selected track's panel beside the strips, and one line of that panel.
+const MIXER_TITLE: f32 = 26.0;
+const PANEL: f32 = 280.0;
+const PANEL_ROW: f32 = 22.0;
+
+/// A sunk display or tray, as the mockup draws every display.
+fn well(design: &Design) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(colour(design.well))),
+        border: Border {
+            color: colour(design.border),
+            width: 1.0,
+            radius: 3.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// The mark on a transport key.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Glyph {
+    Play,
+    Stop,
+    Record,
+}
+
+/// A transport key's mark, drawn: a triangle, a square or a disc, lit in its colour while it is on.
+#[derive(Debug)]
+struct Mark {
+    glyph: Glyph,
+    lit: bool,
+}
+
+impl canvas::Program<Message> for Mark {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let design = Design::get();
+        let mut frame = Frame::new(renderer, bounds.size());
+        let (w, h) = (bounds.width, bounds.height);
+        let (cx, cy) = (w / 2.0, h / 2.0);
+        match self.glyph {
+            Glyph::Play => {
+                let ink = if self.lit {
+                    design.play
+                } else {
+                    design.play.dimmed(0.8)
+                };
+                let triangle = Path::new(|path| {
+                    path.move_to(Point::new(cx - 4.0, cy - 6.0));
+                    path.line_to(Point::new(cx + 6.0, cy));
+                    path.line_to(Point::new(cx - 4.0, cy + 6.0));
+                    path.close();
+                });
+                frame.fill(&triangle, colour(ink));
+            }
+            Glyph::Stop => {
+                frame.fill_rectangle(
+                    Point::new(cx - 5.0, cy - 5.0),
+                    Size::new(10.0, 10.0),
+                    colour(design.text),
+                );
+            }
+            Glyph::Record => {
+                let ink = if self.lit {
+                    design.record
+                } else {
+                    design.record.dimmed(0.75)
+                };
+                frame.fill(&Path::circle(Point::new(cx, cy), 5.5), colour(ink));
+            }
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+/// A transport key: a raised key with its mark; lit while what it starts is running.
+fn transport_key(glyph: Glyph, lit: bool, message: Message) -> Element<'static, Message> {
+    let design = Design::get();
+    button(
+        Canvas::new(Mark { glyph, lit })
+            .width(Length::Fixed(18.0))
+            .height(Length::Fixed(18.0)),
+    )
+    .padding([2, 6])
+    .on_press(message)
+    .style(move |_, status| button::Style {
+        background: Some(Background::Color(colour(match (lit, status) {
+            (true, _) => design.hover,
+            (false, button::Status::Pressed) => design.well,
+            _ => design.control,
+        }))),
+        border: Border {
+            color: colour(design.border),
+            width: 1.0,
+            radius: 3.0.into(),
+        },
+        ..button::Style::default()
+    })
+    .into()
+}
 
 /// The playlist's height when the window opens, and the least it may be made.
 const PLAYLIST: f32 = 300.0;
@@ -64,14 +173,17 @@ const SCROLL: f32 = 10.0;
 /// The window's size when it opens, for strips `high` tall: the bar, the playlist and the strips, as wide as the
 /// widest window, since the playlist uses the room.
 fn window_size(high: f32) -> Size {
-    Size::new(WIDEST, BAR + PLAYLIST + high + SCROLL)
+    Size::new(WIDEST, BAR + PLAYLIST + MIXER_TITLE + high + SCROLL)
 }
 
 /// The smallest the window may be made: the strips whole, so that no arm key or fader is cut off (they are placed
 /// at fixed heights), some of the playlist, and no narrower than the narrowest window. Wider projects scroll
 /// sideways instead.
 fn least_size(high: f32) -> Size {
-    Size::new(NARROWEST, BAR + PLAYLIST_LEAST + high + SCROLL)
+    Size::new(
+        NARROWEST,
+        BAR + PLAYLIST_LEAST + MIXER_TITLE + high + SCROLL,
+    )
 }
 const FRAME: Duration = Duration::from_micros(16_667);
 /// How often a shell wired to a control service reads the project again.
@@ -107,6 +219,10 @@ enum Message {
     Opened(window::Id),
     /// Time to read the control service's project again.
     Poll,
+    /// Starts recording on the armed tracks.
+    Record,
+    /// A press on a part that has no engine call or browser yet: the bar says so.
+    Tell(&'static str),
 }
 
 struct Shell {
@@ -291,6 +407,11 @@ impl Shell {
             }
             Message::AddTrack => self.mixer.add_track(),
             Message::Play => self.mixer.play(),
+            Message::Record => self.mixer.record(),
+            Message::Tell(words) => {
+                self.mixer.tell(words);
+                Ok(())
+            }
             Message::Stop => self.mixer.stop(),
             Message::Toggle if self.transport.playing => self.mixer.stop(),
             Message::Toggle => self.mixer.play(),
@@ -420,28 +541,26 @@ impl Shell {
                     .scroller_width(SCROLL - 2.0)
                     .spacing(2.0),
             ))
-            .width(Length::Fill)
+            .width(Length::Shrink)
             .into()
     }
 
     fn view(&self) -> Element<'_, Message> {
         let design = Design::get();
         let ground = colour(design.raised);
-        let key = |words: String, lit: Option<Colour>, message: Message| {
+        let key = |words: String, message: Message| {
             button(text(words).font(face(Face::Label700)).size(12))
                 .padding([3, 10])
                 .on_press(message)
                 .style(move |_, status| button::Style {
-                    background: Some(Background::Color(colour(match lit {
-                        Some(lit) => lit,
-                        None if status == button::Status::Pressed => design.well,
-                        None => design.control,
-                    }))),
-                    text_color: colour(if lit.is_some() {
-                        design.on_accent
-                    } else {
-                        design.text
-                    }),
+                    background: Some(Background::Color(colour(
+                        if status == button::Status::Pressed {
+                            design.well
+                        } else {
+                            design.control
+                        },
+                    ))),
+                    text_color: colour(design.text),
                     border: Border {
                         color: colour(design.border),
                         width: 1.0,
@@ -451,31 +570,48 @@ impl Shell {
                 })
         };
         let playing = self.transport.playing;
-        let counter = Transport::counter(
-            self.playhead(),
+        let recording = self.transport.recording;
+        let ticks = self.playhead();
+        let counter = Transport::clock(
+            ticks,
             self.arrangement.beats_per_bar,
             self.arrangement.beat_ticks,
         );
+        // The transport as the mockup groups it: play, stop and record keys in one sunk tray, then the tempo and
+        // the counter in sunk displays. Every number is the session's.
+        let tray = container(
+            row![
+                transport_key(Glyph::Play, playing, Message::Play),
+                transport_key(Glyph::Stop, false, Message::Stop),
+                transport_key(Glyph::Record, recording, Message::Record),
+            ]
+            .spacing(3),
+        )
+        .padding(3)
+        .style(move |_| well(design));
+        let display = |big: String, small: &'static str| {
+            container(
+                row![
+                    text(big)
+                        .font(face(Face::Mono600))
+                        .size(19)
+                        .color(colour(design.text)),
+                    text(small)
+                        .font(face(Face::Label600))
+                        .size(10)
+                        .color(colour(design.text_secondary)),
+                ]
+                .spacing(5)
+                .align_y(alignment::Vertical::Bottom),
+            )
+            .padding([2, 8])
+            .style(move |_| well(design))
+        };
         let mut bar = row![
-            key(
-                "Play".to_owned(),
-                playing.then_some(design.play),
-                Message::Play
-            ),
-            key("Stop".to_owned(), None, Message::Stop),
-            text(counter)
-                .font(face(Face::Mono600))
-                .size(15)
-                .color(colour(design.text)),
-            text(format!("{:.1} BPM", self.transport.bpm))
-                .font(face(Face::Mono400))
-                .size(12)
-                .color(colour(design.text_secondary)),
-            key("Add track".to_owned(), None, Message::AddTrack),
-            text(self.mixer.title())
-                .font(face(Face::Label600))
-                .size(13)
-                .color(colour(design.text)),
+            tray,
+            display(format!("{:.3}", self.transport.bpm), "BPM"),
+            display(counter, "B:B:T"),
+            key("Add track".to_owned(), Message::AddTrack),
             space::horizontal(),
             text(self.mixer.status())
                 .font(face(Face::Label600))
@@ -485,13 +621,23 @@ impl Shell {
         .spacing(10)
         .align_y(alignment::Vertical::Center);
         if self.mixer.engine_stopped() {
-            bar = bar.push(key(
-                "Restart engine".to_owned(),
-                Some(design.accent),
-                Message::RestartEngine,
-            ));
+            bar = bar.push(
+                button(text("Restart engine").font(face(Face::Label700)).size(12))
+                    .padding([3, 10])
+                    .on_press(Message::RestartEngine)
+                    .style(move |_, _| button::Style {
+                        background: Some(Background::Color(colour(design.accent))),
+                        text_color: colour(design.on_accent),
+                        border: Border {
+                            color: colour(design.border),
+                            width: 1.0,
+                            radius: 3.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+            );
         }
-        let bar = bar.push(key("Undo".to_owned(), None, Message::Undo));
+        let bar = bar.push(key("Undo".to_owned(), Message::Undo));
         column![
             container(bar)
                 .padding([0, 8])
@@ -503,9 +649,236 @@ impl Shell {
                     ..container::Style::default()
                 }),
             self.playlist(),
-            self.strips(),
+            self.mixer_title(),
+            row![self.strips(), self.panel(), space::horizontal()],
         ]
         .into()
+    }
+
+    /// The mixer's title bar: its name, the selected track, and how its lights read.
+    fn mixer_title(&self) -> Element<'_, Message> {
+        let design = Design::get();
+        container(
+            row![
+                text("Mixer")
+                    .font(face(Face::Label700))
+                    .size(13)
+                    .color(colour(design.text)),
+                text(format!("· {}", self.mixer.title()))
+                    .font(face(Face::Label600))
+                    .size(13)
+                    .color(colour(design.text_secondary)),
+                space::horizontal(),
+                text("Light on = unmuted")
+                    .font(face(Face::Label600))
+                    .size(12)
+                    .color(colour(design.text_secondary)),
+            ]
+            .spacing(6)
+            .align_y(alignment::Vertical::Center),
+        )
+        .padding([0, 10])
+        .height(Length::Fixed(MIXER_TITLE))
+        .width(Length::Fill)
+        .align_y(alignment::Vertical::Center)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(colour(design.chassis))),
+            border: Border {
+                color: colour(design.border),
+                width: 1.0,
+                radius: 0.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+    }
+
+    /// The selected track's panel beside the strips (`design/preview/mixer.html`): its plug-ins, its sends and
+    /// where it plays into, as the session reports them. What the session cannot hold yet (the input, the EQ, the
+    /// stereo width, the latency figure) is left out rather than drawn with made-up values.
+    fn panel(&self) -> Element<'_, Message> {
+        let design = Design::get();
+        let strips = self.mixer.strips();
+        let chosen = &strips[self.mixer.selected()];
+        let (_, high) = self.layout.size();
+        let label = |words: &'static str| {
+            container(
+                text(words)
+                    .font(face(Face::Label600))
+                    .size(10)
+                    .color(colour(design.text_secondary)),
+            )
+            .padding([3, 8])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(colour(design.raised))),
+                ..container::Style::default()
+            })
+        };
+        let line = |content: Element<'static, Message>| {
+            container(content)
+                .padding([3, 8])
+                .width(Length::Fill)
+                .height(Length::Fixed(PANEL_ROW))
+                .align_y(alignment::Vertical::Center)
+        };
+        let words = |words: String, ink: Colour| {
+            text(words)
+                .font(face(Face::Label600))
+                .size(12)
+                .color(colour(ink))
+        };
+        let small = |words: String, ink: Colour| {
+            text(words)
+                .font(face(Face::Mono400))
+                .size(10)
+                .color(colour(ink))
+        };
+        let light = |on: bool| {
+            container(space::horizontal().width(Length::Fixed(8.0)))
+                .width(Length::Fixed(8.0))
+                .height(Length::Fixed(8.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(colour(if on {
+                        design.play
+                    } else {
+                        design.well
+                    }))),
+                    border: Border {
+                        color: colour(design.border),
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..container::Style::default()
+                })
+        };
+        let mark = |ink: Colour| {
+            container(space::horizontal().width(Length::Fixed(3.0)))
+                .width(Length::Fixed(3.0))
+                .height(Length::Fixed(12.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(colour(ink))),
+                    ..container::Style::default()
+                })
+        };
+        let add = |words: &'static str, why: &'static str| {
+            button(
+                row![
+                    text("+")
+                        .font(face(Face::Label700))
+                        .size(12)
+                        .color(colour(design.text)),
+                    text(words)
+                        .font(face(Face::Label600))
+                        .size(12)
+                        .color(colour(design.text_secondary)),
+                ]
+                .spacing(8),
+            )
+            .padding([3, 8])
+            .width(Length::Fill)
+            .on_press(Message::Tell(why))
+            .style(|_, _| button::Style::default())
+        };
+        let kind = match chosen.look.kind {
+            Kind::Master => "MASTER".to_owned(),
+            Kind::Bus | Kind::Return => format!("BUS {}", chosen.look.number),
+            Kind::Instrument | Kind::Audio => format!("TRACK {}", chosen.look.number),
+        };
+        let tint = design.track(chosen.look.colour);
+        let mut list = column![line(
+            row![
+                mark(tint),
+                words(chosen.held.name.clone(), design.text),
+                space::horizontal(),
+                text(kind)
+                    .font(face(Face::Label600))
+                    .size(10)
+                    .color(colour(design.text_secondary)),
+            ]
+            .spacing(6)
+            .align_y(alignment::Vertical::Center)
+            .into()
+        )];
+        list = list.push(label("INSERTS"));
+        for (place, insert) in chosen.held.inserts.iter().enumerate() {
+            let on = !insert.bypassed && !chosen.look.effects_held;
+            list = list.push(line(
+                row![
+                    light(on),
+                    small(format!("{}", place + 1), design.text_muted),
+                    words(
+                        insert.name.clone(),
+                        if on { design.text } else { design.text_muted }
+                    ),
+                ]
+                .spacing(8)
+                .align_y(alignment::Vertical::Center)
+                .into(),
+            ));
+        }
+        list = list.push(add(
+            "Plug-in or preset",
+            "Plug-ins are added from the browser, which is not in the window yet",
+        ));
+        if chosen.look.kind != Kind::Master {
+            list = list.push(label("SENDS"));
+            for send in &chosen.held.sends {
+                let target = strips.iter().find(|strip| strip.id == send.target);
+                list = list.push(line(
+                    row![
+                        mark(target.map_or(design.text_muted, |target| {
+                            design.track(target.look.colour)
+                        })),
+                        small(
+                            target.map_or(String::new(), |target| target.look.number.clone()),
+                            design.text_muted
+                        ),
+                        words(
+                            target.map_or("?".to_owned(), |target| target.held.name.clone()),
+                            design.text
+                        ),
+                        space::horizontal(),
+                        small(
+                            format!(
+                                "{} {}",
+                                if send.post { "POST" } else { "PRE" },
+                                xyn_shell_core::mixer::db_text(send.gain_db)
+                            ),
+                            design.text_secondary
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(alignment::Vertical::Center)
+                    .into(),
+                ));
+            }
+            list = list.push(add(
+                "Send",
+                "A send is made from the mixer's bus keys, which have no picker yet",
+            ));
+            let out = chosen
+                .held
+                .output
+                .as_deref()
+                .and_then(|id| self.mixer.strip_of(id))
+                .map_or_else(|| "—".to_owned(), |strip| strip.held.name.clone());
+            list = list.push(label("OUT"));
+            list = list.push(line(words(out, design.text).into()));
+        }
+        container(scrollable(list))
+            .width(Length::Fixed(PANEL))
+            .height(Length::Fixed(high))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(colour(design.panel))),
+                border: Border {
+                    color: colour(design.border),
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                ..container::Style::default()
+            })
+            .into()
     }
 
     fn paint(&self, frame: &mut Frame, shapes: &[Shape]) {
@@ -893,12 +1266,16 @@ impl canvas::Program<Message> for Playlist<'_> {
         let shell = self.shell;
         let view = self.view(*scrolled, bounds);
         let mut frame = Frame::new(renderer, bounds.size());
-        shell.paint(
-            &mut frame,
-            &shell
-                .arrangement
-                .shapes(&shell.mixer, view, shell.playhead()),
-        );
+        // Text is not cut at a canvas's edge on its own: a row half out of the view would write its words over the
+        // mixer below.
+        frame.with_clip(Rectangle::with_size(bounds.size()), |frame| {
+            shell.paint(
+                frame,
+                &shell
+                    .arrangement
+                    .shapes(&shell.mixer, view, shell.playhead()),
+            );
+        });
         vec![frame.into_geometry()]
     }
 }
@@ -1047,6 +1424,23 @@ mod tests {
             shell.mixer.strips()[4].held.gain_db,
         );
         let _ = shell.update(Message::Grabbed(3, 0.5));
+        // Kick plays into the Drums bus: its routes go first, as the session asks.
+        let routes: Vec<String> = shell.mixer.project()["routes"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, route)| route["source"]["trackId"] == json!(kick))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for route in routes {
+            let gone = Desk::connect(&socket).send("route.disconnect", json!({"routeId": route}));
+            assert_eq!(
+                gone.status,
+                xyn_protocol::Status::Applied,
+                "{:?}",
+                gone.error
+            );
+        }
         let removed = Desk::connect(&socket).send("track.remove", json!({"trackId": kick}));
         assert_eq!(
             removed.status,
@@ -1140,7 +1534,7 @@ mod tests {
 
     #[test]
     fn the_playlist_places_patterns_moves_the_playhead_and_mutes() {
-        use xyn_shell_core::playlist::{BAR_WIDTH, HEAD, ROW, RULER};
+        use xyn_shell_core::playlist::{ARM_AT, BAR_WIDTH, HEAD, KEYS_AT, LIGHT_AT, ROW, RULER};
         let socket = service("playlist");
         let mut shell = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
         let size = Size::new(1200.0, 600.0);
@@ -1166,10 +1560,9 @@ mod tests {
             .map(|block| (block.row, block.start, block.length))
             .collect();
         assert_eq!(blocks, [(kick, 2 * 3840, 3840)]);
-        assert_eq!(
-            shell.arrangement.blocks[0].marks.len(),
-            4,
-            "a beat on each quarter"
+        assert!(
+            shell.arrangement.blocks[0].marks.is_empty(),
+            "a new pattern is empty: the shell writes no steps of its own"
         );
         // The same pattern again, a bar later; a press on the clip itself only selects the track.
         let _ = press_playlist(&mut shell, size, HEAD + 3.5 * BAR_WIDTH, middle);
@@ -1187,7 +1580,9 @@ mod tests {
         assert_eq!(shell.transport.position, 4 * 3840);
         // The light in Kick's header mutes it, in the session.
         assert!(!shell.mixer.strips()[index].held.muted);
-        let sent = press_playlist(&mut shell, size, 34.0, middle + 7.0);
+        let keys = RULER + kick as f32 * ROW + KEYS_AT;
+        let _ = ARM_AT;
+        let sent = press_playlist(&mut shell, size, LIGHT_AT, keys);
         assert_eq!(sent, [Message::Mute(index)]);
         assert!(shell.mixer.strips()[index].held.muted);
         assert!(
@@ -1383,6 +1778,39 @@ mod tests {
         let _ = shell.update(Message::Undo);
         let back = shell.mixer.strips()[2].held.gain_db;
         assert!((back - -0.72).abs() < 1e-4, "{back}");
+    }
+
+    /// The whole window, for a look beside the mockups: `target/shots/window-NAME.png`.
+    fn shoot(shell: &Shell, name: &str) {
+        let (_, high) = shell.layout.size();
+        let size = window_size(high);
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        let shot = ui.snapshot(&theme()).expect("the window is drawn");
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/shots");
+        let file = folder.join(format!("window-{name}"));
+        for old in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("window-{name}"))
+            {
+                std::fs::remove_file(old.path()).expect("the old picture can be removed");
+            }
+        }
+        assert!(shot.matches_image(file).expect("the picture is written"));
+    }
+
+    #[test]
+    fn the_window_is_drawn_for_the_demo_and_for_a_new_project() {
+        let mut demo = Shell::new();
+        let _ = demo.update(Message::Select(8));
+        shoot(&demo, "demo");
+        let socket = service("window");
+        let mut fresh = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
+        let _ = fresh.update(Message::Poll);
+        let _ = fresh.update(Message::Place(2, 3840));
+        let _ = fresh.update(Message::Place(2, 2 * 3840));
+        shoot(&fresh, "service");
     }
 
     #[test]

@@ -658,8 +658,8 @@ impl Layout {
         out
     }
 
-    /// The moving parts of the meters. With a clock (seconds) the levels move around the demo's; without one they
-    /// are the demo's own, as the mockup draws them.
+    /// The moving parts of the meters. The engine reports no levels yet, so a real project's meters are empty. In the
+    /// demo, with a clock (seconds) the levels move around the demo's; without one they are the demo's own.
     pub fn meters(&self, mixer: &Mixer, clock: Option<f32>) -> Vec<Shape> {
         let design = Design::get();
         let mut out = Vec::with_capacity(self.columns.len() * 8);
@@ -690,21 +690,17 @@ impl Layout {
 }
 
 /// Whether a strip shows a receive key while `chosen` is selected, and whether the key is lit: it is lit on the
-/// strip the selected track plays into or sends to. (The mockup also draws a send's level beside the key. The
-/// shell leaves that knob out.)
+/// strip the selected track plays into or sends to, as the session reports its routes and sends. (The mockup also
+/// draws a send's level beside the key. The shell leaves that knob out.)
 fn receives(strip: &Strip, chosen: &Strip) -> Option<bool> {
     let takes = matches!(strip.look.kind, Kind::Bus | Kind::Return | Kind::Master);
     if !takes || strip.id == chosen.id || chosen.look.kind == Kind::Master {
         return None;
     }
-    let folder = chosen.look.group.is_some() && chosen.look.kind != Kind::Bus;
-    let plays_into = if folder { "B1" } else { "M" };
-    let sends: &[&str] = match chosen.look.number.as_str() {
-        "8" | "10" => &["R1", "R2"],
-        "9" => &["R1"],
-        _ => &[],
-    };
-    Some(strip.look.number == plays_into || sends.contains(&strip.look.number.as_str()))
+    Some(
+        chosen.held.output.as_deref() == Some(strip.id.as_str())
+            || chosen.held.sends.iter().any(|send| send.target == strip.id),
+    )
 }
 
 struct Pen<'a> {
@@ -914,6 +910,10 @@ impl Pen<'_> {
 
     /// The two bars of a meter and their peak marks: the right bar a little under the left, as the mockup has it.
     fn levels(&mut self, x: f32, bar: f32, step: f32, level: f32) {
+        // No level reported: the wells stay empty, with no peak mark.
+        if level <= 0.0 {
+            return;
+        }
         let (design, rows) = (self.design, *self.rows);
         let foot = rows.travel + design.travel;
         let (amber, hot) = (design.travel * 0.8, design.travel * 0.95);
@@ -1231,9 +1231,10 @@ impl Pen<'_> {
             self.fill(16.0, y, 2.0, 1.0, 0.0, design.text_muted);
         }
         self.meter_wells(19.0, 6.0, 7.0);
+        // The engine reports no levels yet: with none, the reading is a dash, not a made-up number.
         let level = chosen.look.level;
         let peak = if level <= 0.0 {
-            "-∞".to_owned()
+            "—".to_owned()
         } else {
             format!("{:.1}", ((level + 0.06).min(1.0) - 1.0) * 60.0)
         };
