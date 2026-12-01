@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       vm_test:
-        description: "Also run the VM tests (audio-smoke, daos-smoke)"
+        description: "Also run the VM tests (audio-smoke, control-preview, daos-smoke)"
         type: boolean
         default: false
 
@@ -28,6 +28,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+      # Ubuntu runners block unprivileged user namespaces through AppArmor. The plug-in
+      # scanner's sandbox needs them (S1, S2) and refuses to scan without them, so allow
+      # them for this job and show the before and after state in the log.
+      - name: Allow unprivileged user namespaces
+        run: |
+          sysctl kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo "no AppArmor userns restriction on this runner"
+          unshare --user --map-root-user --pid --fork true && echo "userns+pidns before: ok" || echo "userns+pidns before: blocked"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
+          unshare --user --map-root-user --pid --fork true && echo "userns+pidns after: ok"
       - uses: cachix/install-nix-action@v31
       - name: Evaluate, Nix lint, Rust fmt/clippy/test, fixtures
         run: scripts/check
@@ -64,5 +73,7 @@ jobs:
           extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
       - name: Audio smoke test
         run: nix build --no-link -L .#checks.x86_64-linux.audio-smoke
+      - name: Control preview test
+        run: nix build --no-link -L .#checks.x86_64-linux.control-preview
       - name: DAOS smoke test (a tone through the Control API, Maolan and PipeWire)
         run: nix build --no-link -L .#checks.x86_64-linux.daos-smoke

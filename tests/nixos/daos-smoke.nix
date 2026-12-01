@@ -16,7 +16,6 @@
   sharedModules,
   fixtures,
   engine,
-  workspace,
 }:
 pkgs.testers.runNixOSTest {
   name = "xyn-daos-smoke";
@@ -52,9 +51,9 @@ pkgs.testers.runNixOSTest {
       }
     ];
 
+    # `xyn` comes from modules/apps, which every XynOS host imports.
     environment.systemPackages = [
       engine
-      workspace
       pkgs.sox
       pkgs.jq
     ];

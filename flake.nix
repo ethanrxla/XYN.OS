@@ -112,13 +112,16 @@
           inherit pkgs sharedModules;
           fixtures = self.packages.${system}.fixtures;
         };
+        # Boots a headless guest and drives the silent preview control service with `xyn`.
+        control-preview = import ./tests/nixos/control-preview.nix {
+          inherit pkgs sharedModules;
+        };
         # First end-to-end proof (wiring plan C4): `xyn` -> xynd-maolan -> Maolan -> PipeWire, one tone
-        # recorded back, then quieter and muted. Needs KVM to be fast.
+        # recorded back, then quieter, muted and trimmed. Needs KVM to be fast.
         daos-smoke = import ./tests/nixos/daos-smoke.nix {
           inherit pkgs sharedModules;
           fixtures = self.packages.${system}.fixtures;
           engine = self.packages.${system}.xyn-engine-maolan;
-          inherit (rust) workspace;
         };
       };
 
