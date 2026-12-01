@@ -632,3 +632,9 @@ Live PipeWire and VM validation remain with Claude.
 Carried Trace's shared Cargo and Nix fixture commit `9ae8800` through
 Patch and Recall. Formatting, focused Trace, Patch and Recall tests, and
 final workspace Clippy passed with the shared fixture.
+
+### Block V review fixes
+
+- 25b defers authorization EOF until launcher exit, after draining stderr. A typed setup stage takes precedence. All 33 scanner supervisor tests passed.
+- 26a uses private restart test directories and publishes each complete graph batch in wire order. A single read and split reads produced identical diffs.
+- 27a drains queued monitor batches within a bound before dispatch, compares route validation inputs separately from observed rates, and expects absence after a confirmed removal. The queued-conflict, incomplete-batch, active-format and replacement tests failed before the fix and passed after it.
