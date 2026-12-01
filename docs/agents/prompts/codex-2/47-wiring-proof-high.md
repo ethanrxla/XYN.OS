@@ -8,7 +8,7 @@ Branch: `codex/c2-wiring-proof`, from 46's branch.
 2. Extend `tests/nixos/daos-smoke.nix` (you may edit this file in this prompt; nothing else under `tests/nixos/` or `modules/`):
    - a track with pan hard left: the right channel of the null sink is silent;
    - `audioClip.remove` while stopped, then play: silence where the clip was;
-   - a 4-step pattern on an instrument track with a sample: onsets at the expected sample positions within 1 ms and a level above the floor. Mark this subtest so it is skipped with a clear message when `XynSampler.clap` isn't in the image yet (Claude ships it), and say in the done entry whether it ran.
+   - a 4-step pattern on an instrument track with a sample: onsets at the expected sample positions within 1 ms and a level above the floor. Put it after the existing subtest "Maolan's plug-in host loads the Xyn Sampler by its CLAP ID" (PR #105), which already proves the sampler is installed and scannable; extend that one or follow it with real notes through an instrument track.
 3. A short list in your notes file, "What the window can use now", naming every control the XynOS window shows (mixer strip, playlist, transport, undo) and the route that drives it, or the refusal it gets. Claude passes it to the design thread.
 
 VM tests run on GitHub with `workflow_dispatch` and `vm_test=true`; you can't trigger that from Codex. Push, write "VM test pending" in the done entry, and stop: Ethan tests next.

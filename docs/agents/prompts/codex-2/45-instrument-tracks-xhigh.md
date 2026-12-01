@@ -14,7 +14,9 @@ An instrument track (`kind: instrument`) is refused by the adapter today. Build 
 - Gain, mute, pan, phase, FX off and solo as on audio tracks (44).
 - Undo, redo, restore and restart rebuild instrument tracks and their state.
 
-The sampler must be installed where Maolan finds it. Shipping `XynSampler.clap` and `maolan-plugin-host` in the OS image is Claude's (Nix side, step 2 of the plan); don't edit `modules/` or `flake.nix`. Your tests use the fake backend: record the request sequence and assert it (load, restore, wiring order; a reload on change; the refusal during playback). In your done entry, list what needs the VM.
+The image already ships what you need (PR #105, commit 979b08e; merge `origin/main` or `origin/claude/project-thread-i968zg` first, as in 44): `xyn.apps.engineService` installs `maolan-plugin-host` 0.1.3 (the version maolan-engine 0.4.29 speaks to, plugin protocol 0.0.21) and the Xyn Sampler at `/run/current-system/sw/lib/clap/XynSampler.clap` (ID `org.xynos.sampler`). `xynd` gets `MAOLAN_PLUGIN_HOST` (the host's store path) and `CLAP_PATH` (`%h/.nix-profile/lib/clap`, `/etc/profiles/per-user/%u/lib/clap`, `/run/current-system/sw/lib/clap`); the unit's own PATH is minimal and doesn't hold the host, so use the variable. In a system scan the plug-in path comes back as `<file>::<id>`; resolve and compare by ID, not by file path. Don't edit `modules/` or `flake.nix`; the Nix side stays Claude's.
+
+Your tests use the fake backend: record the request sequence and assert it (load, restore, wiring order; a reload on change; the refusal during playback). In your done entry, list what needs the VM.
 
 Checks as in 44.
 
