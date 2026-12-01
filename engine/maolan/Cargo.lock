@@ -586,8 +586,6 @@ dependencies = [
 [[package]]
 name = "maolan-engine"
 version = "0.4.29"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc720390cf42c728fcc47e69a326b6be30640d250e32b323c83a54809d4d69cf"
 dependencies = [
  "alsa",
  "arc-swap",

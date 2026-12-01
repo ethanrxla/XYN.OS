@@ -834,9 +834,20 @@ bus opens its contributing paths. A solo-safe bus keeps its downstream
 path open without opening unrelated upstream sources. Muted tracks
 stay closed. The offline renderer supports the main output, pan and
 ordinary solo. It runs inserts before the pre-fader tap and the fader
-and pan before the post-fader tap. The plan adapter refuses active
-monitoring, solo-safe during solo, phase, swap and separation with the
-affected track ID. Offline plug-in bypass still requires an explicit
+and pan before the post-fader tap. It applies phase, swap and separation
+in the reference order, before the inserts. The plan adapter refuses
+active monitoring, solo-safe during solo, and phase, swap or separation
+on the master (the live engine's hardware output has no such stage),
+with the affected track ID.
+
+The live engine (patched Maolan, `engine/maolan/vendor/maolan-engine`)
+has the same stage on every two-output track: `TrackSwapChannels(name,
+swap)` and `TrackStereoWidth(name, 1 - stereoSeparation)` are setters,
+applied as swap, then `side *= width`, before the track's level,
+balance and polarity. Width and polarity commute, so the order matches
+the reference with no inserts. Maolan applies all three after a track's
+plug-ins, so once inserts play live, these move ahead of them or the
+export and the session differ. Offline plug-in bypass still requires an explicit
 opt-in.
 
 Schema 13 stores the non-default settings. Schema 12 opens with the

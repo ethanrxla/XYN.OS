@@ -121,12 +121,14 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
             Some("soloSafe")
         } else if model.input_monitor != xyn_protocol::InputMonitor::Off {
             Some("inputMonitor")
-        } else if model.phase_invert {
-            Some("phaseInvert")
-        } else if model.swap_lr {
-            Some("swapLR")
-        } else if model.stereo_separation != 0.0 {
-            Some("stereoSeparation")
+        } else if id == master && model.phase_invert {
+            // The live engine's hardware output has no polarity, swap or width stage; exports
+            // match it rather than play something the session cannot.
+            Some("phaseInvert on the master")
+        } else if id == master && model.swap_lr {
+            Some("swapLR on the master")
+        } else if id == master && model.stereo_separation != 0.0 {
+            Some("stereoSeparation on the master")
         } else {
             None
         };
@@ -137,6 +139,9 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
         track.mute = model.muted;
         track.solo = model.solo;
         track.pan = model.pan.or(track.pan);
+        track.phase_invert = model.phase_invert;
+        track.swap_lr = model.swap_lr;
+        track.stereo_separation = model.stereo_separation;
         track.output = project.main_target(model, master).map(str::to_owned);
         tracks.insert(id.as_str(), track);
     }
@@ -425,7 +430,8 @@ fn track_json(track: &Track) -> Value {
         "gain":send.gain
     })).collect::<Vec<_>>();
     json!({"id":track.id,"output":track.output,"gain":track.gain,"mute":track.mute,"pan":track.pan,
-        "solo":track.solo,"clips":clips,"sends":sends})
+        "solo":track.solo,"phaseInvert":track.phase_invert,"swapLR":track.swap_lr,
+        "stereoSeparation":track.stereo_separation,"clips":clips,"sends":sends})
 }
 
 #[cfg(test)]
@@ -494,5 +500,44 @@ mod tests {
             render_plan(&project, &request).unwrap_err().code,
             ErrorCode::ResourceLimit
         );
+    }
+
+    #[test]
+    fn strip_image_reaches_the_plan_and_is_refused_on_the_master() {
+        let mut project = Project::default();
+        let id = "00000000-0000-4000-8000-000000000001";
+        let apply = |project: &mut Project, route: &str, args: Value| {
+            let cmd =
+                Command::decode(&tool_request(route.into(), route.into(), args, None)).unwrap();
+            project.apply(&cmd)
+        };
+        apply(
+            &mut project,
+            "track.create",
+            json!({"trackId":id,"name":"Audio","kind":"audio"}),
+        )
+        .unwrap();
+        apply(
+            &mut project,
+            "track.set",
+            json!({"trackId":id,"phaseInvert":true,"swapLR":true,"stereoSeparation":-0.5}),
+        )
+        .unwrap();
+        let request: RenderRequest = serde_json::from_value(json!({"path":"Mix"})).unwrap();
+        let plan = render_plan(&project, &request).unwrap();
+        let track = plan.tracks.iter().find(|track| track.id == id).unwrap();
+        assert!(track.phase_invert && track.swap_lr);
+        assert_eq!(track.stereo_separation, -0.5);
+
+        let master = project.master_track_id().to_owned();
+        for args in [
+            json!({"trackId":master,"swapLR":true}),
+            json!({"trackId":master,"swapLR":false,"stereoSeparation":0.25}),
+        ] {
+            apply(&mut project, "track.set", args).unwrap();
+            let err = render_plan(&project, &request).unwrap_err();
+            assert_eq!(err.code, ErrorCode::Unsupported);
+            assert!(err.message.contains("on the master"), "{}", err.message);
+        }
     }
 }
