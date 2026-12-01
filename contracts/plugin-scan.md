@@ -245,3 +245,39 @@ VM checks for Claude
 - Scan sanctioned VST3, LV2 and CLAP fixtures from real Nix profiles,
   verify canonical targets and inspect the published registry. Exercise
   the daemon reader when its registry wiring is available.
+
+## Pre-load verification
+
+The engine adapter calls `load::load_plan(&registry, plugin_id)` on its control
+thread immediately before creating a plug-in instance. Construct the
+`LoadRegistry` view from the installed `Registry`, resolved `SearchPaths`,
+and the scanner's current `state::Snapshot`. For profile links whose
+canonical targets lie outside the search roots, supply
+`with_discovery` using the latest installation discovery of those same
+roots. A Nix store path needs an exact CLAP candidate from that report.
+Refresh the report when the configured roots or profiles change.
+
+The UID must identify one registry entry. CLAP is the only admitted
+format for this adapter contract. The verifier resolves the path, enforces
+the search boundary, checks quarantine for the path and hash, and reads the
+regular module through a no-follow open with the scanner's 256 MiB file
+limit. The digest must match the scanner's SHA-256 of the SHA-256 of the
+file bytes. A successful `LoadPlan` carries the canonical path, format,
+CLAP class ID and declared ports. The path and hash describe the file at
+validation time. Recheck for each new instance, and synchronize mutable
+installations with file loading where the host opens a path itself.
+
+The optional scanner JSON `ports` array defaults to empty for existing
+manifests. Each port carries `id`, `name`, `direction` (`input` or
+`output`), and a `kind` object with `type` (`audio` or `note`).
+Audio ports also carry `channels` from 1 through 256. There are at most
+256 ports, and IDs are unique within a direction and port kind. The
+plan preserves the scanner's declared port order.
+
+Before supplying saved state to the host, the adapter calls
+`load::validate_state(&plan, bytes)`. The blob holds the eight ASCII
+bytes `XYNSTATE`, a one-byte version (1), a little-endian two-byte
+UTF-8 class ID length (1–4096), the class ID bytes, and the opaque
+host payload. The full blob is capped at 16 MiB. The adapter passes
+the payload after successful validation. Both functions return typed
+refusals for the Control API.
