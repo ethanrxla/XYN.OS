@@ -591,3 +591,23 @@ The version 3 launcher and supervisor exchange a private authorization byte befo
 ## Prompt 28 — done (Block U)
 
 `codex/c3-live-recall` adds explicit raw f32 capture through pw-record, existing source authorization, immediate child signalling on revoke or clock expiry, and a discontinuity on exit. Three fake-tool tests passed with exact samples, a tested revoke-and-reap budget of 500 ms, a new grant that could not consume stale pipe data, and expiry at the exclusive deadline. The crate reuses locked rustix 1.1.4 (Apache-2.0 with LLVM exception, Apache-2.0, or MIT). Claude owns real PipeWire, Nix and VM checks. Revert the live Recall commit to roll back.
+
+### Block U validation
+
+Rust 1.99.1 with umask 022. Each revision passed
+`cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`
+and `cargo test --workspace --locked`.
+
+| Prompt | Implementation | Passed | Failed | Ignored |
+| --- | --- | ---: | ---: | ---: |
+| 25a | `0f1f968` | 471 | 0 | 6 |
+| 26 | `8824e5e` | 474 | 0 | 6 |
+| 27 | `c8294b8` | 477 | 0 | 6 |
+| 28 | `38f8fb7` | 480 | 0 | 6 |
+
+Filtered helper subprocess runs are excluded. The six existing ignored
+tests require FFmpeg. `scripts/check` stops because Nix is unavailable.
+The tests used synthetic PipeWire input and fake tools. Claude owns
+`scripts/check`, live PipeWire and target VM validation. Architect
+review remains pending.
