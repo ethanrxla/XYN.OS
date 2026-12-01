@@ -385,3 +385,9 @@ The BSD-2-Clause maolan-plugin-host 0.1.3 crate from crates.io includes a CLAP s
 - Branch `codex/c1-take-import`, implementation `0194d00` from `f8157cc`. RIFF PCM/Float32 take import checks armed metadata, hashes and builds the existing waveform cache, and returns `asset.register` and `audioClip.place` in transaction order. `clip.place` is the pattern-only route in the current protocol. No route or engine trait change.
 - Engine WAV salvage repairs only copies with identifiable whole frames, verifies existing recovery files for idempotence, and reports ambiguous headers. The signed capture placement correction defaults to zero. The Maolan F1 VM observation and adapter responsibility are in the take contract.
 - macOS Rust 1.99.1 fmt and strict Clippy for xyn-take/xyn-media passed. Locked focused tests passed 35/35 (6 existing ignored), using canonical `TMPDIR=/private/tmp` for an existing path comparison. The three new fixtures include an applied mock-session transaction. Workspace Clippy/tests fail in existing Linux-only landlock/seccompiler dependencies on macOS. Nix and live Maolan validation remain pending.
+
+### Chain 46 done
+
+- Branch `codex/c1-render-parity`, implementation `29c746e`, stacked on 45 at `4d65738`. Library and CLI align within a bounded integer-frame search, report the full zero-padded residual, and emit versioned JSON with CI exit status. The contract documents profile limits, sign convention, and periodic alignment ambiguity.
+- Four fixtures cover bit-identical decoded PCM, delays in both directions and outside the window, gain, polarity, a one-sample glitch with known frame/channel, a nonzero tail, rate conversion and CLI statuses. macOS Rust 1.99.1 passed fmt, strict focused Clippy and 88 locked tests across xyn-render/xyn-media/xyn-take (six existing ignored). Workspace Clippy/tests stop in Linux-only landlock/seccompiler on macOS. Nix and Maolan VM bounce runs remain pending.
+- Block R stops after 46.
