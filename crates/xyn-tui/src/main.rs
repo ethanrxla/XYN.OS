@@ -195,6 +195,14 @@ fn run() -> Result<()> {
                 Some("gain.up") => Some(Action::Gain(1.0)),
                 Some("gain.down") => Some(Action::Gain(-1.0)),
                 Some("mute") => Some(Action::ToggleMute),
+                Some("mixer.solo") => Some(Action::ToggleSolo),
+                Some("mixer.pan.left") => Some(Action::Pan(-0.1)),
+                Some("mixer.pan.right") => Some(Action::Pan(0.1)),
+                Some("mixer.phase") => Some(Action::TogglePhase),
+                Some("mixer.swap") => Some(Action::ToggleSwap),
+                Some("mixer.separation.down") => Some(Action::Separation(-0.1)),
+                Some("mixer.separation.up") => Some(Action::Separation(0.1)),
+                Some("mixer.fx") => Some(Action::ToggleFx),
                 Some("arm") => Some(Action::ToggleArm),
                 Some("project.undo") => Some(Action::Undo),
                 Some("project.redo") => Some(Action::Redo),
@@ -375,8 +383,11 @@ fn draw(
     if height > 1 {
         row(out, width, 1, &ui.transport.label())?;
     }
-    let mut y = 2;
-    let available = height.saturating_sub(5);
+    if height > 2 {
+        row(out, width, 2, &mixer.engine_label())?;
+    }
+    let mut y = 3;
+    let available = height.saturating_sub(7);
     let track_rows = if available > 2 {
         available / 2
     } else {
@@ -385,15 +396,24 @@ fn draw(
     let start = mixer
         .selected
         .saturating_sub(usize::from(track_rows.saturating_sub(1)));
-    for (index, track) in mixer
+    for (index, (id, track)) in mixer
         .tracks
-        .values()
+        .iter()
         .enumerate()
         .skip(start)
         .take(usize::from(track_rows))
     {
         let marker = if index == mixer.selected { ">" } else { " " };
-        row(out, width, y, &track_row(track, marker, width))?;
+        let display = match mixer.meter_peaks.get(id) {
+            Some(peak) if width >= 56 => {
+                let peak = peak_label(*peak);
+                let remaining =
+                    width - unicode_width::UnicodeWidthStr::width(peak.as_str()) as u16 - 2;
+                format!("{}  {peak}", track_row(track, marker, remaining))
+            }
+            _ => track_row(track, marker, width),
+        };
+        row(out, width, y, &display)?;
         y += 1;
     }
     if available > track_rows
@@ -416,7 +436,13 @@ fn draw(
         )?;
         y += 1;
         for (slot, effect) in insert_rows(track, *page, capacity) {
-            let state = if effect.bypass { "bypassed" } else { "active" };
+            let state = if track.fx_off {
+                "held"
+            } else if effect.bypass {
+                "bypassed"
+            } else {
+                "active"
+            };
             row(
                 out,
                 width,
@@ -427,6 +453,37 @@ fn draw(
         }
     } else {
         *page = 0;
+    }
+    if height >= 7
+        && let Some((id, track)) = selected(mixer)
+    {
+        let on = |value| if value { "on" } else { "off" };
+        row(
+            out,
+            width,
+            height - 4,
+            &format!(
+                "Solo {} · Pan {:+.1} · Phase {} · Swap {}",
+                on(track.solo),
+                track.pan,
+                on(track.phase_invert),
+                on(track.swap_lr)
+            ),
+        )?;
+        let peak = mixer
+            .meter_peaks
+            .get(id)
+            .map_or_else(|| "—".into(), |peak| peak_label(*peak));
+        row(
+            out,
+            width,
+            height - 3,
+            &format!(
+                "Separation {:+.1} · FX {} · Peak {peak}",
+                track.stereo_separation,
+                on(!track.fx_off)
+            ),
+        )?;
     }
     if height >= 3 {
         row(
@@ -578,6 +635,14 @@ fn draw_editor(
         row(out, width, height - 1, &footer)?;
     }
     out.flush()
+}
+
+fn peak_label(peak: f64) -> String {
+    if peak <= 0.0 {
+        "−∞ dBFS".into()
+    } else {
+        format!("{:+.1} dBFS", 20.0 * peak.log10())
+    }
 }
 
 fn track_row(track: &Track, marker: &str, width: u16) -> String {

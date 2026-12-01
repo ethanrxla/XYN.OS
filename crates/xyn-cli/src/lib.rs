@@ -42,6 +42,7 @@ impl SocketClient {
         }
         let mut encoded = String::new();
         let mut page = response.result.take().ok_or("missing project page")?;
+        let warning = page.get("journalWarning").cloned();
         loop {
             let strings = page["projectChunks"]
                 .as_array()
@@ -55,7 +56,11 @@ impl SocketClient {
                 return Err("paged project exceeds client size limit".into());
             }
             if page["nextCursor"].is_null() {
-                response.result = Some(serde_json::from_str(&encoded)?);
+                let mut value: Value = serde_json::from_str(&encoded)?;
+                if let Some(warning) = warning {
+                    value["journalWarning"] = warning;
+                }
+                response.result = Some(value);
                 return Ok(response);
             }
             let cursor = page["nextCursor"]

@@ -614,6 +614,7 @@ impl<E: EngineControl> Session<E> {
             snapshot["redoDepth"] = redo.into();
             snapshot["masterTrackId"] = self.project.master_track_id().into();
             snapshot["transport"] = serde_json::json!(self.transport);
+            snapshot["engineStatus"] = self.engine_status_payload();
             let encoded = serde_json::to_string(&snapshot)
                 .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
             let mut payload = if args.cursor.is_none()

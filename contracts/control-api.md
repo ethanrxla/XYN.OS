@@ -905,3 +905,21 @@ registry the inventory starts empty. Installed descriptors participate in
 checkpoint restore and absent descriptors retain their placeholders.
 Adapters can supply live snapshots and host-configured Recall, Trace,
 scanner and Lab instances through `EngineControl`.
+
+#### Daemon client parity
+
+All registered actions are listed by `xyn --help` and available as
+`xyn ROUTE [JSON]` or `xyn call ROUTE JSON`. XynScript supports one
+standalone `call("route.name", "JSON object")` with the current project
+revision. For example, `xyn -c 'call("engine.status", "{}")'` reads
+engine status. Escape embedded JSON quotes in XynScript strings.
+`events.subscribe` streams on the CLI when run directly, with
+`xyn -c` or from a file using `xyn run`. Reversible multi-edit
+XynScript programs continue to use transactions.
+
+The terminal mixer reads the initial engine status from `project.get`
+and follows subsequent engine and transport events. Its help includes
+solo, pan, phase inversion, channel swap, stereo separation and FX-off.
+Edits use the current revision and displays refresh from acknowledged
+state. The peak readout follows the latest metering snapshot when
+available. Its meter feed is opt-in at 30 Hz.
