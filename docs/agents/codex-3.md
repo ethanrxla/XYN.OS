@@ -611,3 +611,20 @@ tests require FFmpeg. `scripts/check` stops because Nix is unavailable.
 The tests used synthetic PipeWire input and fake tools. Claude owns
 `scripts/check`, live PipeWire and target VM validation. Architect
 review remains pending.
+
+### Block U check against main at `5493094`
+
+Merged `main` into the Trace branch and carried the merge through Patch
+and Recall. The Block U implementation matched the original stack after
+the merges. Formatting, locked workspace Clippy with warnings denied,
+and locked workspace tests passed on every branch.
+
+| Prompt | Merge commit | Passed | Failed | Ignored |
+| --- | --- | ---: | ---: | ---: |
+| 26 | `25b53a6` | 489 | 0 | 7 |
+| 27 | `ff35348` | 492 | 0 | 7 |
+| 28 | `6872e98` | 495 | 0 | 7 |
+
+The ignored tests are six FFmpeg-dependent tests and the daemon lifecycle
+fixture's subprocess entry point. `scripts/check` still requires Nix.
+Live PipeWire and VM validation remain with Claude.
