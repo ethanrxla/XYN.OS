@@ -1,5 +1,10 @@
 //! The XynOS shell: the DAOS's own window, in Iced (chosen in the D06 spike, `spikes/shell-toolkit/SPIKE.md`).
-//! Today it is the mixer's strips, on the control service `xynd`.
+//! Today it is the playlist over the mixer's strips, on the control service `xynd`, with the transport in the bar
+//! at the top.
+//!
+//! The playlist (`xyn_shell_core::playlist`) is one canvas: a row for each track with the project's clips on a
+//! timeline of bars. The ruler moves the playhead, a press on an empty part of a row places a pattern there, and
+//! the wheel scrolls it (with Shift, sideways).
 //!
 //! The strips are one canvas that draws the shared list of shapes (`xyn_shell_core::paint`). The part that
 //! does not move is kept in canvas caches and drawn again only when the mixer changes. The meters are drawn
@@ -37,9 +42,14 @@ use iced::{
 };
 use xyn_shell_core::desk::Desk;
 use xyn_shell_core::mixer::{Mixer, Refresh};
-use xyn_shell_core::paint::{Anchor, Colour, Design, Face, Hit, Layout, Shape, Sheet};
+use xyn_shell_core::paint::{Anchor, Colour, Control, Design, Face, Hit, Layout, Shape, Sheet};
+use xyn_shell_core::playlist::{Arrangement, Spot, Transport, View};
 
-const BAR: f32 = 28.0;
+const BAR: f32 = 32.0;
+
+/// The playlist's height when the window opens, and the least it may be made.
+const PLAYLIST: f32 = 300.0;
+const PLAYLIST_LEAST: f32 = 120.0;
 
 /// The narrowest the window opens, so that the bar's words fit over a project of one or two tracks.
 const NARROWEST: f32 = 720.0;
@@ -51,15 +61,17 @@ const WIDEST: f32 = 1240.0;
 /// The height of the scroll bar under the strips.
 const SCROLL: f32 = 10.0;
 
-/// The window's size for strips that take `wide` by `high`.
-fn window_size(wide: f32, high: f32) -> Size {
-    Size::new(wide.clamp(NARROWEST, WIDEST), high + BAR + SCROLL)
+/// The window's size when it opens, for strips `high` tall: the bar, the playlist and the strips, as wide as the
+/// widest window, since the playlist uses the room.
+fn window_size(high: f32) -> Size {
+    Size::new(WIDEST, BAR + PLAYLIST + high + SCROLL)
 }
 
-/// The smallest the window may be made: as tall as the strips, so that no arm key or fader is cut off (they are
-/// placed at fixed heights), and no narrower than the narrowest window. Wider projects scroll sideways instead.
+/// The smallest the window may be made: the strips whole, so that no arm key or fader is cut off (they are placed
+/// at fixed heights), some of the playlist, and no narrower than the narrowest window. Wider projects scroll
+/// sideways instead.
 fn least_size(high: f32) -> Size {
-    Size::new(NARROWEST, high + BAR + SCROLL)
+    Size::new(NARROWEST, BAR + PLAYLIST_LEAST + high + SCROLL)
 }
 const FRAME: Duration = Duration::from_micros(16_667);
 /// How often a shell wired to a control service reads the project again.
@@ -75,7 +87,21 @@ enum Message {
     Moved(f32),
     Released,
     Arm(usize),
+    Mute(usize),
     Select(usize),
+    /// A control the engine has no call for yet: the bar says so.
+    Unwired(Control),
+    AddTrack,
+    Play,
+    Stop,
+    /// Space: plays if stopped, stops if playing.
+    Toggle,
+    /// The ruler was pressed at this tick.
+    Seek(u64),
+    /// An empty part of a track's row was pressed, at this bar: a pattern goes there.
+    Place(usize, u32),
+    /// Restarts the control service, when its engine stopped answering.
+    RestartEngine,
     Undo,
     /// The window is open (`XYN_SHELL_EDITOR`).
     Opened(window::Id),
@@ -86,6 +112,10 @@ enum Message {
 struct Shell {
     mixer: Mixer,
     layout: Layout,
+    arrangement: Arrangement,
+    /// The transport as last read, and when.
+    transport: Transport,
+    heard: Instant,
     sprites: HashMap<(Sheet, u32), image::Handle>,
     /// The part that does not move, cut into layers, and a cache for each layer.
     layers: Vec<Vec<Shape>>,
@@ -145,6 +175,8 @@ impl Shell {
 
     fn with(mixer: Mixer) -> Self {
         let layout = Layout::of(&mixer);
+        let arrangement = Arrangement::of(&mixer);
+        let transport = Transport::of(mixer.project());
         let shape = mixer.shape();
         // Every cell of every sheet, cut once. A canvas draws a whole image, so each cell is an image of its own.
         let mut sprites = HashMap::new();
@@ -167,6 +199,9 @@ impl Shell {
         let mut shell = Self {
             mixer,
             layout,
+            arrangement,
+            transport,
+            heard: Instant::now(),
             sprites,
             layers: Vec::new(),
             caches: Vec::new(),
@@ -245,14 +280,44 @@ impl Shell {
                 Ok(())
             }
             Message::Arm(index) => self.mixer.toggle_arm(index),
+            Message::Mute(index) => self.mixer.toggle_mute(index),
             Message::Select(index) => {
                 self.mixer.select(index);
+                Ok(())
+            }
+            Message::Unwired(control) => {
+                self.mixer.tell(control.words());
+                Ok(())
+            }
+            Message::AddTrack => self.mixer.add_track(),
+            Message::Play => self.mixer.play(),
+            Message::Stop => self.mixer.stop(),
+            Message::Toggle if self.transport.playing => self.mixer.stop(),
+            Message::Toggle => self.mixer.play(),
+            Message::Seek(tick) => self.mixer.seek(tick),
+            Message::Place(index, bar) => {
+                self.mixer.select(index);
+                self.mixer.place(index, bar)
+            }
+            Message::RestartEngine => {
+                // xynd opens the project it had again when it starts. systemctl waits for the restart, so it
+                // runs beside the window; the polls find the service again when it answers.
+                let started = std::process::Command::new("systemctl")
+                    .args(["--user", "restart", "xynd.service"])
+                    .spawn();
+                self.mixer.tell(match started {
+                    Ok(_) => "Restarting the engine…".to_owned(),
+                    Err(why) => format!("The engine could not be restarted: {why}"),
+                });
                 Ok(())
             }
             Message::Undo => self.mixer.undo(),
             // On a failure the bar says why (`Mixer::status`), and the next poll tries again.
             Message::Poll => match self.mixer.refresh() {
-                Ok(Refresh::Same) => return Task::none(),
+                Ok(Refresh::Same) => {
+                    self.listen();
+                    return Task::none();
+                }
                 Ok(_) => Ok(()),
                 Err(refusal) => Err(refusal),
             },
@@ -280,6 +345,8 @@ impl Shell {
     /// answer to any command (an Undo may take back a track made elsewhere), the layout is made anew first, and
     /// the window is asked to fit it.
     fn reshape(&mut self) -> Task<Message> {
+        self.arrangement = Arrangement::of(&self.mixer);
+        self.listen();
         if self.mixer.shape() == self.shape {
             self.relayer();
             return Task::none();
@@ -287,20 +354,49 @@ impl Shell {
         self.shape = self.mixer.shape();
         self.layout = Layout::of(&self.mixer);
         self.relayer();
-        let (wide, high) = self.layout.size();
-        window::latest().and_then(move |id| {
-            Task::batch([
-                window::set_min_size(id, Some(least_size(high))),
-                window::resize(id, window_size(wide, high)),
-            ])
-        })
+        let (_, high) = self.layout.size();
+        window::latest().and_then(move |id| window::set_min_size(id, Some(least_size(high))))
+    }
+
+    /// Takes the transport the session last reported; the playhead runs on from it while playing.
+    fn listen(&mut self) {
+        let transport = Transport::of(self.mixer.project());
+        if transport != self.transport {
+            self.transport = transport;
+            self.heard = Instant::now();
+        }
+    }
+
+    /// Where the playhead is now, in ticks.
+    fn playhead(&self) -> f64 {
+        self.transport.at(self.heard.elapsed().as_secs_f32())
+    }
+
+    fn playlist(&self) -> Element<'_, Message> {
+        Canvas::new(Playlist { shell: self })
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
+        // Keys no widget took: Space plays and stops, Ctrl+Z takes back the last step.
+        let keys = keyboard::listen().filter_map(|event| match event {
+            keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Space),
+                ..
+            } => Some(Message::Toggle),
+            keyboard::Event::KeyPressed {
+                key: keyboard::Key::Character(letter),
+                modifiers,
+                ..
+            } if modifiers.command() && letter.as_str() == "z" => Some(Message::Undo),
+            _ => None,
+        });
         if self.editor {
-            window::open_events().map(Message::Opened)
+            Subscription::batch([keys, window::open_events().map(Message::Opened)])
         } else {
-            Subscription::none()
+            keys
         }
     }
 
@@ -331,7 +427,47 @@ impl Shell {
     fn view(&self) -> Element<'_, Message> {
         let design = Design::get();
         let ground = colour(design.raised);
-        let bar = row![
+        let key = |words: String, lit: Option<Colour>, message: Message| {
+            button(text(words).font(face(Face::Label700)).size(12))
+                .padding([3, 10])
+                .on_press(message)
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(colour(match lit {
+                        Some(lit) => lit,
+                        None if status == button::Status::Pressed => design.well,
+                        None => design.control,
+                    }))),
+                    text_color: colour(if lit.is_some() {
+                        design.on_accent
+                    } else {
+                        design.text
+                    }),
+                    border: Border {
+                        color: colour(design.border),
+                        width: 1.0,
+                        radius: 3.0.into(),
+                    },
+                    ..button::Style::default()
+                })
+        };
+        let playing = self.transport.playing;
+        let counter = Transport::counter(self.playhead(), self.arrangement.beats_per_bar);
+        let mut bar = row![
+            key(
+                "Play".to_owned(),
+                playing.then_some(design.play),
+                Message::Play
+            ),
+            key("Stop".to_owned(), None, Message::Stop),
+            text(counter)
+                .font(face(Face::Mono600))
+                .size(15)
+                .color(colour(design.text)),
+            text(format!("{:.1} BPM", self.transport.bpm))
+                .font(face(Face::Mono400))
+                .size(12)
+                .color(colour(design.text_secondary)),
+            key("Add track".to_owned(), None, Message::AddTrack),
             text(self.mixer.title())
                 .font(face(Face::Label600))
                 .size(13)
@@ -341,28 +477,17 @@ impl Shell {
                 .font(face(Face::Label600))
                 .size(12)
                 .color(colour(design.text_secondary)),
-            button(text("Undo").font(face(Face::Label600)).size(12))
-                .padding([2, 8])
-                .on_press(Message::Undo)
-                .style(move |_, status| button::Style {
-                    background: Some(Background::Color(colour(
-                        if status == button::Status::Pressed {
-                            design.well
-                        } else {
-                            design.control
-                        }
-                    ))),
-                    text_color: colour(design.text),
-                    border: Border {
-                        color: colour(design.border),
-                        width: 1.0,
-                        radius: 3.0.into(),
-                    },
-                    ..button::Style::default()
-                }),
         ]
-        .spacing(8)
+        .spacing(10)
         .align_y(alignment::Vertical::Center);
+        if self.mixer.engine_stopped() {
+            bar = bar.push(key(
+                "Restart engine".to_owned(),
+                Some(design.accent),
+                Message::RestartEngine,
+            ));
+        }
+        let bar = bar.push(key("Undo".to_owned(), None, Message::Undo));
         column![
             container(bar)
                 .padding([0, 8])
@@ -373,6 +498,7 @@ impl Shell {
                     background: Some(Background::Color(ground)),
                     ..container::Style::default()
                 }),
+            self.playlist(),
             self.strips(),
         ]
         .into()
@@ -422,6 +548,7 @@ impl Shell {
                         line_height: LineHeight::default(),
                         font: face(*cut),
                         align_x: match anchor {
+                            Anchor::Start => iced::widget::text::Alignment::Left,
                             Anchor::Middle => iced::widget::text::Alignment::Center,
                             Anchor::End => iced::widget::text::Alignment::Right,
                         },
@@ -553,6 +680,7 @@ fn reach(shape: &Shape) -> [f32; 4] {
                     at.1 + half,
                 ],
                 (false, Anchor::End) => [at.0 - long, at.1 - half, at.0, at.1 + half],
+                (false, Anchor::Start) => [at.0, at.1 - half, at.0 + long, at.1 + half],
             }
         }
         Shape::Line { points, width, .. } => around(points, *width),
@@ -611,7 +739,10 @@ impl canvas::Program<Message> for Strips<'_> {
                         Message::Grabbed(index, shell.layout.fader_at(at.y))
                     }
                     Hit::Arm(index) => Message::Arm(index),
+                    Hit::Light(index) => Message::Mute(index),
                     Hit::Select(index) => Message::Select(index),
+                    Hit::Add => Message::AddTrack,
+                    Hit::Unwired(_, control) => Message::Unwired(control),
                 };
                 Some(canvas::Action::publish(message).and_capture())
             }
@@ -675,6 +806,104 @@ impl canvas::Program<Message> for Strips<'_> {
     }
 }
 
+/// The playlist's canvas. Its own state is how far it is scrolled.
+#[derive(Debug)]
+struct Playlist<'a> {
+    shell: &'a Shell,
+}
+
+impl Playlist<'_> {
+    fn view(&self, scrolled: (f32, f32), bounds: Rectangle) -> View {
+        View {
+            left: scrolled.0,
+            top: scrolled.1,
+            width: bounds.width,
+            height: bounds.height,
+        }
+        .clamped(&self.shell.arrangement)
+    }
+}
+
+impl canvas::Program<Message> for Playlist<'_> {
+    type State = (f32, f32);
+
+    fn update(
+        &self,
+        scrolled: &mut (f32, f32),
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        let shell = self.shell;
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let at = cursor.position_in(bounds)?;
+                let view = self.view(*scrolled, bounds);
+                let message = match shell.arrangement.spot(&shell.mixer, view, at.x, at.y)? {
+                    Spot::Seek(tick) => Message::Seek(tick),
+                    Spot::Light(index) => Message::Mute(index),
+                    Spot::Arm(index) => Message::Arm(index),
+                    Spot::Select(index) | Spot::Clip(index) => Message::Select(index),
+                    Spot::Place(index, bar) => Message::Place(index, bar),
+                    Spot::Add => Message::AddTrack,
+                };
+                Some(canvas::Action::publish(message).and_capture())
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                cursor.position_in(bounds)?;
+                let (x, y) = match delta {
+                    mouse::ScrollDelta::Lines { x, y } => (x * 48.0, y * 48.0),
+                    mouse::ScrollDelta::Pixels { x, y } => (*x, *y),
+                };
+                // The wheel scrolls the rows; with Shift, or a wheel that turns sideways, the bars.
+                let sideways = SHIFT.with(Cell::get);
+                let (x, y) = if sideways { (y, 0.0) } else { (x, y) };
+                let view = View {
+                    left: scrolled.0 - x,
+                    top: scrolled.1 - y,
+                    ..self.view(*scrolled, bounds)
+                }
+                .clamped(&shell.arrangement);
+                *scrolled = (view.left, view.top);
+                Some(canvas::Action::request_redraw().and_capture())
+            }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                SHIFT.with(|shift| shift.set(modifiers.shift()));
+                None
+            }
+            Event::Window(window::Event::RedrawRequested(now)) if shell.transport.playing => {
+                Some(canvas::Action::request_redraw_at(*now + FRAME))
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        scrolled: &(f32, f32),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let shell = self.shell;
+        let view = self.view(*scrolled, bounds);
+        let mut frame = Frame::new(renderer, bounds.size());
+        shell.paint(
+            &mut frame,
+            &shell
+                .arrangement
+                .shapes(&shell.mixer, view, shell.playhead()),
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
+thread_local! {
+    /// Whether Shift is held, for the playlist's wheel.
+    static SHIFT: Cell<bool> = const { Cell::new(false) };
+}
+
 fn theme() -> Theme {
     let design = Design::get();
     Theme::custom(
@@ -736,7 +965,7 @@ fn main() -> iced::Result {
             std::process::exit(2);
         }
     };
-    let (wide, high) = Layout::of(&mixer).size();
+    let (_, high) = Layout::of(&mixer).size();
     if let Ok(mut opened) = OPENED.lock() {
         *opened = Some(mixer);
     }
@@ -745,7 +974,7 @@ fn main() -> iced::Result {
         .theme(|_: &Shell| theme())
         .subscription(Shell::subscription)
         .window(window::Settings {
-            size: window_size(wide, high),
+            size: window_size(high),
             min_size: Some(least_size(high)),
             resizable: true,
             ..window::Settings::default()
@@ -876,14 +1105,121 @@ mod tests {
     }
 
     #[test]
-    fn the_window_cannot_be_made_shorter_than_its_strips() {
-        for (wide, high) in [(300.0, 400.0), (900.0, 520.0), (4000.0, 520.0)] {
-            let opened = window_size(wide, high);
+    fn the_window_cannot_be_made_shorter_than_its_strips_and_some_playlist() {
+        for high in [400.0, 520.0] {
+            let opened = window_size(high);
             let least = least_size(high);
-            assert_eq!(least.height, opened.height, "{wide} x {high}");
-            assert!(least.height >= high + BAR, "the strips fit under the bar");
-            assert!(least.width <= opened.width, "{wide} x {high}");
+            assert!(least.height <= opened.height, "{high}");
+            assert!(
+                least.height >= BAR + PLAYLIST_LEAST + high + SCROLL,
+                "the strips fit whole under the bar and some of the playlist"
+            );
+            assert!(least.width <= opened.width, "{high}");
         }
+    }
+
+    /// Presses the playlist, in a view of the given size, and hands what it published to the shell.
+    fn press_playlist(shell: &mut Shell, size: Size, x: f32, y: f32) -> Vec<Message> {
+        let mut ui = Simulator::with_size(settings(), size, shell.playlist());
+        let at = Point::new(x, y);
+        ui.point_at(at);
+        let _ = ui.simulate([
+            Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            press().unwrap(),
+        ]);
+        let sent: Vec<Message> = ui.into_messages().collect();
+        for message in &sent {
+            let _ = shell.update(*message);
+        }
+        sent
+    }
+
+    #[test]
+    fn the_playlist_places_patterns_moves_the_playhead_and_mutes() {
+        use xyn_shell_core::playlist::{BAR_WIDTH, HEAD, ROW, RULER};
+        let socket = service("playlist");
+        let mut shell = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
+        let size = Size::new(1200.0, 600.0);
+        let row_of = |shell: &Shell, name: &str| {
+            shell
+                .arrangement
+                .rows
+                .iter()
+                .position(|&index| shell.mixer.strips()[index].held.name == name)
+                .unwrap()
+        };
+        // Kick's row, the third bar: the project has no patterns, so one is made and placed there.
+        let kick = row_of(&shell, "Kick");
+        let middle = RULER + kick as f32 * ROW + ROW / 2.0;
+        let sent = press_playlist(&mut shell, size, HEAD + 2.5 * BAR_WIDTH, middle);
+        let index = shell.arrangement.rows[kick];
+        assert_eq!(sent, [Message::Place(index, 2)]);
+        assert_eq!(shell.mixer.status(), "The session applied the last change");
+        let blocks: Vec<_> = shell
+            .arrangement
+            .blocks
+            .iter()
+            .map(|block| (block.row, block.start, block.length))
+            .collect();
+        assert_eq!(blocks, [(kick, 2 * 3840, 3840)]);
+        assert_eq!(
+            shell.arrangement.blocks[0].marks.len(),
+            4,
+            "a beat on each quarter"
+        );
+        // The same pattern again, a bar later; a press on the clip itself only selects the track.
+        let _ = press_playlist(&mut shell, size, HEAD + 3.5 * BAR_WIDTH, middle);
+        assert_eq!(shell.arrangement.blocks.len(), 2);
+        let patterns = shell.mixer.project()["patterns"].as_object().unwrap().len();
+        assert_eq!(patterns, 1, "the brush keeps the pattern");
+        assert_eq!(
+            press_playlist(&mut shell, size, HEAD + 2.5 * BAR_WIDTH, middle),
+            [Message::Select(index)]
+        );
+        assert_eq!(shell.arrangement.blocks.len(), 2);
+        // The ruler moves the playhead, to the nearest beat.
+        let sent = press_playlist(&mut shell, size, HEAD + 4.0 * BAR_WIDTH + 1.0, 10.0);
+        assert_eq!(sent, [Message::Seek(4 * 3840)]);
+        assert_eq!(shell.transport.position, 4 * 3840);
+        // The light in Kick's header mutes it, in the session.
+        assert!(!shell.mixer.strips()[index].held.muted);
+        let sent = press_playlist(&mut shell, size, 34.0, middle + 7.0);
+        assert_eq!(sent, [Message::Mute(index)]);
+        assert!(shell.mixer.strips()[index].held.muted);
+        assert!(
+            shell.mixer.project()["tracks"][&shell.mixer.strips()[index].id]["muted"]
+                .as_bool()
+                .unwrap()
+        );
+        // And the row under the tracks adds one.
+        let count = shell.mixer.strips().len();
+        let add = RULER + shell.arrangement.rows.len() as f32 * ROW + 10.0;
+        assert_eq!(
+            press_playlist(&mut shell, size, 30.0, add),
+            [Message::AddTrack]
+        );
+        assert_eq!(shell.mixer.strips().len(), count + 1);
+        assert_eq!(
+            shell.mixer.strips()[shell.mixer.selected()].held.name,
+            "Track 12",
+            "the demo has eleven tracks that record"
+        );
+    }
+
+    #[test]
+    fn play_and_stop_reach_the_session() {
+        let socket = service("transport");
+        let mut shell = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
+        assert!(!shell.transport.playing);
+        let _ = shell.update(Message::Play);
+        assert!(shell.transport.playing);
+        let _ = shell.update(Message::Stop);
+        assert!(!shell.transport.playing);
+        // Space plays if stopped and stops if playing.
+        let _ = shell.update(Message::Toggle);
+        assert!(shell.transport.playing);
+        let _ = shell.update(Message::Toggle);
+        assert!(!shell.transport.playing);
     }
 
     #[test]
@@ -904,7 +1240,7 @@ mod tests {
         }
         let mut shell = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
         let (wide, high) = shell.layout.size();
-        let window = window_size(wide, high);
+        let window = window_size(high);
         assert!(
             wide > WIDEST && window.width == WIDEST,
             "{wide} wide opens at {}",
@@ -967,16 +1303,42 @@ mod tests {
             [Message::Select(2)]
         );
         assert_eq!(shell.mixer.selected(), 2);
-        // Its light, its knobs, its phase key and its effects key are pictures: a press publishes nothing.
-        for (x, y) in [
-            (130.0, 82.0),
-            (130.0, 100.0),
-            (130.0, 126.0),
-            (121.0, 145.0),
-            (139.0, 331.0),
+        // Its light mutes it, in the session.
+        assert_eq!(
+            act(&mut shell, &[(130.0, 82.0, press())]),
+            [Message::Mute(2)]
+        );
+        assert!(shell.mixer.strips()[2].held.muted);
+        assert!(shell.mixer.reported().expect("the session reports")[2].muted);
+        // Its knobs, its phase key and its effects key have no engine call yet: the bar says so, and nothing
+        // changes.
+        for (x, y, control) in [
+            (130.0, 100.0, Control::Pan),
+            (130.0, 126.0, Control::Separation),
+            (121.0, 145.0, Control::Phase),
+            (139.0, 145.0, Control::Swap),
+            (139.0, 331.0, Control::Effects),
         ] {
-            assert_eq!(act(&mut shell, &[(x, y, press())]), [], "at {x}, {y}");
+            assert_eq!(
+                act(&mut shell, &[(x, y, press())]),
+                [Message::Unwired(control)],
+                "at {x}, {y}"
+            );
+            assert_eq!(shell.mixer.status(), control.words());
         }
+        // The column after the tracks adds one.
+        let add = shell
+            .layout
+            .columns()
+            .iter()
+            .find_map(|&(left, column)| (column == Column::Add).then_some(left))
+            .unwrap();
+        let count = shell.mixer.strips().len();
+        assert_eq!(
+            act(&mut shell, &[(add + 18.0, 120.0, press())]),
+            [Message::AddTrack]
+        );
+        assert_eq!(shell.mixer.strips().len(), count + 1);
         // Moving the pointer with nothing held publishes nothing either.
         assert_eq!(
             act(&mut shell, &[(124.0, 200.0, None), (124.0, 260.0, None)]),

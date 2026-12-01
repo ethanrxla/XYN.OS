@@ -9,15 +9,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use xyn_control::storage::{ProjectFileAccess, ProjectStore};
 use xyn_control::{EngineControl, Session, unix};
-use xyn_protocol::{API_VERSION, Command, Error, ErrorCode, Request, Response, Status};
+use xyn_protocol::{
+    API_VERSION, Command, Error, ErrorCode, Request, Response, Status, TransportCommand,
+    TransportMode, TransportState,
+};
 
 /// The project file the desk keeps, by the name the session knows it.
 const FILE: &str = "demo.xyn";
 
 /// An engine that accepts every command and plays nothing. The session in front of it still validates
-/// each request and keeps the project, which is all the shell sees of an engine.
+/// each request and keeps the project, which is all the shell sees of an engine. Its transport is a state that
+/// plays, stops and seeks as the silent preview service's does (`crates/xyn-preview`), without moving.
 #[derive(Debug, Default)]
-pub struct QuietEngine;
+pub struct QuietEngine {
+    transport: TransportState,
+}
 
 impl EngineControl for QuietEngine {
     fn apply(&mut self, _command: &Command) -> Result<(), Error> {
@@ -27,6 +33,23 @@ impl EngineControl for QuietEngine {
     /// The `xyn` command line sends a script's edits as one transaction.
     fn apply_transaction(&mut self, _commands: &[Command]) -> Result<(), (Option<usize>, Error)> {
         Ok(())
+    }
+
+    fn transport(&mut self, command: TransportCommand) -> Result<TransportState, Error> {
+        match command {
+            TransportCommand::Play => self.transport.mode = TransportMode::Playing,
+            TransportCommand::Stop => self.transport.mode = TransportMode::Stopped,
+            TransportCommand::Record => {
+                return Err(Error {
+                    code: ErrorCode::Unsupported,
+                    message: "the shell's own session has no engine to record with".into(),
+                    cycle_path: Vec::new(),
+                });
+            }
+            TransportCommand::Seek(tick) => self.transport.position_ticks = tick,
+            TransportCommand::SetTempo(bpm) => self.transport.bpm = bpm,
+        }
+        Ok(self.transport)
     }
 
     fn restore_project(&mut self, _snapshot: &Value) -> Result<(), Error> {
@@ -155,7 +178,7 @@ impl Desk {
     pub fn new() -> Self {
         Self {
             link: Link::Here(Box::new(
-                Session::new(QuietEngine).with_project_store(Memory::default()),
+                Session::new(QuietEngine::default()).with_project_store(Memory::default()),
             )),
             sent: 0,
             revision: 0,
