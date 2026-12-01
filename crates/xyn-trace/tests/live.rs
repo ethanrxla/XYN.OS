@@ -9,37 +9,7 @@ use xyn_trace::live::{Error, MAX_LINE_BYTES, MAX_OBJECTS, Monitor, Replay, Snaps
 
 const DUMP: &[u8] = include_bytes!("fixtures/engine.json");
 
-fn stream() -> Vec<u8> {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/pipewire/monitor-synthetic.json-stream");
-    match fs::read(fixture) {
-        Ok(bytes) => bytes,
-        // Nix's Rust source closure contains the crates only.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            use serde_json::{Value, json};
-            let objects: Vec<Value> = serde_json::from_slice(DUMP).unwrap();
-            let node = objects
-                .iter()
-                .find(|obj| obj["type"] == "PipeWire:Interface:Node")
-                .unwrap();
-            let link = objects
-                .iter()
-                .find(|obj| obj["type"] == "PipeWire:Interface:Link")
-                .unwrap();
-            let mut changed = node.clone();
-            changed["info"]["props"]["node.description"] = json!("Synthetic monitor update");
-            format!(
-                "{}\n{}\n{}\n{}\n",
-                json!(objects),
-                json!([changed]),
-                json!([{"id":link["id"],"info":null}]),
-                json!([node, link])
-            )
-            .into_bytes()
-        }
-        Err(error) => panic!("{error}"),
-    }
-}
+const STREAM: &[u8] = include_bytes!("fixtures/monitor-synthetic.json-stream");
 
 fn until(mut test: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(4);
@@ -53,7 +23,7 @@ fn until(mut test: impl FnMut() -> bool) {
 fn monitor_replay_matches_dump_after_changes_and_removal() {
     let mut replay = Replay::default();
     let mut updates = Vec::new();
-    for bytes in stream().chunks(13) {
+    for bytes in STREAM.chunks(13) {
         updates.extend(replay.push(bytes).unwrap());
     }
     let final_graph = replay.snapshot().unwrap();
