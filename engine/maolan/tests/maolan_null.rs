@@ -94,6 +94,35 @@ fn adapter_drives_the_real_engine() {
         .unwrap();
     assert_eq!(names(&mut engine), [format!("xyn-{A}")]);
 
+    // Maolan would accept a clip it cannot decode and play silence; the adapter refuses it
+    // before the engine sees it, and the engine keeps what it had.
+    let damaged = b"RIFF\x04\0\0\0WAVEjunk";
+    std::fs::write(root.join("damaged.wav"), damaged).unwrap();
+    let damaged_sha = format!("{:x}", Sha256::digest(damaged));
+    let (index, err) = engine
+        .apply_transaction(&[
+            command("track.create", json!({"trackId": B, "name": "Other"})),
+            command(
+                "asset.register",
+                json!({"sha256": damaged_sha, "path": "damaged.wav", "sampleRate": 48000,
+                       "frames": 48000}),
+            ),
+            command(
+                "audioClip.place",
+                json!({"clipId": "00000000-0000-4000-8000-0000000000c9", "trackId": B,
+                       "assetSha256": damaged_sha, "startSample": 0, "offsetSamples": 0,
+                       "lengthSamples": 48000}),
+            ),
+        ])
+        .unwrap_err();
+    assert_eq!(
+        (index, err.code),
+        (Some(2), ErrorCode::LoadFailed),
+        "{err:?}"
+    );
+    assert_eq!(names(&mut engine), [format!("xyn-{A}")]);
+    assert_eq!(engine.clip_order()[&format!("xyn-{A}")].len(), 1);
+
     let state = engine.transport(TransportCommand::Seek(960)).unwrap();
     assert_eq!(state.position_ticks, 960);
     assert_eq!(

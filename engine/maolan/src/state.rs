@@ -20,7 +20,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use xyn_protocol::{AudioFades, Command, Error, ErrorCode, SlotContent, SourceTrackKind, TempoMap};
 
-use crate::backend::{ClipLoad, MASTER_OUTPUT};
+use crate::{
+    backend::{ClipLoad, MASTER_OUTPUT},
+    source::{Sources, WavProblem},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrackKind {
@@ -54,6 +57,10 @@ pub(crate) struct AssetState {
     pub(crate) path: PathBuf,
     pub(crate) sample_rate: u32,
     pub(crate) frames: u64,
+    /// The snapshot did not mark the path root-relative: it is inside a project bundle, or it
+    /// comes from a plain project saved before assets were scoped (schema 10 and older), whose
+    /// paths are root-relative too. Only the hash check can tell them apart (`check_playable`).
+    pub(crate) scoped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +78,8 @@ pub(crate) struct Context<'a> {
     /// Directory that root-relative asset paths resolve against (the project store root).
     pub(crate) asset_root: &'a Path,
     pub(crate) sample_rate: u32,
+    /// Hashes and WAV headers of the source files, cached across edits.
+    pub(crate) sources: &'a Sources,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -211,13 +220,15 @@ impl Mirror {
                         "asset hash already registered",
                     ));
                 }
-                // The session already verified the file's hash under the same root.
+                // The session verified the file's hash under the same root. Placing a clip checks
+                // it again, with the header, because the file can change in between.
                 self.assets.insert(
                     args.sha256.clone(),
                     AssetState {
                         path: cx.asset_root.join(&args.path),
                         sample_rate: args.sample_rate,
                         frames: args.frames,
+                        scoped: false,
                     },
                 );
             }
@@ -329,7 +340,8 @@ impl Mirror {
         Ok(())
     }
 
-    /// O(log tracks + log assets) plus one file stat.
+    /// O(log tracks + log assets) plus one file stat, or one read of a source file the adapter
+    /// has not seen in its current state.
     fn insert_clip(&mut self, id: String, clip: ClipState, cx: &Context<'_>) -> Result<(), Error> {
         let track = self
             .tracks
@@ -345,7 +357,7 @@ impl Mirror {
             .assets
             .get(&clip.asset_sha256)
             .ok_or_else(|| error(ErrorCode::NotFound, "asset not registered"))?;
-        check_playable(asset, cx)?;
+        check_playable(&clip.asset_sha256, asset, cx)?;
         if clip.length_samples == 0
             || clip
                 .offset_samples
@@ -364,7 +376,8 @@ impl Mirror {
 
     /// Parse a project snapshot (the session's serialized model) into the state the engine
     /// should hold. Refuses, with nothing changed, any project that uses something the adapter
-    /// cannot make audible. O(snapshot size) plus one file stat per placed asset.
+    /// cannot make audible. O(snapshot size) plus one file stat per placed asset (a full read
+    /// for a source the adapter has not seen in its current state).
     pub(crate) fn from_snapshot(snapshot: &Value, cx: &Context<'_>) -> Result<Self, Error> {
         let model = snapshot.as_object().ok_or_else(|| {
             error(
@@ -422,18 +435,86 @@ impl Mirror {
 
 /// The engine plays at the device rate. Maolan would resample the source, but the model's clip
 /// offsets and lengths are source samples while the engine's are timeline samples, so the
-/// first slice only places sources recorded at the device rate.
-fn check_playable(asset: &AssetState, cx: &Context<'_>) -> Result<(), Error> {
+/// first slice only places sources recorded at the device rate. The file must also still be
+/// the registered bytes, and a WAV that Maolan streams with exact seeks (`crate::source`).
+fn check_playable(sha256: &str, asset: &AssetState, cx: &Context<'_>) -> Result<(), Error> {
+    let in_bundle = || unsupported("an asset stored inside a project bundle");
+    if asset.scoped && !asset.path.is_file() {
+        return Err(in_bundle());
+    }
+    let is_wav = asset
+        .path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"));
+    if !is_wav {
+        return Err(unsupported(&format!(
+            "a source that is not a .wav file ({})",
+            asset.path.display()
+        )));
+    }
     if asset.sample_rate != cx.sample_rate {
         return Err(unsupported(&format!(
             "a {} Hz source on a {} Hz engine (sample-rate conversion)",
             asset.sample_rate, cx.sample_rate
         )));
     }
-    if !asset.path.is_file() {
+    let inspected = match cx.sources.inspect(&asset.path) {
+        Ok(inspected) => inspected,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(error(
+                ErrorCode::NotFound,
+                format!("asset file missing: {}", asset.path.display()),
+            ));
+        }
+        Err(err) => {
+            return Err(error(
+                ErrorCode::IoError,
+                format!("cannot read {}: {err}", asset.path.display()),
+            ));
+        }
+    };
+    if inspected.sha256 != sha256 {
+        if asset.scoped {
+            return Err(in_bundle());
+        }
         return Err(error(
-            ErrorCode::NotFound,
-            format!("asset file missing: {}", asset.path.display()),
+            ErrorCode::LoadFailed,
+            format!(
+                "{} changed since it was registered (its SHA-256 differs); register it again",
+                asset.path.display()
+            ),
+        ));
+    }
+    let layout = match inspected.layout {
+        Ok(layout) => layout,
+        Err(WavProblem::Unreadable(why)) => {
+            return Err(error(
+                ErrorCode::LoadFailed,
+                format!("{} is not a playable WAV file: {why}", asset.path.display()),
+            ));
+        }
+        Err(WavProblem::Encoding(what)) => {
+            return Err(unsupported(&format!("a WAV source encoded as {what}")));
+        }
+    };
+    if layout.channels > 2 {
+        return Err(unsupported(&format!(
+            "a {}-channel source on a stereo track",
+            layout.channels
+        )));
+    }
+    if layout.sample_rate != asset.sample_rate || layout.frames != asset.frames {
+        return Err(error(
+            ErrorCode::InvalidArgument,
+            format!(
+                "{} holds {} frames at {} Hz, but was registered as {} frames at {} Hz",
+                asset.path.display(),
+                layout.frames,
+                layout.sample_rate,
+                asset.frames,
+                asset.sample_rate
+            ),
         ));
     }
     Ok(())
@@ -550,15 +631,14 @@ struct SnapshotAsset {
 fn parse_asset(asset: &Value, cx: &Context<'_>) -> Result<AssetState, Error> {
     let asset = SnapshotAsset::deserialize(asset)
         .map_err(|err| error(ErrorCode::InvalidArgument, err.to_string()))?;
-    // Registered assets are root-relative. A path that is not lives inside a project bundle,
-    // and the engine interface does not carry the bundle's location yet.
-    if !asset.root_relative {
-        return Err(unsupported("an asset stored inside a project bundle"));
-    }
+    // Registered assets are root-relative. A path that is not may live inside a project
+    // bundle, whose location the engine interface does not carry yet; `check_playable` plays it
+    // only if the file under the root has the asset's exact bytes (a legacy plain project).
     Ok(AssetState {
         path: cx.asset_root.join(asset.path),
         sample_rate: asset.sample_rate,
         frames: asset.frames,
+        scoped: !asset.root_relative,
     })
 }
 

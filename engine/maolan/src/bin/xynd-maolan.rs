@@ -23,7 +23,10 @@ use xyn_control::{
 use xyn_engine_maolan::{Backend, DeviceConfig, MaolanEngine};
 
 const USAGE: &str = "usage: xynd-maolan [--projects ABSOLUTE-DIR] [--engine-dir ABSOLUTE-DIR] \
-                     [--device ALSA-PCM] [--rate HZ] [--period FRAMES] [--periods N]";
+                     [--device ALSA-PCM] [--input-device ALSA-PCM] [--rate HZ] \
+                     [--period FRAMES] [--periods N]\n\
+                     --input-device defaults to `null` (silence): recording is not wired yet, \
+                     so no capture device is opened";
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
@@ -91,6 +94,7 @@ fn parse() -> io::Result<Option<Options>> {
                 options.engine_dir = Some(absolute(value.clone().into(), "--engine-dir")?);
             }
             "--device" => options.device.device = text()?.to_owned(),
+            "--input-device" => options.device.input_device = Some(text()?.to_owned()),
             "--rate" => {
                 options.device.sample_rate_hz = u32::try_from(number("--rate")?)
                     .map_err(|_| invalid("--rate is out of range"))?;

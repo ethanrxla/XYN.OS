@@ -12,6 +12,7 @@
 mod adapter;
 pub mod backend;
 pub mod maolan;
+mod source;
 mod state;
 
 #[cfg(test)]

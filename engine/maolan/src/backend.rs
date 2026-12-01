@@ -15,6 +15,9 @@ pub const MASTER_OUTPUT: &str = "hw:out";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceConfig {
     pub device: String,
+    /// Capture PCM. Maolan 0.4.29's ALSA backend always opens capture, on `device` when this is
+    /// `None`. Recording is not wired yet, so the default is ALSA's silent `null` PCM: starting
+    /// the engine never opens a microphone, and playback-only outputs (HDMI) can be used.
     pub input_device: Option<String>,
     pub sample_rate_hz: u32,
     pub period_frames: usize,
@@ -26,7 +29,7 @@ impl Default for DeviceConfig {
     fn default() -> Self {
         Self {
             device: "pipewire".into(),
-            input_device: None,
+            input_device: Some("null".into()),
             sample_rate_hz: 48_000,
             period_frames: 1024,
             nperiods: 2,

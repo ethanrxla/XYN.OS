@@ -22,6 +22,7 @@ use xyn_protocol::{Command, Error, ErrorCode, TransportCommand, TransportMode, T
 
 use crate::{
     backend::{Backend, BackendError, ClipLoad, MASTER_OUTPUT},
+    source::Sources,
     state::{Context, Mirror, TrackKind, TrackState, error, unsupported},
 };
 
@@ -51,6 +52,8 @@ pub struct Adapter<B> {
     transport: TransportState,
     /// Why the engine state became unknown, if it did.
     failed: Option<String>,
+    /// Source files already hashed and parsed (`crate::source`).
+    sources: Sources,
 }
 
 fn engine_error(err: &BackendError) -> Error {
@@ -72,6 +75,7 @@ impl<B: Backend> Adapter<B> {
             live: Live::fresh(),
             transport: TransportState::default(),
             failed: None,
+            sources: Sources::default(),
         }
     }
 
@@ -111,6 +115,7 @@ impl<B: Backend> Adapter<B> {
         let cx = Context {
             asset_root: &self.asset_root,
             sample_rate: self.backend.device().sample_rate_hz,
+            sources: &self.sources,
         };
         let mut target = self.live.mirror.clone();
         for (index, command) in commands.iter().enumerate() {
@@ -139,7 +144,6 @@ impl<B: Backend> Adapter<B> {
     /// Send only the differences. `self.live` records each request as soon as it is confirmed,
     /// so a failure part-way leaves an exact record to roll back from.
     fn reconcile(&mut self, target: &Mirror) -> Result<(), BackendError> {
-        self.adopt_master(target);
         let live_audio: Vec<String> = self
             .live
             .mirror
@@ -162,6 +166,9 @@ impl<B: Backend> Adapter<B> {
                 self.live.order.remove(id);
             }
         }
+        // Only now: the target's master can carry the ID of an audio track that just went
+        // (an older project's track, kept by the mixer migration, and a new project's master).
+        self.adopt_master(target);
 
         // Clips that go or change, last index first so earlier indices stay valid.
         let tracks: Vec<String> = self.live.order.keys().cloned().collect();
@@ -363,6 +370,7 @@ impl<B: Backend> EngineControl for Adapter<B> {
             &Context {
                 asset_root: &self.asset_root,
                 sample_rate: self.sample_rate(),
+                sources: &self.sources,
             },
         )?;
         if self.failed.is_some() {

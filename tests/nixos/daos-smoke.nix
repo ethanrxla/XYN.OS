@@ -4,7 +4,8 @@
 # socket to `xynd-maolan`, the session validates and journals them, the Maolan adapter drives the
 # engine, the engine plays through PipeWire's ALSA device into a null sink, and the test records
 # that sink's monitor. Then the same clip is played 12 dB quieter and muted, to show that
-# `track.set` reaches the engine audibly.
+# `track.set` reaches the engine audibly, and a clip trimmed into its source is checked to start
+# at its offset. The engine captures from ALSA's `null` PCM (no microphone is opened).
 #
 # Functional evidence only. Under QEMU the levels are exact but timings are not native ones
 # (AGENTS.md). Needs KVM to be quick; CI runs it in the manual `vm-test` job.
@@ -72,6 +73,8 @@ pkgs.testers.runNixOSTest {
     PROJECTS = "/home/developer/XynOS/Projects"
     TRACK = "00000000-0000-4000-8000-0000000000a1"
     CLIP = "00000000-0000-4000-8000-0000000000c1"
+    TRIMMED = "00000000-0000-4000-8000-0000000000a2"
+    TRIM_CLIP = "00000000-0000-4000-8000-0000000000c2"
 
     def as_dev(cmd, timeout=120):
         return machine.succeed(
@@ -164,6 +167,27 @@ pkgs.testers.runNixOSTest {
         muted = capture("muted")
         assert muted["rms"] < 0.001, f"muted track still sounds: {muted}"
 
+    with subtest("a trimmed clip starts at its offset"):
+        # One second at -6 dBFS, then four at -18 dBFS. Trimmed past the first second, only the
+        # quiet part may sound: a clip read from the top of its file would peak near 0.5.
+        as_dev(
+            f"cd {PROJECTS} && sox -n -r 48000 -c 1 -b 24 loud.wav synth 1 sine 1000 vol 0.5"
+            + " && sox -n -r 48000 -c 1 -b 24 soft.wav synth 4 sine 1000 vol 0.126"
+            + " && sox loud.wav soft.wav two.wav && rm loud.wav soft.wav && chmod 644 two.wav"
+        )
+        two_sha = as_dev(f"sha256sum {PROJECTS}/two.wav").split()[0]
+        two_frames = int(as_dev(f"soxi -s {PROJECTS}/two.wav").strip())
+        assert two_frames == 240000, two_frames
+        xyn("track.create", {"trackId": TRIMMED, "name": "Trimmed"})
+        xyn("asset.register", {"sha256": two_sha, "path": "two.wav", "sampleRate": 48000, "frames": two_frames})
+        xyn("audioClip.place", {
+            "clipId": TRIM_CLIP, "trackId": TRIMMED, "assetSha256": two_sha,
+            "startSample": 0, "offsetSamples": 48000, "lengthSamples": 192000,
+        })
+        trimmed = capture("trimmed")
+        assert trimmed["rms"] > 0.01, f"trimmed clip is silent: {trimmed}"
+        assert trimmed["peak"] <= 0.25, f"the part before the trim played: {trimmed}"
+
     with subtest("recording is refused, not faked"):
         xyn("track.set", {"trackId": TRACK, "arm": True})
         out = as_dev("xyn call transport.record '{}'")
@@ -171,7 +195,7 @@ pkgs.testers.runNixOSTest {
         assert response["status"] == "failed" and response["error"]["code"] == "UNSUPPORTED", response
 
     print(as_dev("journalctl --user -u xynd-maolan --no-pager"))
-    machine.succeed("cd /tmp && tar czf /tmp/evidence.tgz tone.wav quiet.wav muted.wav *.log")
+    machine.succeed("cd /tmp && tar czf /tmp/evidence.tgz tone.wav quiet.wav muted.wav trimmed.wav *.log")
     machine.copy_from_machine("/tmp/evidence.tgz")
   '';
 }

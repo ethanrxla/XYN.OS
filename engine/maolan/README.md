@@ -20,7 +20,7 @@ cd engine/maolan && nix develop ../.. -c cargo test  # iterate locally
 |---|---|
 | Tracks | `track.create` (audio), `track.remove`; stereo tracks routed to the device's first two outputs |
 | Mixer | `track.set` gain, mute, arm; the master track's gain and mute act on Maolan's hardware output |
-| Audio | `asset.register`, `audioClip.place`, `audioClip.trim`, `audioClip.split` |
+| Audio | `asset.register`, `audioClip.place`, `audioClip.trim`, `audioClip.split`, for WAV sources (below) |
 | Transport | play, stop (reports the stopped position), seek (ticks to samples through the tempo map), tempo |
 | Project | `restore_project` for open, new, undo, redo and snapshots; transactions are validated whole, then applied, and rolled back if the engine refuses part-way |
 | No sound to make | markers, scene names and order, tempo and meter edits, pattern contents, clearing loop, automation or slots |
@@ -30,6 +30,18 @@ engine is touched: instrument tracks, buses, sends, custom routing, plug-in inse
 loop playback, pattern clips on the timeline, session slots with content, clip fades, recording,
 and a project that contains any of these. A track field the adapter does not know is refused too,
 unless it is empty, so a new mixer control is mapped on purpose rather than silently dropped.
+
+Before a clip reaches the engine (placement, undo, redo, open), its source must be a mono or
+stereo `.wav`, integer PCM (8 to 32 bits) or 32-bit float, at the device rate, whose bytes still
+hash to the registered SHA-256 and whose header matches the registered rate and length
+(`source.rs`). That is what Maolan 0.4.29 streams with exact seeks; its other decoder (FLAC, MP3,
+Ogg, resampled WAV) starts at the top of the file whatever the clip's offset, and it accepts a file
+it cannot decode and then plays silence. Hashes are cached per file identity, so undo and redo
+cost one `stat` per source.
+
+Maolan's ALSA backend always opens a capture device. Recording is not wired, so `xynd-maolan`
+captures from ALSA's silent `null` PCM unless `--input-device` names one: starting the service
+never opens a microphone, and playback-only outputs work.
 
 ## How it works
 
@@ -53,7 +65,8 @@ The control service with this engine, on `$XDG_RUNTIME_DIR/xyn/control.sock`, pr
 `~/XynOS/Projects`, Maolan's own files in `$XDG_STATE_HOME/xyn/maolan`:
 
 ```sh
-xynd-maolan --device pipewire          # default; also --rate, --period, --periods, --projects, --engine-dir
+xynd-maolan --device pipewire          # default; also --input-device (default null), --rate,
+                                       # --period, --periods, --projects, --engine-dir
 ```
 
 It is a stand-in that serves one client at a time, like the silent preview (PR #86). When Codex 2's
@@ -64,9 +77,14 @@ gains journal recovery, readiness, and engine health. Packaging it as the user s
 
 - **Bundles.** `project.saveAs` writes a portable `.xyn` bundle with assets copied inside it. The
   engine interface does not carry the bundle's location, so opening a bundle with audio is refused.
-  Plain projects (`project.save`) open fine. Fix: the engine payload names its asset base (Codex 2).
-- **Sample rates.** Sources must match the device rate (48 kHz in XynOS). Maolan resamples, but the
-  model's clip offsets are source samples while Maolan's are timeline samples.
+  Plain projects (`project.save`, and older ones without scoped asset paths) open fine. Fix: the
+  engine payload names its asset base (Codex 2, next block).
+- **Sources.** WAV only, at the device rate (48 kHz in XynOS). Maolan resamples, but the model's
+  clip offsets are source samples while Maolan's are timeline samples, and its compressed decoder
+  ignores a clip's offset on the first read (an upstream fix to offer, task C5).
+- **A source changed in place** while the project is open is caught at the next placement, undo,
+  redo or open, not mid-playback: Maolan reads the file as it plays. Content-addressed staging
+  would close that.
 - **Recording** is refused until takes are imported into the project (Codex 1, prompt 45) and the
   capture offset (F1) is measured.
 - Maolan keeps its own undo history of every request, which grows beside Xyn's.

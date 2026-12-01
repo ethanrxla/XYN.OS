@@ -28,7 +28,7 @@ const CLIP: &str = "00000000-0000-4000-8000-0000000000c1";
 const LEFT: &str = "00000000-0000-4000-8000-0000000000c2";
 const RIGHT: &str = "00000000-0000-4000-8000-0000000000c3";
 
-fn scratch() -> PathBuf {
+pub(crate) fn scratch() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
         "xyn-engine-maolan-{}-{}",
@@ -42,6 +42,10 @@ fn scratch() -> PathBuf {
 
 /// A mono 1 kHz tone; returns its SHA-256.
 fn write_tone(path: &Path, rate: u32, frames: u32) -> String {
+    write_sine(path, rate, frames, 1000.0)
+}
+
+fn write_sine(path: &Path, rate: u32, frames: u32, hz: f32) -> String {
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: rate,
@@ -50,7 +54,7 @@ fn write_tone(path: &Path, rate: u32, frames: u32) -> String {
     };
     let mut wav = hound::WavWriter::create(path, spec).unwrap();
     for n in 0..frames {
-        let phase = std::f32::consts::TAU * 1000.0 * n as f32 / rate as f32;
+        let phase = std::f32::consts::TAU * hz * n as f32 / rate as f32;
         wav.write_sample(0.125 * phase.sin()).unwrap();
     }
     wav.finalize().unwrap();
@@ -503,10 +507,13 @@ fn restore_refuses_projects_it_cannot_play() {
         "tracks",
         json!({DEFAULT_MASTER_ID: master.clone(), A: audio(json!({"effects": {B: {}}}))}),
     );
-    with(
-        "assets",
-        json!({"ab": {"path": "x.wav", "sampleRate": 48000, "frames": 1}}),
-    );
+    // An asset not marked root-relative, missing under the root: inside a bundle.
+    cases.push(snapshot_with_clip(
+        DEFAULT_MASTER_ID,
+        A,
+        "ab",
+        json!({"path": "assets/ab", "rootRelative": false, "sampleRate": 48000, "frames": 480}),
+    ));
     fake.borrow_mut().take_calls();
     for snapshot in cases {
         let err = adapter.restore_project(&snapshot).unwrap_err();
@@ -519,4 +526,177 @@ fn restore_refuses_projects_it_cannot_play() {
     adapter.restore_project(&snapshot).unwrap();
     assert_eq!(fake.borrow().tracks[&format!("xyn-{A}")].level, -1.0);
     assert_eq!(adapter.live_mirror().tracks.len(), 2);
+}
+
+fn master_track() -> Value {
+    json!({"kind": "master", "name": "Master", "armed": false, "gainDb": 0.0,
+           "effects": {}, "effectChain": []})
+}
+
+/// A snapshot with `master` and one audio track `audio` holding one 480-sample clip of `asset`.
+fn snapshot_with_clip(master: &str, audio: &str, sha: &str, asset: Value) -> Value {
+    json!({
+        "tracks": {
+            master: master_track(),
+            audio: {"kind": "audio", "name": "A", "armed": false, "gainDb": 0.0,
+                    "effects": {}, "effectChain": []},
+        },
+        "assets": {sha: asset},
+        "audioClips": {CLIP: {"trackId": audio, "assetSha256": sha, "startSample": 0,
+                              "offsetSamples": 0, "lengthSamples": 480}},
+        "tempoMap": TempoMap::default(),
+    })
+}
+
+#[test]
+fn a_project_switch_removes_a_track_that_reuses_the_master_id() {
+    let root = scratch();
+    let sha = write_tone(&root.join("tone.wav"), 48_000, 480);
+    let fake: Shared = Rc::new(RefCell::new(Fake::default()));
+    let mut adapter = Adapter::new(fake.clone(), &root);
+    // A migrated older project: its audio track kept the ID that a new project gives its
+    // master, and its own master got another one.
+    let asset = json!({"path": "tone.wav", "rootRelative": true, "sampleRate": 48000,
+                       "frames": 480});
+    let old = snapshot_with_clip(B, DEFAULT_MASTER_ID, &sha, asset);
+    let new = json!({"tracks": {DEFAULT_MASTER_ID: master_track()}, "assets": {},
+                     "audioClips": {}, "tempoMap": TempoMap::default()});
+    let track = format!("xyn-{DEFAULT_MASTER_ID}");
+    for _ in 0..2 {
+        adapter.restore_project(&old).unwrap();
+        assert_eq!(fake.borrow().tracks[&track].clips.len(), 1);
+        assert_eq!(fake.borrow().routed.iter().collect::<Vec<_>>(), [&track]);
+        adapter.restore_project(&new).unwrap();
+        assert!(
+            fake.borrow().tracks.is_empty(),
+            "{:?}",
+            fake.borrow().tracks
+        );
+        assert!(fake.borrow().routed.is_empty());
+        assert_eq!(adapter.live_mirror().tracks.len(), 1);
+    }
+}
+
+#[test]
+fn only_wav_sources_maolan_seeks_exactly_are_placed() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", create(A));
+    let register = |rig: &mut Rig, name: &str, bytes: &[u8], frames: u64| {
+        std::fs::write(rig.root.join(name), bytes).unwrap();
+        let sha = format!("{:x}", Sha256::digest(bytes));
+        rig.ok(
+            "asset.register",
+            json!({"sha256": sha, "path": name, "sampleRate": 48000, "frames": frames}),
+        );
+        sha
+    };
+    let place = |sha: &str| {
+        json!({"clipId": CLIP, "trackId": A, "assetSha256": sha, "startSample": 0,
+               "offsetSamples": 100, "lengthSamples": 100})
+    };
+    let tone = scratch().join("tone.wav");
+    write_tone(&tone, 48_000, 1_000);
+    let tone = std::fs::read(tone).unwrap();
+    rig.calls();
+
+    // Maolan decodes anything else from the top of the file, whatever the clip's offset.
+    let flac = register(&mut rig, "song.flac", b"fLaC, not really", 1_000);
+    let err = rig.refused("audioClip.place", place(&flac));
+    assert_eq!(err.code, ErrorCode::Unsupported, "{err:?}");
+    assert!(err.message.contains(".wav"), "{}", err.message);
+    // Maolan accepts a file it cannot decode, then plays silence.
+    let damaged = register(&mut rig, "damaged.wav", b"RIFF\x04\0\0\0WAVEjunk", 1_000);
+    let err = rig.refused("audioClip.place", place(&damaged));
+    assert_eq!(err.code, ErrorCode::LoadFailed, "{err:?}");
+    let cut = register(&mut rig, "cut.wav", &tone[..tone.len() / 2], 1_000);
+    let err = rig.refused("audioClip.place", place(&cut));
+    assert_eq!(err.code, ErrorCode::LoadFailed, "{err:?}");
+    assert!(err.message.contains("truncated"), "{}", err.message);
+    // The model's bounds must be the file's.
+    let mislabelled = register(&mut rig, "long.wav", &tone, 2_000);
+    let err = rig.refused("audioClip.place", place(&mislabelled));
+    assert_eq!(err.code, ErrorCode::InvalidArgument, "{err:?}");
+    assert!(err.message.contains("1000 frames"), "{}", err.message);
+    assert!(rig.calls().is_empty());
+
+    let good = scratch().join("good.wav");
+    write_sine(&good, 48_000, 1_000, 440.0);
+    let good = register(&mut rig, "good.wav", &std::fs::read(good).unwrap(), 1_000);
+    rig.ok("audioClip.place", place(&good));
+}
+
+#[test]
+fn a_source_replaced_at_its_path_is_not_played_as_the_original() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", create(A));
+    let sha = rig.tone("take.wav", 48_000, 4_800);
+    let take = rig.root.join("take.wav");
+    let original = std::fs::read(&take).unwrap();
+    rig.ok(
+        "audioClip.place",
+        json!({"clipId": CLIP, "trackId": A, "assetSha256": sha, "startSample": 0,
+               "offsetSamples": 0, "lengthSamples": 4_800}),
+    );
+    rig.ok("project.undo", json!({}));
+    // Same name, rate and length; other bytes. Redo restores the clip from the model.
+    let other = scratch().join("other.wav");
+    write_sine(&other, 48_000, 4_800, 440.0);
+    std::fs::rename(&other, &take).unwrap();
+    rig.calls();
+    let err = rig.refused("project.redo", json!({}));
+    assert_eq!(err.code, ErrorCode::LoadFailed, "{err:?}");
+    assert!(
+        err.message.contains("changed since it was registered"),
+        "{}",
+        err.message
+    );
+    assert!(rig.calls().is_empty());
+    // The registered bytes back in place play again.
+    std::fs::write(&take, original).unwrap();
+    rig.ok("project.redo", json!({}));
+    assert_eq!(rig.fake.borrow().tracks[&format!("xyn-{A}")].clips.len(), 1);
+}
+
+#[test]
+fn unscoped_sources_play_only_when_the_root_holds_their_bytes() {
+    let root = scratch();
+    let sha = write_tone(&root.join("tone.wav"), 48_000, 480);
+    let fake: Shared = Rc::new(RefCell::new(Fake::default()));
+    let mut adapter = Adapter::new(fake.clone(), &root);
+    let track = format!("xyn-{A}");
+    // A plain project saved before assets were scoped (schema 10): no `rootRelative`, and the
+    // path is under the project store root.
+    let legacy = snapshot_with_clip(
+        DEFAULT_MASTER_ID,
+        A,
+        &sha,
+        json!({"path": "tone.wav", "sampleRate": 48000, "frames": 480}),
+    );
+    adapter.restore_project(&legacy).unwrap();
+    assert_eq!(fake.borrow().tracks[&track].clips.len(), 1);
+    fake.borrow_mut().take_calls();
+    // A bundle's path is relative to the bundle, which the engine interface does not name.
+    for path in ["assets/tone", "tone-elsewhere.wav"] {
+        let bundle = snapshot_with_clip(
+            DEFAULT_MASTER_ID,
+            A,
+            &sha,
+            json!({"path": path, "rootRelative": false, "sampleRate": 48000, "frames": 480}),
+        );
+        let err = adapter.restore_project(&bundle).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unsupported, "{err:?}");
+        assert!(err.message.contains("bundle"), "{}", err.message);
+    }
+    // Under the root but with other bytes: still a bundle's file, not this one.
+    write_sine(&root.join("tone-elsewhere.wav"), 48_000, 480, 440.0);
+    let other = snapshot_with_clip(
+        DEFAULT_MASTER_ID,
+        A,
+        &sha,
+        json!({"path": "tone-elsewhere.wav", "sampleRate": 48000, "frames": 480}),
+    );
+    let err = adapter.restore_project(&other).unwrap_err();
+    assert!(err.message.contains("bundle"), "{}", err.message);
+    assert!(fake.borrow_mut().take_calls().is_empty());
+    assert_eq!(fake.borrow().tracks[&track].clips.len(), 1);
 }
