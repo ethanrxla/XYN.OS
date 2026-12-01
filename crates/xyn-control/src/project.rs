@@ -595,7 +595,12 @@ impl Project {
         };
         let main = source.main_output.clone();
         let name = args.name.as_ref().unwrap_or(&source.name).clone();
+        let plugin_id = source.plugin_id.clone();
+        let plugin_missing = source.plugin_missing;
         self.add_track(&args.new_track_id, &name, kind)?;
+        let clone = self.track_mut(&args.new_track_id)?;
+        clone.plugin_id = plugin_id;
+        clone.plugin_missing = plugin_missing;
         for (id, effect) in effects {
             self.apply(&Command::FxAdd(xyn_protocol::FxAdd {
                 track_id: args.new_track_id.clone(),
@@ -640,6 +645,7 @@ impl Project {
             validate_instrument_plugin(track.kind, track.plugin_id.as_deref())?;
             checked.add_track(&track_id, &track.name, track.kind)?;
             checked.apply(&Command::TrackSet(track.mixer_edit(track_id.clone())))?;
+            checked.track_mut(&track_id)?.plugin_id = track.plugin_id;
             if let Some(target) = track.main_output {
                 main_outputs.push((track_id.clone(), target));
             }
