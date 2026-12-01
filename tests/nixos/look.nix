@@ -48,6 +48,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     import json
+    from typing import Any
     import shlex
     import time
 
@@ -153,11 +154,16 @@ pkgs.testers.runNixOSTest {
         # The tablet takes absolute places, 0 to 32767 across the 1280 × 800 screen. The pointer goes in steps to
         # a place, so that the window sees it move onto what lies there; the hint row then names it. The places
         # are the window's as it opens at the top left: the first clip of Drums, then the Play key.
+        qmp = machine.qmp_client
+        assert qmp is not None, "the driver has a QMP session once the machine runs"
+        # The driver types the arguments as strings only; the event list is what QMP takes.
+        send: Any = qmp.send
+
         def point(x, y):
             for step in range(1, 5):
                 fx = x * step / 4
                 fy = y * step / 4
-                machine.qmp_client.send("input-send-event", {"events": [
+                send("input-send-event", {"events": [
                     {"type": "abs", "data": {"axis": "x", "value": int(fx * 32767 / 1280)}},
                     {"type": "abs", "data": {"axis": "y", "value": int(fy * 32767 / 800)}},
                 ]})
