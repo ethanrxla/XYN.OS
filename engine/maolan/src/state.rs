@@ -193,6 +193,7 @@ impl Mirror {
                 self.clips.retain(|_, clip| clip.track_id != args.track_id);
             }
             Command::TrackSet(args) => {
+                refuse_unplayed_strip_fields(args)?;
                 let track = self.track_mut(&args.track_id)?;
                 if track.kind == TrackKind::Master && args.arm == Some(true) {
                     return Err(error(
@@ -571,6 +572,62 @@ fn check_scenes(scenes: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+/// Refuse a mixer control the engine cannot play yet before anything changes, so the session never
+/// commits (and later fails to restore) a value the listener does not hear. Setting a control to
+/// its neutral value is accepted; display-only fields (colour, order, row height, fold, solo-safe,
+/// meter tap) change nothing audible and are accepted as they are.
+fn refuse_unplayed_strip_fields(args: &xyn_protocol::TrackSet) -> Result<(), Error> {
+    let audible = [
+        ("solo", args.solo == Some(true)),
+        ("pan", args.pan.is_some_and(|pan| pan != 0.0)),
+        (
+            "inputMonitor",
+            args.input_monitor.is_some_and(|mode| !mode.is_default()),
+        ),
+        (
+            "busKind",
+            args.bus_kind.is_some_and(|kind| !kind.is_default()),
+        ),
+        (
+            "mainOutput",
+            args.main_output
+                .as_deref()
+                .is_some_and(|out| out != "master"),
+        ),
+        ("phaseInvert", args.phase_invert == Some(true)),
+        ("swapLR", args.swap_lr == Some(true)),
+        (
+            "stereoSeparation",
+            args.stereo_separation.is_some_and(|amount| amount != 0.0),
+        ),
+        ("fxOff", args.fx_off == Some(true)),
+    ];
+    match audible.iter().find(|(_, set)| *set) {
+        Some((field, _)) => Err(unsupported(&format!("the track field `{field}`"))),
+        None => Ok(()),
+    }
+}
+
+/// Snapshot track fields that change nothing audible; restore accepts any value.
+const DISPLAY_TRACK_FIELDS: &[&str] = &[
+    "colour",
+    "displayOrder",
+    "rowHeight",
+    "folded",
+    "soloSafe",
+    "meterTap",
+];
+
+/// Snapshot track fields the engine cannot play yet, accepted only at their neutral value.
+fn neutral_strip_field(key: &str, value: &Value) -> bool {
+    match key {
+        "pan" | "stereoSeparation" => value.as_f64() == Some(0.0),
+        "solo" | "phaseInvert" | "swapLR" | "fxOff" => value.as_bool() == Some(false),
+        "mainOutput" => value.as_str() == Some("master"),
+        _ => false,
+    }
+}
+
 /// Fields of a snapshot track the adapter knows. Any other field is refused (not ignored), so a
 /// new mixer control is mapped on purpose rather than silently dropped.
 const TRACK_FIELDS: &[&str] = &[
@@ -585,10 +642,12 @@ const TRACK_FIELDS: &[&str] = &[
 
 fn parse_track(track: &Value) -> Result<TrackState, Error> {
     let fields = object(Some(track), "track")?;
-    if let Some(field) = fields
-        .iter()
-        .find(|(key, value)| !TRACK_FIELDS.contains(&key.as_str()) && !is_empty(value))
-    {
+    if let Some(field) = fields.iter().find(|(key, value)| {
+        !TRACK_FIELDS.contains(&key.as_str())
+            && !DISPLAY_TRACK_FIELDS.contains(&key.as_str())
+            && !neutral_strip_field(key, value)
+            && !is_empty(value)
+    }) {
         return Err(unsupported(&format!("the track field `{}`", field.0)));
     }
     require_empty(

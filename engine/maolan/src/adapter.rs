@@ -98,7 +98,7 @@ impl<B: Backend> Adapter<B> {
             Some(why) => Err(error(
                 ErrorCode::IoError,
                 format!(
-                    "the Maolan engine stopped answering ({why}); reopen the project to restart it"
+                    "the Maolan engine stopped answering ({why}); reopen the project or run engine.restart"
                 ),
             )),
         }
@@ -305,6 +305,10 @@ impl<B: Backend> Adapter<B> {
 }
 
 impl<B: Backend> EngineControl for Adapter<B> {
+    fn restart(&mut self) -> Result<(), Error> {
+        Adapter::restart(self)
+    }
+
     fn apply(&mut self, command: &Command) -> Result<(), Error> {
         self.ready()?;
         let target = self

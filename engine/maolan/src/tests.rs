@@ -713,3 +713,47 @@ fn unscoped_sources_play_only_when_the_root_holds_their_bytes() {
     assert!(fake.borrow_mut().take_calls().is_empty());
     assert_eq!(fake.borrow().tracks[&track].clips.len(), 1);
 }
+
+#[test]
+fn strip_controls_the_engine_cannot_play_are_refused_before_commit() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", create(A));
+    rig.calls();
+    for (field, value) in [
+        ("pan", json!(0.3)),
+        ("solo", json!(true)),
+        ("phaseInvert", json!(true)),
+        ("swapLR", json!(true)),
+        ("stereoSeparation", json!(0.5)),
+        ("fxOff", json!(true)),
+    ] {
+        let err = rig.refused("track.set", json!({"trackId": A, field: value}));
+        assert_eq!(err.code, ErrorCode::Unsupported, "{field}: {err:?}");
+        assert!(err.message.contains(field), "{field}: {}", err.message);
+    }
+    assert!(rig.calls().is_empty());
+    // Neutral values and display-only fields change nothing audible and survive a restore.
+    rig.ok(
+        "track.set",
+        json!({"trackId": A, "pan": 0.0, "solo": false, "colour": "#d08770",
+               "displayOrder": 3}),
+    );
+    rig.ok("project.undo", json!({}));
+    rig.ok("project.redo", json!({}));
+    let model = rig.model();
+    assert_eq!(model["tracks"][A]["colour"], "#d08770", "{model}");
+}
+
+#[test]
+fn engine_restart_recovers_a_stopped_engine() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", create(A));
+    rig.fake
+        .borrow_mut()
+        .fail_on("level", BackendError::Timeout("level"));
+    let err = rig.call("track.set", json!({"trackId": A, "gainDb": -6.0}));
+    assert_eq!(err.error.unwrap().code, ErrorCode::RtBusy);
+    rig.ok("engine.restart", json!({}));
+    assert_eq!(rig.fake.borrow().restarts, 1);
+    rig.ok("track.set", json!({"trackId": A, "gainDb": -3.0}));
+}
