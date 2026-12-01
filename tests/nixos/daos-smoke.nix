@@ -11,7 +11,8 @@
 # saved project into a fresh engine that plays it again. Two faults first seen in the VirtualBox
 # VM follow: the sink vanishing mid-play (a stop must still answer, and the sound come back with
 # the sink, without reopening the project), and the sink arriving after xynd starts, as at login
-# (the service waits for it instead of failing).
+# (the service waits for it instead of failing). It also checks that Maolan's plug-in host finds
+# and loads the Xyn Sampler by its CLAP ID, as instrument tracks will.
 #
 # Along the way it records the real PipeWire graph for the Trace tool's replay tests (wiring plan,
 # task C6): the `pw-dump --monitor` stream of the whole run (the engine's stream, five recordings
@@ -190,6 +191,35 @@ pkgs.testers.runNixOSTest {
         log = as_dev("journalctl --user -u xynd --no-pager")
         assert "realtime priority not enabled" not in log, log
         assert "memory lock not enabled" not in log, log
+
+    with subtest("Maolan's plug-in host loads the Xyn Sampler by its CLAP ID"):
+        # Maolan finds a CLAP by its ID by running its plug-in host's scan, which opens every
+        # module in the search path and creates and initialises each plug-in in it. Run that
+        # scan as the engine does, with xynd's own environment: instrument tracks load the
+        # sampler by this ID. Playing notes through it is the adapter's (instrument tracks).
+        pid = as_dev("systemctl --user show -p MainPID --value xynd").strip()
+        env = dict(
+            line.split("=", 1)
+            for line in machine.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ").splitlines()
+            if "=" in line
+        )
+        host = env["MAOLAN_PLUGIN_HOST"]
+        assert "/run/current-system/sw/lib/clap" in env["CLAP_PATH"].split(":"), env
+        scan = json.loads(as_dev(
+            f"CLAP_PATH={shlex.quote(env['CLAP_PATH'])} {host} --scan --format clap --path --system"
+        ))
+        print(json.dumps(scan, indent=1))
+        found = [p for p in scan["data"] if p["id"] == "org.xynos.sampler"]
+        assert len(found) == 1, f"the Xyn Sampler is not in the engine's CLAP scan: {scan}"
+        module = found[0]["path"].split("::")[0]
+        assert module.startswith("/run/current-system/sw/lib/clap/"), found
+        # The module scanned alone lists its ports: no audio input and one stereo output.
+        alone = json.loads(as_dev(f"{host} --scan --format clap --path {shlex.quote(module)}"))
+        print(json.dumps(alone, indent=1))
+        plugins = alone["data"]["plugins"]
+        assert [p["id"] for p in plugins] == ["org.xynos.sampler"], alone
+        assert plugins[0]["audio_inputs"] == [], alone
+        assert [o["channel_count"] for o in plugins[0]["audio_outputs"]] == [2], alone
 
     with subtest("build the project through the Control API"):
         xyn("track.create", {"trackId": TRACK, "name": "Tone"})

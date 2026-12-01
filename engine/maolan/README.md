@@ -31,6 +31,12 @@ loop playback, pattern clips on the timeline, session slots with content, clip f
 and a project that contains any of these. A track field the adapter does not know is refused too,
 unless it is empty, so a new mixer control is mapped on purpose rather than silently dropped.
 
+What instrument tracks need is installed already: `xyn.apps.engineService` ships Maolan's plug-in
+host (`engine/maolan-plugin-host`, which `xynd` names in `MAOLAN_PLUGIN_HOST`) and Codex 1's Xyn
+Sampler as `/run/current-system/sw/lib/clap/XynSampler.clap` (ID `org.xynos.sampler`, on `xynd`'s
+`CLAP_PATH`). daos-smoke checks that the host's scan, which Maolan runs to find a CLAP by ID, loads
+it.
+
 Before a clip reaches the engine (placement, undo, redo, open), its source must be a mono or
 stereo `.wav`, integer PCM (8 to 32 bits) or 32-bit float, at the device rate, whose bytes still
 hash to the registered SHA-256 and whose header matches the registered rate and length

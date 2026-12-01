@@ -53,12 +53,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: cachix/install-nix-action@v31
-      - name: Maolan adapter build, tests on the ALSA null device, clippy, fmt
+      - name: Maolan adapter build, tests on the ALSA null device, clippy, fmt; its plug-in host and the Xyn Sampler CLAP
         run: |
           nix build --no-link -L \
             .#checks.x86_64-linux.engine-maolan \
             .#checks.x86_64-linux.engine-maolan-clippy \
-            .#checks.x86_64-linux.engine-maolan-fmt
+            .#checks.x86_64-linux.engine-maolan-fmt \
+            .#checks.x86_64-linux.maolan-plugin-host \
+            .#checks.x86_64-linux.sampler-clap
 
   shell-look:
     runs-on: ubuntu-latest
