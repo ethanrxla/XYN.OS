@@ -103,9 +103,10 @@ pkgs.testers.runNixOSTest {
         as_dev("kill -INT $(cat /tmp/rec.pid)")
         machine.wait_until_fails("kill -0 $(cat /tmp/rec.pid)", timeout=timedelta(seconds=30))
         stat = as_dev(f"sox {wav} -n stat 2>&1")
-        # Zero crossings over the whole take count its silent lead-in and tail too, so the pitch
-        # is read from a window inside the clip: play starts about 2 s in and lasts 5 s.
-        middle = as_dev(f"sox {wav} -n trim 3 2 stat 2>&1")
+        # sox estimates pitch from sample-to-sample deltas over interleaved channels, which reads
+        # a stereo 1 kHz tone as about 707 Hz. Read it from one channel, inside the clip (play
+        # starts about 2 s into the take and lasts 5 s).
+        middle = as_dev(f"sox {wav} -n remix 1 trim 3 2 stat 2>&1")
         print(name, state, stat, middle)
         value = lambda text, label: float(re.search(label + r":\s+(\S+)", text).group(1))
         return {
