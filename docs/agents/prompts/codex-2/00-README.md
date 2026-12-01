@@ -18,9 +18,13 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 | E2 | high | 27a | done |
 | E3 | high | 27b | done |
 | F | medium | 28, 29, 30 | done |
-| N | xhigh | 31, 32 | next |
-| O | high | 33, 34, 35, 36 | not started |
-| P | medium | 37, 38 | not started |
+| N | xhigh | 31, 32 | done |
+| O | high | 33, 34, 35, 36 | done |
+| P | medium | 37, 38 | done |
+| W | high | 39, 40, 41 | next |
+| X | medium | 42 | not started |
+
+Chain 4, the engine-facing chain (added 2026-12-01), is blocks W and X, run in file order. 39 is cut from `origin/codex/c2-daemon-parity` after a fetch (Claude pushed engine/maolan fixes there); each later prompt is cut from the one before. 39 fixes Devin's findings on #100, #109 and #110; 40 gives the engine the project's asset base and resolved plug-in locations; 41 turns finished takes into clips through Codex 1's take import; 42 is parity and contracts. Never name a Maolan type in `xyn-control` or `xyn-daemon`, and don't edit `engine/`.
 
 Chain 3, the daemon chain (added 2026-11-30, see `docs/agents/wiring-plan.md`), is blocks N to P, run in file order. 31 is cut from `origin/main`; each later prompt is cut from the one before. New crate `xyn-daemon` with the `xynd` binary. The Maolan adapter is Claude's and lives outside this workspace; it calls `xyn_daemon::run`, so never name an engine type in `xyn-daemon`. Don't edit `modules/`, `hosts/` or `crates/xyn-preview` (Claude switches the systemd unit).
 

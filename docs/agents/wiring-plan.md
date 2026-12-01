@@ -151,3 +151,16 @@ from the VM.
 Ethan's decisions, 30 Nov 2026 (23:09 UTC): **yes** to one `unsafe_code` exception, scoped to a new
 `xyn-plugin-wrap` crate's `ffi` module, for 43; **yes**, Codex 1's input chain (37 to 42) waits behind
 chain 6. Prompt files for all three chains are under `docs/agents/prompts/codex-{1,2,3}/`.
+
+## Next chains (added 2026-12-01)
+
+Codex 1's chains 6 (blocks Q to S), Codex 2's chain 3 (N to P) and Codex 3's chain 4 (T to V) are done; their PRs are #95 to #103 and #107 to #113. Codex 1 moves to chain 5 (the input chain, K to M), with Devin's Xyn Click fixes as 47a at the start of block L.
+
+| Agent | Block | Effort | Prompts |
+|---|---|---|---|
+| Codex 2, chain 4 | W | high | 39 review fixes (36b, 37a, 38a), 40 asset base and plug-in locations for the engine, 41 finished takes to clips |
+| | X | medium | 42 parity and contracts |
+| Codex 3, chain 5 | Y | high | 32 review fixes (25c, 29a, 30a), 33 plug-in load plan and state checks |
+| | Z | medium | 34 recording inputs from the Trace graph, 35 contracts |
+
+Claude, alongside: the Maolan side of 40 (bundles with audio, loading a CLAP through 33's load plan), routing Xyn Click to a monitor path kept out of exports, recording through Maolan for 41, C5 (upstream patches) and C6 (pw-dump fixtures from the VM).
