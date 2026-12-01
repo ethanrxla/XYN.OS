@@ -164,6 +164,24 @@ impl Sampler {
         Ok(())
     }
 
+    /// Apply a message before rendering the next frame. The same voice work
+    /// as one event in `process`, with constant auxiliary space.
+    pub fn send(&mut self, message: Message) -> Result<(), ProcessError> {
+        if !valid_message(message) {
+            return Err(ProcessError::InvalidMessage { event: 0 });
+        }
+        self.apply(message);
+        Ok(())
+    }
+
+    /// Clear voices and MIDI state in O(voices) without reallocating the pool.
+    pub fn reset(&mut self) {
+        self.voices.fill_with(Slot::default);
+        self.sustain = [false; 16];
+        self.next_note = 0;
+        self.clock = 0;
+    }
+
     fn apply(&mut self, message: Message) {
         match message {
             Message::NoteOn {
@@ -276,18 +294,21 @@ fn validate_events(frames: usize, events: &[Event]) -> Result<(), ProcessError> 
             return Err(ProcessError::InvalidOffset { event: index });
         }
         previous = event.offset;
-        let valid = match event.message {
-            Message::NoteOn {
-                channel,
-                key,
-                velocity,
-            } => channel < 16 && key <= 127 && velocity <= 127,
-            Message::NoteOff { channel, key } => channel < 16 && key <= 127,
-            Message::Sustain { channel, .. } => channel < 16,
-        };
-        if !valid {
+        if !valid_message(event.message) {
             return Err(ProcessError::InvalidMessage { event: index });
         }
     }
     Ok(())
+}
+
+fn valid_message(message: Message) -> bool {
+    match message {
+        Message::NoteOn {
+            channel,
+            key,
+            velocity,
+        } => channel < 16 && key <= 127 && velocity <= 127,
+        Message::NoteOff { channel, key } => channel < 16 && key <= 127,
+        Message::Sustain { channel, .. } => channel < 16,
+    }
 }
