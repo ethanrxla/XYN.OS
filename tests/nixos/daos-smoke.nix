@@ -255,6 +255,11 @@ pkgs.testers.runNixOSTest {
         "cd /tmp && tar czf /tmp/evidence.tgz tone.wav quiet.wav muted.wav trimmed.wav recovered.wav"
         + " *.log pw-*.json* pw-top.txt"
     )
+    # The PipeWire recordings again, in the log, for tools that can read CI logs but not
+    # artifacts: base64 of a tar.gz between the two marker lines.
+    print("BEGIN pipewire-recordings.tgz.b64")
+    print(machine.succeed("cd /tmp && tar czf - pw-*.json* pw-top.txt | base64 -w 76"))
+    print("END pipewire-recordings.tgz.b64")
     machine.copy_from_machine("/tmp/evidence.tgz")
   '';
 }
