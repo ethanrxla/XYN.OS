@@ -11,6 +11,9 @@ publish.workspace = true
 xyn-control = { path = "../xyn-control" }
 xyn-protocol = { path = "../xyn-protocol" }
 serde_json.workspace = true
+serde.workspace = true
+rustix = { version = "1", features = ["fs", "net", "process"] }
+signal-hook = "0.3"
 
 [lints]
 workspace = true

@@ -1317,7 +1317,10 @@ dependencies = [
 name = "xyn-daemon"
 version = "0.0.0"
 dependencies = [
+ "rustix",
+ "serde",
  "serde_json",
+ "signal-hook",
  "xyn-control",
  "xyn-protocol",
 ]

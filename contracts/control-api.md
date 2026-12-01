@@ -73,7 +73,9 @@ first frame is the applied response with the current revision and
 `result.sequence`. Later frames contain `{sequence, revision, type, payload}`.
 The framing limit is 1 MiB. Session sequences start at one. Subscribers may
 filter for `model`, `transport`, `history` and `project`. Resync markers are
-always delivered. Subscription is available on read-only projects.
+always delivered. Daemon shutdown sends the terminal `shutdown` marker
+regardless of the event filter. Subscription is available on read-only
+projects.
 
 The session keeps the last 1,024 events. A resume cursor is the last sequence
 the client consumed. A retained cursor replays subsequent events once before
@@ -714,3 +716,33 @@ with the latest committed revision. The request did not execute and may
 be retried. The session and engine belong to one control thread. Readers
 write their own replies, and subscription writers keep the existing replay,
 queue and resync semantics without delaying edits.
+
+#### Daemon lifecycle
+
+`DaemonConfig::new` puts daemon state in `.xyn-daemon` under the project
+root. The project API reserves this path component. Hosts can set an
+absolute `journal_dir` in `DaemonConfig`. Its parent directory must exist.
+The daemon takes the writer lock in that directory and a listener lock in
+the runtime directory. Project journals retain their existing loose-file
+or bundle paths. Before binding, the daemon reopens the selected checkpoint
+in its remembered access mode and replays that project's journal. Restart
+retains the recovered revision. An unnamed project needs an explicit save
+to become the restart selection.
+
+An existing Unix socket is probed with a nonblocking connect. A live or
+saturated listener causes startup to exit as already running. An owned
+socket that refuses the connection can be reclaimed after an inode check.
+Regular files and symlinks at the socket path are refused.
+
+When `NOTIFY_SOCKET` is set, `xynd` sends `READY=1` after recovery and bind.
+With `WATCHDOG_USEC` enabled for this process, it sends `WATCHDOG=1` from
+the control thread at half that interval while able to dispatch. SIGTERM
+and SIGINT stop accepting clients while the in-flight request finishes.
+Queued requests can receive `BUSY`. The daemon sends `STOPPING=1`, saves a
+writable attached project at the same revision, clears its journal and ends
+subscriptions with a terminal `shutdown` event containing the final revision
+and a `null` payload.
+
+Exit code `0` indicates a clean shutdown or `--help`, `2` indicates an
+argument or daemon configuration error, and `3` indicates a live writer
+or listener. Other startup, recovery and shutdown errors exit `1`.
