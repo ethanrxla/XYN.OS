@@ -884,7 +884,12 @@ fn a_refused_switch_keeps_a_missing_checkpoint_remembered() {
         .result
         .unwrap();
     assert!(model["journalWarning"].as_str().is_some());
-    let denied = request(socket, "switch", "project.new", json!({}));
-    assert_eq!(denied.error.unwrap().code, ErrorCode::EngineUnavailable);
+    let denied = request(
+        socket,
+        "switch",
+        "project.open",
+        json!({"path":"StillMissing.json"}),
+    );
+    assert_eq!(denied.error.unwrap().code, ErrorCode::NotFound);
     assert_eq!(fs::read(active).unwrap(), attachment);
 }

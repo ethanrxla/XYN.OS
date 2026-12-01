@@ -47,12 +47,14 @@ impl<E: EngineControl> Session<E> {
         }
     }
 
-    pub(super) fn warn_startup(&mut self, err: &Error) {
+    pub(super) fn warn_startup(&mut self, err: &Error, engine_failed: bool) {
         let mut reason = format!("project startup recovery: {}", err.message);
         reason.truncate(reason.floor_char_boundary(MAX_ERROR_MESSAGE_BYTES / 2));
         self.startup_warning = Some(reason.clone());
-        self.restart_restore_error = Some(reason);
-        self.refresh_engine();
+        if engine_failed {
+            self.restart_restore_error = Some(reason);
+            self.refresh_engine();
+        }
     }
 
     pub(super) fn engine_status_payload(&self) -> Value {

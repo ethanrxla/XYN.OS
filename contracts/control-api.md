@@ -877,9 +877,20 @@ The initial `project.get` returns `journalWarning` for a degraded startup,
 and the engine event feed reports the reason. Engine mutations and preview
 remain gated until restart restores the graph. Restart publishes a
 transport event with `reset: true` before attempting that restore. A
-missing remembered checkpoint can start an empty session while its path
-remains remembered. `project.saveAs` exports a portable copy and does
-not change the active attachment in `active.json`.
+missing remembered checkpoint starts an empty session and reports a startup
+warning. A healthy engine remains available, and the previous path stays
+remembered until an explicit attachment change succeeds. The socket client
+retains the warning when it reassembles project pages.
+
+`project.get` includes `projectPath`, the attached path relative to the
+project root, or `null` when detached. The daemon checkpoints a writable
+attachment between requests after 256 journal records or five seconds
+with pending edits. A successful checkpoint clears the covered journal
+without changing the revision. A failed automatic checkpoint reports a
+`project` event with `command: "project.checkpoint"`, `status: "failed"`
+and `journalWarning`, and retries at most once every five seconds while
+the attachment has pending records. `project.saveAs` exports a portable
+copy and leaves the active attachment in `active.json` unchanged.
 
 #### Library routes
 
@@ -896,7 +907,15 @@ project scope. Supply a Recall `sourceId`, frame range and new WAV
 filename within the project root. Capture is host-configured and Recall
 checks authorization through publication. Sampler exports return the
 `asset.register` arguments. Scanning takes a host-approved
-`candidateId`; the supervisor uses the host inventory and content hash.
+`candidateId`. The supervisor uses the host inventory and content hash.
+The daemon renews a spent scan budget once the active child finishes, with
+at least one second between budget renewals. Retry delays and quarantine
+state carry across batches.
+
+`plugin.list` pages through `installed` descriptions, individual `labBuild`
+records and `scanCandidate` entries. A Lab record includes `hash`, `format`,
+`version` and `classUids`, even when no installed descriptor shares a UID.
+Installed descriptors alone determine availability during checkpoint restore.
 
 The daemon reads `$XDG_STATE_HOME/xyn/plugin-registry.json` at startup
 (or `~/.local/state/xyn/plugin-registry.json`). The fallback format is

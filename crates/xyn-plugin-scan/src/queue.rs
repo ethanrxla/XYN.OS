@@ -152,6 +152,15 @@ impl ScanQueue {
                 .is_some_and(|path| self.supervisor.launched(path))
     }
 
+    /// Renew a spent budget once the last child has been reaped.
+    pub fn begin_batch_if_exhausted(&mut self) -> bool {
+        if self.running.is_some() || !self.budget_exhausted() {
+            return false;
+        }
+        self.begin_batch();
+        true
+    }
+
     /// Reset only the batch budget. Quarantine and ready times are retained.
     pub fn begin_batch(&mut self) {
         self.charge_running &= !self.running_launched();

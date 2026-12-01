@@ -231,6 +231,7 @@ fn run_until<E: EngineControl>(
             })?;
         while keep_running() && !acceptor.is_finished() {
             notify.ping_if_due();
+            lifecycle.poll_checkpoint(&mut session);
             session.poll_engine();
             session.poll_render();
             session.poll_libraries();

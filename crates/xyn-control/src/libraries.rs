@@ -29,6 +29,7 @@ use crate::project::error;
 
 const MAX_CATALOG_BYTES: u64 = 1024 * 1024;
 const PAGE: usize = 32;
+const SCAN_BATCH_INTERVAL_MS: u64 = 1_000;
 const MAX_RECALL_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Default)]
@@ -45,6 +46,7 @@ struct Scans {
     queue: ScanQueue,
     candidates: BTreeMap<String, Candidate>,
     epoch: Instant,
+    next_batch_at: u64,
 }
 
 #[derive(Deserialize)]
@@ -123,6 +125,7 @@ impl LibraryServices {
             queue,
             candidates,
             epoch: Instant::now(),
+            next_batch_at: SCAN_BATCH_INTERVAL_MS,
         });
     }
 
@@ -132,8 +135,11 @@ impl LibraryServices {
 
     pub(crate) fn poll(&mut self) {
         if let Some(scan) = &mut self.scans {
-            scan.queue
-                .poll(scan.epoch.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
+            let now = scan.epoch.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+            if now >= scan.next_batch_at && scan.queue.begin_batch_if_exhausted() {
+                scan.next_batch_at = now.saturating_add(SCAN_BATCH_INTERVAL_MS);
+            }
+            scan.queue.poll(now);
         }
     }
 
@@ -226,10 +232,13 @@ impl LibraryServices {
     }
 
     pub(crate) fn plugin_list(&self, cursor: usize) -> Value {
-        let descriptors = self.catalog.iter().map(|(id, name)| {
-            let builds: Vec<_> = self.lab.iter().flat_map(|lab| lab.by_uid(id))
-                .take(8).map(|record| json!({"hash":record.hash,"format":record.format,"version":record.vendor_version})).collect();
-            json!({"pluginId":id,"name":name,"builds":builds})
+        let descriptors = self
+            .catalog
+            .iter()
+            .map(|(id, name)| json!({"kind":"installed","pluginId":id,"name":name}));
+        let builds = self.lab.iter().flat_map(|lab| lab.builds()).map(|record| {
+            json!({"kind":"labBuild","hash":record.hash,"format":record.format,
+                "version":record.vendor_version,"classUids":record.class_uids})
         });
         let candidates = self.scans.iter().flat_map(|scans| {
             scans.candidates.iter().map(move |(id, candidate)| {
@@ -243,10 +252,10 @@ impl LibraryServices {
                     Some(QueueStatus::Changed) => "changed",
                     Some(QueueStatus::StartFailed(_)) => "startFailed",
                 };
-                json!({"candidateId":id,"format":candidate.format,"scanStatus":state})
+                json!({"kind":"scanCandidate","candidateId":id,"format":candidate.format,"scanStatus":state})
             })
         });
-        page(descriptors.chain(candidates), cursor)
+        page(descriptors.chain(builds).chain(candidates), cursor)
     }
 
     pub(crate) fn plugin_scan(&mut self, id: &str) -> Result<Value, Error> {
@@ -560,5 +569,119 @@ mod tests {
         let state = apply("project.get", json!({}));
         assert!(state["tracks"][track]["effects"][known]["missing"].is_null());
         assert_eq!(state["tracks"][track]["effects"][missing]["missing"], true);
+    }
+
+    #[test]
+    fn daemon_scan_poll_renews_an_exhausted_batch() {
+        use std::{thread, time::Duration};
+        let directory = tempfile::tempdir().unwrap();
+        let mut candidates = BTreeMap::new();
+        for id in ["first", "later"] {
+            let path = directory.path().join(format!("{id}.clap"));
+            std::fs::write(&path, id).unwrap();
+            let mut discovered =
+                xyn_plugin_scan::discovery::discover(&[path], Default::default()).unwrap();
+            candidates.insert(id.into(), discovered.pop().unwrap());
+        }
+        let worker =
+            xyn_plugin_scan::Supervisor::new("/bin/false".into(), Default::default()).unwrap();
+        let queue = ScanQueue::new(
+            worker,
+            xyn_plugin_scan::queue::Limits {
+                max_jobs: 2,
+                max_attempts: 1,
+                initial_backoff_ms: 1,
+                max_backoff_ms: 1,
+                batch_attempt_budget: 1,
+            },
+        );
+        let mut libraries = LibraryServices::default();
+        libraries.set_scanner(queue, candidates);
+        let wait_for_scan = |libraries: &mut LibraryServices, id: &str| {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                libraries.poll();
+                let scan = libraries.scans.as_ref().unwrap();
+                if matches!(
+                    scan.queue.status(&scan.candidates[id].path),
+                    Some(QueueStatus::Quarantined { attempts: 1, .. })
+                ) {
+                    return;
+                }
+                assert!(Instant::now() < until, "{id} never used its scan budget");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert_eq!(libraries.plugin_scan("first").unwrap()["status"], "queued");
+        wait_for_scan(&mut libraries, "first");
+        assert!(libraries.scans.as_ref().unwrap().queue.budget_exhausted());
+        assert_eq!(libraries.plugin_scan("later").unwrap()["status"], "queued");
+        wait_for_scan(&mut libraries, "later");
+    }
+
+    #[test]
+    fn lab_only_builds_are_individually_pageable_and_unavailable_for_restore() {
+        use xyn_plugin_lab::{Format, Limits, Metadata, Registration, Registry};
+        let directory = tempfile::tempdir().unwrap();
+        let mut lab = Registry::new(Limits {
+            settle_ticks: 1,
+            ..Limits::default()
+        });
+        let uid = "00112233445566778899AABBCCDDEEFF";
+        let mut registered = Vec::new();
+        for n in 0..(PAGE + 1) {
+            let path = directory.path().join(format!("Build{n}.vst3"));
+            let contents = path.join("Contents");
+            let architecture = contents.join("x86_64-linux");
+            std::fs::create_dir_all(&architecture).unwrap();
+            std::fs::write(architecture.join("module.so"), n.to_le_bytes()).unwrap();
+            std::fs::write(
+                contents.join("moduleinfo.json"),
+                json!({
+                    "Name":"Example", "Version":"1.2.3", "Factory Info":{"Vendor":"Test"},
+                    "Classes":[{"CID":uid,"Category":"Audio Module Class"}]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let tick = (2 * n) as u64;
+            assert!(matches!(
+                lab.register(&path, Format::Vst3, &Metadata::default(), tick)
+                    .unwrap(),
+                Registration::Pending
+            ));
+            let Registration::Registered(build) = lab
+                .register(&path, Format::Vst3, &Metadata::default(), tick + 1)
+                .unwrap()
+            else {
+                panic!("expected a distinct Lab build");
+            };
+            registered.push(build.hash);
+        }
+        let mut libraries = LibraryServices::default();
+        libraries.set_lab(lab);
+        libraries
+            .catalog
+            .insert("installed:id".into(), "Installed".into());
+        assert!(libraries.has_descriptor("installed:id"));
+        assert!(!libraries.has_descriptor(uid));
+        let first = libraries.plugin_list(0);
+        assert_eq!(first["entries"][0]["kind"], "installed");
+        assert_eq!(first["nextCursor"], PAGE);
+        let second = libraries.plugin_list(PAGE);
+        assert!(second["nextCursor"].is_null());
+        let builds: Vec<_> = first["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .chain(second["entries"].as_array().unwrap())
+            .collect();
+        assert_eq!(builds.len(), registered.len());
+        for hash in registered {
+            assert!(builds.iter().any(|entry| entry["kind"] == "labBuild"
+                && entry["hash"] == json!(hash)
+                && entry["classUids"] == json!([uid])));
+        }
     }
 }

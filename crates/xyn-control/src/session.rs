@@ -282,7 +282,7 @@ impl<E: EngineControl> Session<E> {
         );
         match result {
             Err(err) if err.code == ErrorCode::NotFound => {
-                self.warn_startup(&err);
+                self.warn_startup(&err, false);
                 Ok(self
                     .startup_warning
                     .as_ref()
@@ -294,13 +294,33 @@ impl<E: EngineControl> Session<E> {
 
     /// Preserve startup health even when there is no remembered checkpoint.
     pub fn record_initial_engine_health(&mut self) -> Option<&str> {
-        if self.startup_warning.is_none()
+        if self.restart_restore_error.is_none()
             && let Err(err) = self.require_engine()
         {
-            self.warn_startup(&err);
+            self.warn_startup(&err, true);
             return self.startup_warning.as_deref();
         }
         None
+    }
+
+    /// Number of stored edits since the last checkpoint for a writable attachment.
+    pub fn attached_journal_records(&self) -> usize {
+        self.active_file
+            .as_ref()
+            .filter(|active| !active.read_only)
+            .and_then(|active| active.journal.as_ref())
+            .map_or(0, Journal::record_count)
+    }
+
+    /// Notify the existing project event feed without advancing the revision.
+    pub fn report_checkpoint_warning(&mut self, warning: &str) {
+        let warning = &warning[..warning.floor_char_boundary(MAX_ERROR_MESSAGE_BYTES)];
+        self.events.publish(
+            self.revision,
+            EventKind::Project,
+            serde_json::json!({"command":"project.checkpoint", "status":"failed", "journalWarning":warning}),
+            None,
+        );
     }
 
     /// O(model and checkpoint bytes + storage sync). Keep the current revision.
@@ -613,6 +633,8 @@ impl<E: EngineControl> Session<E> {
             snapshot["undoDepth"] = undo.into();
             snapshot["redoDepth"] = redo.into();
             snapshot["masterTrackId"] = self.project.master_track_id().into();
+            snapshot["projectPath"] =
+                serde_json::json!(self.attached_project().map(|(path, _)| path));
             snapshot["transport"] = serde_json::json!(self.transport);
             snapshot["engineStatus"] = self.engine_status_payload();
             let encoded = serde_json::to_string(&snapshot)
@@ -918,7 +940,7 @@ impl<E: EngineControl> Session<E> {
                 }));
 
                 if let Some(err) = offline {
-                    session.warn_startup(&err);
+                    session.warn_startup(&err, true);
                 }
                 if startup && let Some(reason) = &session.startup_warning {
                     warning = Some(warning.map_or_else(
