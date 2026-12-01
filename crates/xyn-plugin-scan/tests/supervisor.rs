@@ -1245,10 +1245,20 @@ fn preauthorization_failure_reports_typed_stage_after_control_eof() {
         setup_error: Some(Stage::Paths),
         ..Default::default()
     };
+    // Launcher subprocesses have a clean environment. Resolve the fixture's
+    // delay in the harness and exercise it with an unusable shell PATH.
+    let sleep = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .find_map(|dir| {
+            fs::canonicalize(dir.join("sleep"))
+                .ok()
+                .filter(|path| path.is_file())
+        })
+        .expect("test harness sleep");
+    let sleep = sleep.to_str().unwrap().replace('\'', "'\\''");
     fs::write(
         &launcher,
         format!(
-            "#!/bin/sh\nexec 0<&-\nsleep 0.04\nprintf '%s\\n' 'xyn-sandbox-v3 {}' >&2\nexit 125\n",
+            "#!/bin/sh\nexec 0<&-\nPATH=/dev/null\n'{sleep}' 0.04\nprintf '%s\\n' 'xyn-sandbox-v3 {}' >&2\nexit 125\n",
             serde_json::to_string(&report).unwrap()
         ),
     )

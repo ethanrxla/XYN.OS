@@ -73,6 +73,12 @@ fn scanner_helper_publishes_complete_and_partial_results_and_preserves_refusals(
     assert_eq!(partial.status.code(), Some(1), "{partial:?}");
     assert_eq!(Registry::load(&registry).unwrap(), complete);
 
+    fs::remove_file(inputs.join("bad.clap")).unwrap();
+    fs::create_dir(inputs.join("broken.lv2")).unwrap();
+    let broken = invoke(root, &scanner, launcher);
+    assert_eq!(broken.status.code(), Some(1), "{broken:?}");
+    assert_eq!(Registry::load(&registry).unwrap(), complete);
+
     let previous = fs::read(&registry).unwrap();
     let refused = invoke(root, &scanner, &root.join("absent"));
     assert_eq!(refused.status.code(), Some(2));

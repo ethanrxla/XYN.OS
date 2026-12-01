@@ -115,7 +115,14 @@ fn run(options: Options) -> Result<ExitCode, String> {
         .map_err(|error| format!("plug-in search path: {error}"))?;
     let discovered = discovery::discover_installation(&paths, discovery::Limits::default())
         .map_err(|error| format!("plug-in discovery: {error:?}"))?;
-    let mut partial = !discovered.oversized_bundles.is_empty();
+    let mut partial = !discovered.exclusions.is_empty();
+    for exclusion in discovered.exclusions {
+        eprintln!(
+            "omitted {} ({:?})",
+            exclusion.path.display(),
+            exclusion.reason
+        );
+    }
     let mut registry = Registry::default();
     for candidate in discovered.candidates {
         match scan(&supervisor, candidate, limits)? {
