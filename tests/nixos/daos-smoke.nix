@@ -103,12 +103,15 @@ pkgs.testers.runNixOSTest {
         as_dev("kill -INT $(cat /tmp/rec.pid)")
         machine.wait_until_fails("kill -0 $(cat /tmp/rec.pid)", timeout=timedelta(seconds=30))
         stat = as_dev(f"sox {wav} -n stat 2>&1")
-        print(name, state, stat)
-        value = lambda label: float(re.search(label + r":\s+(\S+)", stat).group(1))
+        # Zero crossings over the whole take count its silent lead-in and tail too, so the pitch
+        # is read from a window inside the clip: play starts about 2 s in and lasts 5 s.
+        middle = as_dev(f"sox {wav} -n trim 3 2 stat 2>&1")
+        print(name, state, stat, middle)
+        value = lambda text, label: float(re.search(label + r":\s+(\S+)", text).group(1))
         return {
-            "rms": value(r"RMS\s+amplitude"),
-            "peak": value(r"Maximum\s+amplitude"),
-            "freq": value(r"Rough\s+frequency"),
+            "rms": value(stat, r"RMS\s+amplitude"),
+            "peak": value(stat, r"Maximum\s+amplitude"),
+            "freq": value(middle, r"Rough\s+frequency"),
         }
 
     machine.wait_for_unit("multi-user.target")
