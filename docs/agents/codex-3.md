@@ -628,3 +628,7 @@ and locked workspace tests passed on every branch.
 The ignored tests are six FFmpeg-dependent tests and the daemon lifecycle
 fixture's subprocess entry point. `scripts/check` still requires Nix.
 Live PipeWire and VM validation remain with Claude.
+
+Carried Trace's shared Cargo and Nix fixture commit `9ae8800` through
+Patch and Recall. Formatting, focused Trace, Patch and Recall tests, and
+final workspace Clippy passed with the shared fixture.
