@@ -195,6 +195,10 @@ impl Mirror {
             Command::TrackSet(args) => {
                 refuse_unplayed_strip_fields(args)?;
                 let track = self.track_mut(&args.track_id)?;
+                if track.kind == TrackKind::Master && args.pan.is_some() {
+                    // An explicit master pan, even centred, turns on the pan law in exports.
+                    return Err(unsupported("the track field `pan` on the master"));
+                }
                 if track.kind == TrackKind::Master && args.arm == Some(true) {
                     return Err(error(
                         ErrorCode::InvalidArgument,
@@ -665,6 +669,9 @@ fn parse_track(track: &Value) -> Result<TrackState, Error> {
         Some("bus") => return Err(unsupported("a bus")),
         _ => return Err(error(ErrorCode::InvalidArgument, "unknown track kind")),
     };
+    if kind == TrackKind::Master && fields.contains_key("pan") {
+        return Err(unsupported("the track field `pan` on the master"));
+    }
     let gain_db = fields
         .get("gainDb")
         .and_then(Value::as_f64)

@@ -507,6 +507,10 @@ fn restore_refuses_projects_it_cannot_play() {
         "tracks",
         json!({DEFAULT_MASTER_ID: master.clone(), A: audio(json!({"effects": {B: {}}}))}),
     );
+    // An explicit master pan, even centred, turns on the pan law in exports; Maolan has none.
+    let mut centred_master = master.clone();
+    centred_master["pan"] = json!(0.0);
+    with("tracks", json!({DEFAULT_MASTER_ID: centred_master}));
     // An asset not marked root-relative, missing under the root: inside a bundle.
     cases.push(snapshot_with_clip(
         DEFAULT_MASTER_ID,
@@ -756,4 +760,26 @@ fn engine_restart_recovers_a_stopped_engine() {
     rig.ok("engine.restart", json!({}));
     assert_eq!(rig.fake.borrow().restarts, 1);
     rig.ok("track.set", json!({"trackId": A, "gainDb": -3.0}));
+}
+
+#[test]
+fn a_restart_reports_the_fresh_engines_tempo() {
+    let mut rig = Rig::new();
+    rig.ok("transport.setTempo", json!({"bpm": 90.0}));
+    rig.ok("engine.restart", json!({}));
+    let played = rig.ok("transport.play", json!({}));
+    assert_eq!(played["bpm"], json!(rig.fake.borrow().tempo), "{played}");
+    assert_eq!(played["bpm"], json!(120.0), "{played}");
+}
+
+#[test]
+fn master_pan_is_refused_even_centred() {
+    let mut rig = Rig::new();
+    rig.calls();
+    let err = rig.refused(
+        "track.set",
+        json!({"trackId": DEFAULT_MASTER_ID, "pan": 0.0}),
+    );
+    assert_eq!(err.code, ErrorCode::Unsupported, "{err:?}");
+    assert!(rig.calls().is_empty());
 }

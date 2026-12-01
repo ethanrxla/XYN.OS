@@ -292,8 +292,8 @@ impl<B: Backend> Adapter<B> {
     fn restart(&mut self) -> Result<(), Error> {
         self.backend.restart().map_err(|err| self.fail(&err))?;
         self.live = Live::fresh();
-        self.transport.mode = TransportMode::Stopped;
-        self.transport.position_ticks = 0;
+        // A fresh engine starts at its initial tempo, stopped at zero, like a new adapter.
+        self.transport = TransportState::default();
         self.failed = None;
         tracing::info!("engine restarted");
         Ok(())
