@@ -917,13 +917,38 @@ records and `scanCandidate` entries. A Lab record includes `hash`, `format`,
 `version` and `classUids`, even when no installed descriptor shares a UID.
 Installed descriptors alone determine availability during checkpoint restore.
 
-The daemon reads `$XDG_STATE_HOME/xyn/plugin-registry.json` at startup
-(or `~/.local/state/xyn/plugin-registry.json`). The fallback format is
-`{"schemaVersion":1,"plugins":[{"pluginId":"…","name":"…"}]}`. With no
-registry the inventory starts empty. Installed descriptors participate in
-checkpoint restore and absent descriptors retain their placeholders.
-Adapters can supply live snapshots and host-configured Recall, Trace,
-scanner and Lab instances through `EngineControl`.
+The daemon reads the scanner's version 1 installed registry at
+$XDG_DATA_HOME/xyn/plugins.json or ~/.local/share/xyn/plugins.json.
+See contracts/plugin-scan.md for ordered entries with Unix path bytes,
+a 32-byte SHA-256 hash and a manifest. The first available installation
+with a matching UID wins. Active scanner quarantine excludes an
+installation. The older $XDG_STATE_HOME/xyn/plugin-registry.json
+inventory remains a fallback.
+
+#### Engine project context and plug-in resolution
+
+EngineControl::restore_project_with_context receives the validated
+graph and ProjectContext { asset_root, bundle }. The absolute asset_root
+is the host's project root when storage supplies it. Bundle-local paths
+in the engine payload carry the bundle's relative prefix, so all assets
+resolve against that base. Project reads and checkpoints preserve their
+original paths. The opening argument distinguishes project switches and
+restart from history restore. project_context_changed reports attachment
+by a successful save. project.saveAs leaves the attachment unchanged.
+Default restore hooks delegate to existing adapter methods.
+
+With an installed registry, fx.add and instrument track.create with
+pluginId resolve before applying. Unknown UIDs return NOT_FOUND. A UID
+with only quarantined installations returns PERMISSION_DENIED. The
+resolve_plugin hook receives PluginLocation with plugin_id, format,
+path, sha256 and quarantined. Adapters recheck the content identity
+before loading. Missing effects restore as bypassed placeholders.
+An unavailable instrument descriptor gets pluginMissing on reads.
+
+audioClip.remove { clipId } is reversible and requires Edit. It removes
+the clip, preserving its asset. An unknown ID returns NOT_FOUND. Clear
+session slots that reference the clip before removing it. Undo restores
+the exact ID, position, trim and fades. The engine gets the edit in apply.
 
 #### Daemon client parity
 

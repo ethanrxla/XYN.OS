@@ -1,7 +1,8 @@
 use crate::{
-    AssetRegister, AudioClipFade, AudioClipPlace, AudioClipSplit, AudioClipTrim, AutomationClear,
-    AutomationSetPoints, Capability, Error, ErrorCode, RenderCancel, RenderRequest, Request,
-    Restrict, Subscribe, TempoMapSet, TransportCommand, TransportSeek, TransportSetTempo,
+    AssetRegister, AudioClipFade, AudioClipPlace, AudioClipRemove, AudioClipSplit, AudioClipTrim,
+    AutomationClear, AutomationSetPoints, Capability, Error, ErrorCode, RenderCancel,
+    RenderRequest, Request, Restrict, Subscribe, TempoMapSet, TransportCommand, TransportSeek,
+    TransportSetTempo,
 };
 use crate::{
     BackToArrangement, LaunchScene, LaunchSlot, SceneCreate, SceneRemove, SceneRename,
@@ -146,6 +147,7 @@ routes! {
     SessionGet(SessionGet) => "session.get": Read,
     SessionCapture(SessionCapture) => "session.capture": Edit,
     AudioClipPlace(AudioClipPlace) => "audioClip.place": Edit,
+    AudioClipRemove(AudioClipRemove) => "audioClip.remove": Edit,
     AudioClipTrim(AudioClipTrim) => "audioClip.trim": Edit,
     AudioClipSplit(AudioClipSplit) => "audioClip.split": Edit,
     AudioClipFade(AudioClipFade) => "audioClip.fade": Edit,
@@ -208,6 +210,7 @@ impl Command {
                 | Self::SlotClear(_)
                 | Self::AssetRegister(_)
                 | Self::AudioClipPlace(_)
+                | Self::AudioClipRemove(_)
                 | Self::AudioClipTrim(_)
                 | Self::AudioClipSplit(_)
                 | Self::AudioClipFade(_)
@@ -259,6 +262,8 @@ pub struct TrackCreate {
     pub name: String,
     #[serde(default)]
     pub kind: SourceTrackKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

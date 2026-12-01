@@ -88,6 +88,10 @@ struct Track {
     fx_off: bool,
     #[serde(default, skip_serializing_if = "MeterTap::is_default")]
     meter_tap: MeterTap,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plugin_id: Option<String>,
+    #[serde(skip)]
+    plugin_missing: bool,
     effects: BTreeMap<String, Effect>,
     effect_chain: Vec<String>,
 }
@@ -263,7 +267,12 @@ impl Project {
             | Command::TransportSeek(_)
             | Command::TransportSetTempo(_) => {}
             Command::TrackCreate(args) => {
-                self.add_track(&args.track_id, &args.name, args.kind.into())?;
+                let kind = args.kind.into();
+                validate_instrument_plugin(kind, args.plugin_id.as_deref())?;
+                self.add_track(&args.track_id, &args.name, kind)?;
+                self.track_mut(&args.track_id)?
+                    .plugin_id
+                    .clone_from(&args.plugin_id);
             }
             Command::BusCreate(args) => {
                 self.add_track(&args.track_id, &args.name, TrackKind::Bus)?;
@@ -471,6 +480,7 @@ impl Project {
             Command::ClipPlace(args) => self.place_clip(args)?,
             Command::AssetRegister(args) => self.register_asset(args)?,
             Command::AudioClipPlace(args) => self.place_audio(args)?,
+            Command::AudioClipRemove(args) => self.remove_audio(&args.clip_id)?,
             Command::AudioClipTrim(args) => self.trim_audio(args)?,
             Command::AudioClipSplit(args) => self.split_audio(args)?,
             Command::AudioClipFade(args) => self.fade_audio(args)?,
@@ -627,6 +637,7 @@ impl Project {
         checked.tracks.clear();
         let mut main_outputs = Vec::new();
         for (track_id, track) in self.tracks {
+            validate_instrument_plugin(track.kind, track.plugin_id.as_deref())?;
             checked.add_track(&track_id, &track.name, track.kind)?;
             checked.apply(&Command::TrackSet(track.mixer_edit(track_id.clone())))?;
             if let Some(target) = track.main_output {
@@ -767,6 +778,8 @@ impl Track {
             stereo_separation: 0.0,
             fx_off: false,
             meter_tap: MeterTap::PostFader,
+            plugin_id: None,
+            plugin_missing: false,
             effects: BTreeMap::new(),
             effect_chain: Vec::new(),
         }
@@ -777,6 +790,16 @@ impl Track {
             .get_mut(id)
             .ok_or_else(|| error(ErrorCode::NotFound, "plugin instance not found on track"))
     }
+}
+
+fn validate_instrument_plugin(kind: TrackKind, plugin_id: Option<&str>) -> Result<(), Error> {
+    if let Some(plugin_id) = plugin_id {
+        if kind != TrackKind::Instrument {
+            return Err(invalid("pluginId requires an instrument track"));
+        }
+        validate_label(plugin_id)?;
+    }
+    Ok(())
 }
 
 fn destination_track(port: &InputPort) -> &str {

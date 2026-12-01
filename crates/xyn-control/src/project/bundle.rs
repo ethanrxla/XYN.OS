@@ -35,19 +35,24 @@ impl Project {
     pub(crate) fn descriptors(&self) -> BTreeSet<&str> {
         self.tracks
             .values()
-            .flat_map(|track| track.effects.values())
-            .map(|effect| effect.plugin_id.as_str())
+            .flat_map(|track| {
+                track.plugin_id.as_deref().into_iter().chain(
+                    track
+                        .effects
+                        .values()
+                        .map(|effect| effect.plugin_id.as_str()),
+                )
+            })
             .collect()
     }
 
     /// O(instances × descriptor lookup). The marker is runtime state only.
     pub(crate) fn mark_missing_plugins(&mut self, available: impl Fn(&str) -> bool) {
-        for effect in self
-            .tracks
-            .values_mut()
-            .flat_map(|track| track.effects.values_mut())
-        {
-            effect.missing = !available(&effect.plugin_id);
+        for track in self.tracks.values_mut() {
+            track.plugin_missing = track.plugin_id.as_deref().is_some_and(|id| !available(id));
+            for effect in track.effects.values_mut() {
+                effect.missing = !available(&effect.plugin_id);
+            }
         }
     }
 
@@ -62,6 +67,9 @@ impl Project {
     /// Keep checkpoint data byte-stable. Only adapter/view payloads add the marker.
     pub(crate) fn decorate_missing_plugins(&self, payload: &mut Value, engine: bool) {
         for (track_id, track) in &self.tracks {
+            if track.plugin_missing {
+                payload["tracks"][track_id]["pluginMissing"] = true.into();
+            }
             for (instance, effect) in &track.effects {
                 if effect.missing {
                     let view = &mut payload["tracks"][track_id]["effects"][instance];

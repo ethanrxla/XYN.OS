@@ -159,6 +159,13 @@ impl Project {
         self.insert_audio(&args.clip_id, clip)
     }
 
+    pub(super) fn remove_audio(&mut self, id: &str) -> Result<(), Error> {
+        self.audio_clip(id)?;
+        self.require_unused_session_clip(id)?;
+        self.audio_clips.remove(id);
+        Ok(())
+    }
+
     fn audio_clip(&self, id: &str) -> Result<&AudioClip, Error> {
         self.audio_clips
             .get(id)

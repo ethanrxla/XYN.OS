@@ -448,3 +448,12 @@ Branch `codex/c2-review-fixes-8` starts at `9b5d34e` from `origin/codex/c2-daemo
 - `existing_mute_override_displaces_the_new_output_default` and `explicit_collision_names_both_actions` cover TUI key precedence.
 - `periodic_checkpoint_keeps_long_gain_sessions_writable_and_recovers_the_last_edit` and `failed_automatic_checkpoint_emits_a_project_warning_and_preserves_edits` cover durable autosave, failed checkpoint events and the attached path.
 - Windows `cargo test --locked -p xyn-model -p xyn-protocol` passed 14 tests. Linux `check` and `engine-maolan` results are pending. No dependency or licence changes. Revert the implementation to roll back, keeping checkpoint and journal backups together.
+
+## Prompt 40, engine context and audio clip removal
+
+Branch codex/c2-engine-context stacks on prompt 39 and preserves Claude's Maolan adapter changes.
+
+- opening_bundle_resolves_audio_against_the_engine_asset_base checks the context in a mock with bundled audio. Claude can resolve restored asset paths against asset_root.
+- installed_registry_lookups_precede_engine_edits_and_restore_missing_placeholders checks known, unknown and quarantined descriptors and placeholder recovery. Claude can recheck the registered hash in resolve_plugin.
+- removing_audio_is_acknowledged_undoable_and_replayed_with_exact_clip_metadata covers removal, model history and the journal. audio_clip_remove_schema_and_wire_require_only_the_clip_id checks schema and decode.
+- Windows model and protocol tests passed all 15. Linux CI is pending. No dependency or licence changes. Revert the implementation to roll back, retaining checkpoint and journal backups together.

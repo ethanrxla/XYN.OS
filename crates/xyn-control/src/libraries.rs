@@ -1,10 +1,11 @@
 //! Control-thread adapters for host-configured audio services.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs::File,
     io::{self, Read},
-    path::Path,
+    os::unix::ffi::OsStringExt,
+    path::{Path, PathBuf},
     time::Instant,
 };
 
@@ -37,6 +38,7 @@ pub struct LibraryServices {
     recall: Option<Box<dyn RecallAccess>>,
     trace: Option<Graph>,
     catalog: BTreeMap<String, String>,
+    installed: Option<BTreeMap<String, Vec<PluginLocation>>>,
     lab: Option<xyn_plugin_lab::Registry>,
     scans: Option<Scans>,
 }
@@ -63,6 +65,31 @@ struct Descriptor {
     name: String,
 }
 
+/// Installed plug-in location supplied to adapters, never to socket clients.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginLocation {
+    pub plugin_id: String,
+    pub format: xyn_plugin_scan::Format,
+    pub path: PathBuf,
+    pub sha256: [u8; 32],
+    pub quarantined: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstalledRegistry {
+    version: u32,
+    entries: Vec<InstalledPlugin>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstalledPlugin {
+    path: Vec<u8>,
+    hash: [u8; 32],
+    manifest: xyn_plugin_scan::Manifest,
+}
+
 impl LibraryServices {
     /// O(file bytes + descriptors log descriptors). A missing file represents
     /// an empty inventory until the scanner publishes one.
@@ -84,6 +111,9 @@ impl LibraryServices {
         if bytes.len() as u64 > MAX_CATALOG_BYTES {
             return Err(io::Error::other("plugin registry exceeds its byte limit"));
         }
+        if let Ok(registry) = serde_json::from_slice::<InstalledRegistry>(&bytes) {
+            return self.load_installed(registry);
+        }
         let config: RegistryFile = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
         if config.schema_version != 1 {
             return Err(io::Error::other("unsupported plugin registry version"));
@@ -98,7 +128,67 @@ impl LibraryServices {
             }
         }
         self.catalog = catalog;
+        self.installed = None;
         Ok(())
+    }
+
+    fn load_installed(&mut self, registry: InstalledRegistry) -> io::Result<()> {
+        if registry.version != 1 {
+            return Err(io::Error::other(
+                "unsupported installed plug-in registry version",
+            ));
+        }
+        let mut paths = BTreeSet::new();
+        let mut catalog = BTreeMap::new();
+        let mut locations = BTreeMap::<String, Vec<PluginLocation>>::new();
+        for entry in registry.entries {
+            let path = PathBuf::from(std::ffi::OsString::from_vec(entry.path));
+            if !xyn_plugin_scan::valid_path(&path)
+                || !paths.insert(path.clone())
+                || !xyn_plugin_scan::valid_manifest(&entry.manifest)
+            {
+                return Err(io::Error::other("invalid installed plug-in registry entry"));
+            }
+            let id = entry.manifest.uid;
+            catalog.entry(id.clone()).or_insert(entry.manifest.name);
+            locations
+                .entry(id.clone())
+                .or_default()
+                .push(PluginLocation {
+                    plugin_id: id,
+                    format: entry.manifest.format,
+                    path,
+                    sha256: entry.hash,
+                    quarantined: false,
+                });
+        }
+        self.catalog = catalog;
+        self.installed = Some(locations);
+        Ok(())
+    }
+
+    pub fn has_installed_registry(&self) -> bool {
+        self.installed.is_some()
+    }
+
+    pub(crate) fn plugin_location(&self, id: &str) -> Option<PluginLocation> {
+        let mut first_quarantined = None;
+        for location in self.installed.as_ref()?.get(id)? {
+            if self.scans.as_ref().is_some_and(|scan| {
+                matches!(
+                    scan.queue.status(&location.path),
+                    Some(QueueStatus::Quarantined { .. })
+                )
+            }) {
+                first_quarantined.get_or_insert(location);
+            } else {
+                return Some(location.clone());
+            }
+        }
+        first_quarantined.map(|location| PluginLocation {
+            quarantined: true,
+            ..location.clone()
+        })
     }
 
     pub fn set_trace(&mut self, graph: Graph) {

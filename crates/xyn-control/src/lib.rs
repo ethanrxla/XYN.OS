@@ -14,4 +14,6 @@ mod session;
 pub mod storage;
 pub mod unix;
 
-pub use session::{EngineControl, MeterTrack, Session};
+pub use libraries::PluginLocation;
+pub use session::{EngineControl, MeterTrack, ProjectContext, Session};
+pub use xyn_plugin_scan::Format as PluginFormat;

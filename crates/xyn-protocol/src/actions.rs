@@ -336,6 +336,11 @@ pub fn action(route: &str) -> Option<Action<'_>> {
                 "lengthSamples"
             ]),
         ),
+        "audioClip.remove" => (
+            "Remove an audio clip without deleting its source asset",
+            json!({"clipId":id}),
+            json!(["clipId"]),
+        ),
         "audioClip.trim" => (
             "Set an audio clip's source bounds and optional new start",
             json!({"clipId":id,"offsetSamples":{"type":"integer","minimum":0},
@@ -469,7 +474,7 @@ pub fn action(route: &str) -> Option<Action<'_>> {
         ),
         "track.create" => (
             "Create an audio or instrument track",
-            json!({"trackId": id, "name": label, "kind": {"enum":["audio","instrument"]}}),
+            json!({"trackId": id, "name": label, "kind": {"enum":["audio","instrument"]}, "pluginId":label}),
             json!(["trackId", "name"]),
         ),
         "track.set" => (
@@ -923,4 +928,28 @@ mod mixer_schema_tests {
         }
         assert_eq!(schema["then"]["required"], json!(["gainDb"]));
     }
+}
+
+#[test]
+fn audio_clip_remove_schema_and_wire_require_only_the_clip_id() {
+    use crate::{Command, tool_request};
+    let action = action("audioClip.remove").unwrap();
+    assert_eq!(action.scope, Capability::Edit);
+    assert_eq!(action.arguments["required"], json!(["clipId"]));
+    assert_eq!(action.arguments["additionalProperties"], false);
+    assert_eq!(action.arguments["properties"]["clipId"]["format"], "uuid");
+    let decode = |args| {
+        Command::decode(&tool_request(
+            "remove".into(),
+            "audioClip.remove".into(),
+            args,
+            None,
+        ))
+    };
+    let id = "00000000-0000-4000-8000-000000000001";
+    assert!(
+        matches!(decode(json!({"clipId":id})), Ok(Command::AudioClipRemove(args)) if args.clip_id == id)
+    );
+    assert!(decode(json!({})).is_err());
+    assert!(decode(json!({"clipId":id,"trackId":id})).is_err());
 }

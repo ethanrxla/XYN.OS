@@ -45,6 +45,11 @@ pub trait ProjectStore: std::fmt::Debug + Send {
     fn read(&mut self, path: &str) -> io::Result<Vec<u8>>;
     fn write_atomic(&mut self, path: &str, bytes: &[u8]) -> io::Result<()>;
 
+    /// Host-selected absolute asset base for the engine's control thread.
+    fn asset_root(&self) -> Option<&Path> {
+        None
+    }
+
     /// Clone an anchored project root for a background export worker.
     fn render_store(&self) -> io::Result<RootedProjectStore> {
         Err(io::Error::new(
@@ -185,6 +190,9 @@ impl RootedProjectStore {
 }
 
 impl ProjectStore for RootedProjectStore {
+    fn asset_root(&self) -> Option<&Path> {
+        Some(&self.root_path)
+    }
     fn render_store(&self) -> io::Result<RootedProjectStore> {
         Ok(Self {
             root: self.root.try_clone()?,
