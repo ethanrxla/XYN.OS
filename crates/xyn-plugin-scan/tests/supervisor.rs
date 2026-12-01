@@ -1234,3 +1234,41 @@ fn exec_errno_retains_the_workers_exit_status() {
     );
     assert_eq!(execution.status.and_then(|status| status.code()), Some(126));
 }
+
+#[test]
+fn preauthorization_failure_reports_typed_stage_after_control_eof() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = Directory::new();
+    let launcher = directory.0.join("setup-fails");
+    let report = xyn_plugin_scan::sandbox::Report {
+        setup_error: Some(Stage::Paths),
+        ..Default::default()
+    };
+    fs::write(
+        &launcher,
+        format!(
+            "#!/bin/sh\nexec 0<&-\nsleep 0.04\nprintf '%s\\n' 'xyn-sandbox-v3 {}' >&2\nexit 125\n",
+            serde_json::to_string(&report).unwrap()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+    let execution = run_sandboxed(
+        scanner(),
+        &Config::system(launcher),
+        Limits::default(),
+        &[],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        execution.failure,
+        Some(Failure::SandboxStage {
+            stage: Stage::Paths
+        })
+    );
+    assert_eq!(execution.sandbox.setup_error, Some(Stage::Paths));
+    assert!(execution.status.is_none());
+    assert!(execution.stdout.is_empty());
+}

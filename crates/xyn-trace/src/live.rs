@@ -3,6 +3,7 @@ use std::{
     io::{self, Read},
     path::PathBuf,
     process::{Child, ChildStdout, Command, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -43,6 +44,7 @@ impl Snapshot {
 pub enum Error {
     Io(io::ErrorKind),
     Exited,
+    DrainBudget,
     LineLimit,
     BatchLimit,
     RegistryLimit,
@@ -87,8 +89,17 @@ impl Replay {
     /// Consume arbitrary chunks of successive JSON arrays. Framing is O(bytes).
     /// Each completed batch also costs O(registry bytes + objects log objects).
     /// Discard this replay after an error and start a new connection.
-    pub fn push(&mut self, bytes: &[u8]) -> Result<Option<GraphDiff>, Error> {
-        let mut completed = false;
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<GraphDiff>, Error> {
+        let mut diffs = Vec::new();
+        self.push_with(bytes, |_, diff| diffs.push(diff))?;
+        Ok(diffs)
+    }
+
+    fn push_with(
+        &mut self,
+        bytes: &[u8],
+        mut on_batch: impl FnMut(&Snapshot, GraphDiff),
+    ) -> Result<(), Error> {
         for &byte in bytes {
             if byte == b'\n' {
                 self.line = 0;
@@ -137,22 +148,19 @@ impl Replay {
                 if !self.registry.monitor_within(MAX_OBJECTS) {
                     return Err(Error::RegistryLimit);
                 }
-                completed = true;
+                let graph = self.registry.snapshot().map_err(Error::Event)?;
+                let changes = self.snapshot.as_ref().map_or_else(
+                    || Graph::default().diff(&graph),
+                    |old| old.graph.diff(&graph),
+                );
+                let snapshot = self.snapshot.insert(Snapshot {
+                    source: Source::Live,
+                    graph,
+                });
+                on_batch(snapshot, changes);
             }
         }
-        if !completed {
-            return Ok(None);
-        }
-        let graph = self.registry.snapshot().map_err(Error::Event)?;
-        let changes = self.snapshot.as_ref().map_or_else(
-            || Graph::default().diff(&graph),
-            |old| old.graph.diff(&graph),
-        );
-        self.snapshot = Some(Snapshot {
-            source: Source::Live,
-            graph,
-        });
-        Ok(Some(changes))
+        Ok(())
     }
 }
 
@@ -210,10 +218,41 @@ impl Monitor {
         (!self.stale).then_some(self.replay.registry())
     }
 
-    /// Poll on the control thread. Reads at most 8 KiB per call and reports a
-    /// stable-key diff when a batch arrives. Call regularly through backoff.
-    pub fn poll(&mut self) -> Result<Option<GraphDiff>, Error> {
-        let result = self.read();
+    /// Poll on the control thread. Read at most 8 KiB and return each complete
+    /// batch's stable-key diff in wire order. Call regularly through backoff.
+    pub fn poll(&mut self) -> Result<Vec<GraphDiff>, Error> {
+        let mut diffs = Vec::new();
+        self.poll_with(|_, diff| diffs.push(diff))?;
+        Ok(diffs)
+    }
+
+    /// Observe each completed graph and diff without retaining extra snapshots.
+    pub fn poll_with(&mut self, on_batch: impl FnMut(&Snapshot, GraphDiff)) -> Result<(), Error> {
+        self.poll_step(on_batch).map(|_| ())
+    }
+
+    /// Read through the last queued batch before control-plane graph edits.
+    /// At most 128 reads (1 MiB), also bounded by the caller's wait budget.
+    pub(crate) fn drain(&mut self, budget: Duration) -> Result<(), Error> {
+        let start = Instant::now();
+        for _ in 0..128 {
+            let read = self.poll_step(|_, _| {})?;
+            if !read && self.replay.frame.is_empty() {
+                return Ok(());
+            }
+            let remaining = budget.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Err(Error::DrainBudget);
+            }
+            if !read {
+                thread::sleep(remaining.min(Duration::from_millis(1)));
+            }
+        }
+        Err(Error::DrainBudget)
+    }
+
+    fn poll_step(&mut self, on_batch: impl FnMut(&Snapshot, GraphDiff)) -> Result<bool, Error> {
+        let result = self.read(on_batch);
         if result.is_err() {
             self.stop_child();
             self.stale = true;
@@ -223,11 +262,11 @@ impl Monitor {
         result
     }
 
-    fn read(&mut self) -> Result<Option<GraphDiff>, Error> {
+    fn read(&mut self, mut on_batch: impl FnMut(&Snapshot, GraphDiff)) -> Result<bool, Error> {
         let io_error = |error: io::Error| Error::Io(error.kind());
         if self.child.is_none() {
             if Instant::now() < self.retry_at {
-                return Ok(None);
+                return Ok(false);
             }
             let mut child = Command::new(&self.program)
                 .arg("--monitor")
@@ -249,28 +288,24 @@ impl Monitor {
         let count = match pipe.read(&mut bytes) {
             Ok(0) => return Err(Error::Exited),
             Ok(count) => count,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                return Ok(None);
-            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(true),
             Err(error) => return Err(io_error(error)),
         };
-        if self.replay.push(&bytes[..count])?.is_none() {
-            return Ok(None);
-        }
-        let next = self.replay.snapshot().expect("complete snapshot").clone();
-        let diff = self.snapshot.as_ref().map_or_else(
-            || Graph::default().diff(&next.graph),
-            |old| old.graph.diff(&next.graph),
-        );
-        self.snapshot = Some(next);
-        self.stale = false;
-        self.backoff = INITIAL_BACKOFF;
-        Ok(Some(diff))
+        self.replay.push_with(&bytes[..count], |next, diff| {
+            let diff = if self.stale {
+                self.snapshot
+                    .as_ref()
+                    .map_or(diff, |old| old.graph.diff(&next.graph))
+            } else {
+                diff
+            };
+            self.snapshot = Some(next.clone());
+            self.stale = false;
+            self.backoff = INITIAL_BACKOFF;
+            on_batch(next, diff);
+        })?;
+        Ok(true)
     }
 
     fn stop_child(&mut self) {

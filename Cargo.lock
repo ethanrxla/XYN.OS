@@ -1553,6 +1553,7 @@ dependencies = [
  "allocation-counter",
  "proptest",
  "rtrb",
+ "rustix",
  "sha2",
 ]
 
@@ -1628,6 +1629,7 @@ dependencies = [
  "proptest",
  "rustix",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
