@@ -1,7 +1,7 @@
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use xyn_meter::{Config, Meter};
+use xyn_meter::{Config, Meter, MeterBus};
 
 fn benchmark(c: &mut Criterion) {
     let mut group = c.benchmark_group("cloud-only/meter-stereo-48000");
@@ -25,5 +25,20 @@ fn benchmark(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, benchmark);
+fn meter_bus(c: &mut Criterion) {
+    let mut group = c.benchmark_group("cloud-only/meter-bus-stereo-48000");
+    for frames in [64, 128, 1024] {
+        let samples: Vec<_> = (0..frames)
+            .map(|frame| 0.125 * (frame as f32 * std::f32::consts::TAU / 64.0).sin())
+            .collect();
+        let (mut producer, _consumer) = MeterBus::prepare(1, 2, 48_000).unwrap();
+        let block = [samples.as_slice(), samples.as_slice()];
+        group.bench_with_input(BenchmarkId::from_parameter(frames), &frames, |b, _| {
+            b.iter(|| producer.push(0, black_box(&block)).unwrap());
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, benchmark, meter_bus);
 criterion_main!(benches);

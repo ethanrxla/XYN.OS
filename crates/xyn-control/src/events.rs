@@ -72,6 +72,7 @@ struct Outbox {
     overflow: AtomicBool,
     closed: AtomicBool,
     opening: OnceLock<[Arc<Event>; 2]>,
+    shutdown: OnceLock<Arc<Event>>,
     wake: SyncSender<()>,
 }
 
@@ -141,7 +142,8 @@ impl Outbox {
 }
 
 fn accepts(filter: Option<&[EventKind]>, kind: EventKind) -> bool {
-    kind == EventKind::Resync || filter.is_none_or(|kinds| kinds.contains(&kind))
+    matches!(kind, EventKind::Resync | EventKind::Shutdown)
+        || filter.is_none_or(|kinds| kinds.contains(&kind))
 }
 
 #[derive(Debug)]
@@ -153,6 +155,7 @@ pub(crate) struct Subscription {
     replay: VecDeque<Arc<Event>>,
     delivered: Option<u64>,
     closing: bool,
+    shutdown_sent: bool,
 }
 
 #[derive(Debug)]
@@ -231,15 +234,28 @@ impl Events {
         self.position.set(&boundary);
     }
 
+    /// O(subscribers). Terminal delivery bypasses the normal bounded deltas.
+    pub fn shutdown(&mut self, revision: u64) {
+        let event = self.push(revision, EventKind::Shutdown, Value::Null);
+        for target in self
+            .subscribers
+            .iter()
+            .filter_map(|subscriber| subscriber.outbox.upgrade())
+        {
+            let _ = target.shutdown.set(event.clone());
+            target.notify();
+        }
+    }
+
     /// O(replay length + subscribers). Registration and replay capture happen
     /// on the same single publisher, so live events cannot overtake the replay.
     pub fn subscribe(&mut self, args: Subscribe, revision: u64) -> Result<Subscription, Error> {
         if args.kinds.as_ref().is_some_and(|kinds| {
             kinds.len() > 4
-                || kinds
-                    .iter()
-                    .enumerate()
-                    .any(|(idx, kind)| *kind == EventKind::Resync || kinds[..idx].contains(kind))
+                || kinds.iter().enumerate().any(|(idx, kind)| {
+                    matches!(kind, EventKind::Resync | EventKind::Shutdown)
+                        || kinds[..idx].contains(kind)
+                })
         }) {
             return Err(error(
                 ErrorCode::InvalidArgument,
@@ -275,6 +291,7 @@ impl Events {
             overflow: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             opening: OnceLock::new(),
+            shutdown: OnceLock::new(),
             wake: signal,
         });
         let (producer, queue) = RingBuffer::new(QUEUE_LIMIT);
@@ -291,6 +308,7 @@ impl Events {
             replay,
             delivered: None,
             closing: false,
+            shutdown_sent: false,
         })
     }
 }
@@ -317,6 +335,13 @@ impl Subscription {
     /// O(1) normally, O(discarded events) on overflow or a project boundary.
     pub fn next(&mut self) -> Delivery {
         loop {
+            if let Some(shutdown) = self.outbox.shutdown.get() {
+                return if std::mem::replace(&mut self.shutdown_sent, true) {
+                    Delivery::Closed
+                } else {
+                    Delivery::Event(shutdown.clone())
+                };
+            }
             if !self.closing
                 && let Some(pair) = self.outbox.opening.get()
             {
@@ -330,6 +355,9 @@ impl Subscription {
                     .map_or(Delivery::Closed, Delivery::Event);
             }
             if self.outbox.closed.load(SeqCst) {
+                if self.outbox.shutdown.get().is_some() {
+                    continue;
+                }
                 return Delivery::Closed;
             }
             let event = if self.outbox.overflow.load(SeqCst) {
@@ -343,7 +371,7 @@ impl Subscription {
                     .pop_front()
                     .or_else(|| self.queue.pop().ok().and_then(PendingEvent::take))
             };
-            if self.outbox.opening.get().is_some() {
+            if self.outbox.opening.get().is_some() || self.outbox.shutdown.get().is_some() {
                 continue;
             }
             match event {

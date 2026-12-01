@@ -9,6 +9,7 @@ pub enum EventKind {
     History,
     Project,
     Resync,
+    Shutdown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

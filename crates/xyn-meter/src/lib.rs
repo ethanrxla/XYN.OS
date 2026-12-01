@@ -1,5 +1,6 @@
 //! Mono and stereo audio meters with allocation-free processing and atomic readout.
 
+mod bus;
 mod snapshot;
 mod true_peak;
 
@@ -9,6 +10,7 @@ use ebur128::{EbuR128, Mode};
 use snapshot::Snapshot;
 use true_peak::TruePeak;
 
+pub use bus::{MeterBus, MeterConsumer, MeterFrame, MeterProducer, MeterUpdate};
 pub use snapshot::MeterReader;
 
 /// All frame counts are per channel.

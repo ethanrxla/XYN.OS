@@ -70,6 +70,7 @@ pub enum ErrorCode {
     Unsupported,
     PermissionDenied,
     RtBusy,
+    Busy,
     LoadFailed,
     ProjectLocked,
     StaleProjectLock,
