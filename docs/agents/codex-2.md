@@ -400,3 +400,14 @@ Render scratch is private and project-local. MIDI lanes, range limits and
 render request sizes have regression coverage. Mixer tool schemas, bus
 latency and muted-solo stem traversal use the corrected rules. Formatting,
 workspace Clippy and the changed crates' library tests passed.
+
+### Chain 37 done
+
+Implementation `1a97a32` on `codex/c2-library-routes`.
+Added the eight scoped library routes and restore-time plugin inventory.
+The route fixtures verified Recall export and sampler registration, Trace
+and Patch reads, scan queuing, the agent profile and missing descriptors.
+Workspace Clippy with warnings denied passed. Registry discovery and live
+PipeWire adapters remain host work. Existing workspace library packages
+are AGPL-3.0-or-later. No schema or external package changes. Revert the
+implementation to roll back.
