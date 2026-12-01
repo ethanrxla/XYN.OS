@@ -887,6 +887,15 @@ impl Mixer {
         self.act("transport.seek", json!({"tick": tick}))
     }
 
+    /// The pattern a press on an empty bar places: the one last placed or made, else the session's last by id.
+    pub fn brush(&self) -> Option<String> {
+        let patterns = self.project["patterns"].as_object();
+        self.brush
+            .clone()
+            .filter(|id| patterns.is_some_and(|patterns| patterns.contains_key(id)))
+            .or_else(|| patterns.and_then(|patterns| patterns.keys().next_back().cloned()))
+    }
+
     /// Places a pattern on a track at a tick: the brush, the pattern last placed or made, or a new empty pattern one
     /// bar of the opening meter long if the project has none yet. The shell writes no steps of its own into it: what
     /// plays is what the user puts in it. A new pattern and its clip go in one transaction, so a refused clip leaves
@@ -894,11 +903,7 @@ impl Mixer {
     pub fn place(&mut self, index: usize, tick: u64) -> Result<(), Refusal> {
         let track = self.id(index)?.to_owned();
         let patterns = self.project["patterns"].as_object();
-        let brush = self
-            .brush
-            .clone()
-            .filter(|id| patterns.is_some_and(|patterns| patterns.contains_key(id)))
-            .or_else(|| patterns.and_then(|patterns| patterns.keys().next_back().cloned()));
+        let brush = self.brush();
         let clip = |pattern: &str| json!({"clipId": new_id(), "trackId": track, "patternId": pattern, "startTick": tick});
         if let Some(pattern) = brush {
             let args = clip(&pattern);

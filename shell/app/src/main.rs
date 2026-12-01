@@ -184,6 +184,7 @@ impl Shell {
         for sheet in Sheet::ALL {
             let (wide, high) = sheet.size();
             let side = sheet.cell();
+            let decoded = sheet.pixels();
             for top in (0..high.saturating_sub(side - 1).max(1)).step_by(side as usize) {
                 for left in (0..wide).step_by(side as usize) {
                     let from = xyn_shell_core::paint::Rect::new(
@@ -192,7 +193,7 @@ impl Shell {
                         side as f32,
                         side.min(high) as f32,
                     );
-                    let (cut_wide, cut_high, pixels) = sheet.cut(&from);
+                    let (cut_wide, cut_high, pixels) = sheet.cut_from(&decoded, &from);
                     sprites.insert(
                         (sheet, left, top),
                         image::Handle::from_rgba(cut_wide, cut_high, pixels),

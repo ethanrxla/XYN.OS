@@ -189,6 +189,16 @@ impl Arrangement {
             .map(|block| block.start + block.length)
             .max()
             .unwrap_or(0);
+        // The markers and the loop count too, so that scrolling reaches them past the last clip.
+        let marked = project["markers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|marker| marker["tick"].as_u64())
+            .chain(project["loop"]["endTick"].as_u64())
+            .max()
+            .unwrap_or(0);
+        let end = end.max(marked);
         let bars = (end.div_ceil(bar) as u32 + 8).max(LEAST_BARS);
         let mut markers: Vec<(u32, String)> = project["markers"]
             .as_array()
@@ -1048,6 +1058,31 @@ fn records(strip: &Strip) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_marker_and_a_loop_past_the_last_clip_can_be_scrolled_to() {
+        let mut desk = crate::desk::Desk::new();
+        let bar = u64::from(TICKS_PER_BEAT) * 4;
+        for (command, args) in [
+            (
+                "marker.add",
+                serde_json::json!({"markerId": crate::mixer::new_id(), "tick": 60 * bar, "name": "Outro"}),
+            ),
+            (
+                "loop.set",
+                serde_json::json!({"startTick": 61 * bar, "endTick": 70 * bar, "enabled": true}),
+            ),
+        ] {
+            assert_eq!(
+                desk.send(command, args).status,
+                xyn_protocol::Status::Applied
+            );
+        }
+        let mixer = Mixer::attach(desk).expect("the session opens");
+        let arrangement = Arrangement::of(&mixer);
+        assert!(arrangement.bars >= 70, "{} bars", arrangement.bars);
+        assert_eq!(arrangement.markers, [(60 * bar as u32, "Outro".to_owned())]);
+    }
 
     #[test]
     fn the_rows_are_the_mixer_tracks_with_the_master_last() {

@@ -428,6 +428,8 @@ impl Pen {
 
 /// The session's patterns, audio files and automation lanes, each with the colour of a track that plays it.
 struct Sources {
+    /// The pattern a press on an empty bar places (`Mixer::brush`).
+    brush: Option<(String, Colour)>,
     patterns: Vec<(String, Colour)>,
     audio: Vec<(String, Colour)>,
     automation: Vec<(String, Colour)>,
@@ -509,7 +511,17 @@ fn sources(mixer: &Mixer, d: &Design) -> Sources {
             (name, colour_of(track))
         })
         .collect();
+    let brush = mixer.brush().map(|id| {
+        (
+            project["patterns"][&id]["name"]
+                .as_str()
+                .unwrap_or(&id)
+                .to_owned(),
+            colour_of(used_by("clips", "patternId", &id)),
+        )
+    });
     Sources {
+        brush,
         patterns,
         audio,
         automation,
@@ -704,9 +716,9 @@ fn top(pen: &mut Pen, d: &Design, facts: &Facts, held: &Sources) {
         16.0,
         Press::Tell("The minutes counter is not built yet"),
     );
-    // The pattern the brush paints with: the session's first pattern, or none.
+    // The pattern the brush paints with, as a press on an empty bar places it.
     pen.well(d, 902.8, 27.5, 136.0, 32.0);
-    match held.patterns.first() {
+    match &held.brush {
         Some((name, colour)) => {
             pen.fill(911.8, 35.5, 3.0, 16.0, 2.0, *colour);
             pen.text(
@@ -1191,10 +1203,38 @@ fn mixer(pen: &mut Pen, d: &Design, mixer: &Mixer) {
         pen.spot(x, y, w, 22.0, Press::Tell(why));
     };
     let held = &chosen.held;
+    // The panel is as tall as the strips. A chain longer than it fits shows its first lines and how many more
+    // there are, so that the sends and the output stay in sight.
+    let sends = !matches!(chosen.look.kind, Kind::Master | Kind::Return);
+    let fixed = 22.0 + 15.0 + 22.0 + if sends { 15.0 + 22.0 } else { 0.0 } + 22.0;
+    let room = ((PANEL.h - fixed) / 22.0).floor().max(0.0) as usize;
+    let fit_rows = |count: usize, room: usize| {
+        if count <= room {
+            (count, false)
+        } else {
+            (room.saturating_sub(1), true)
+        }
+    };
+    let wanted_sends = if sends { held.sends.len().min(2) } else { 0 };
+    let (inserts_shown, inserts_cut) =
+        fit_rows(held.inserts.len(), room.saturating_sub(wanted_sends));
+    let left = room.saturating_sub(inserts_shown + usize::from(inserts_cut));
+    let (sends_shown, sends_cut) = fit_rows(held.sends.len(), left);
+    let more = |pen: &mut Pen, y: f32, count: usize, what: &str| {
+        pen.fill(x, y + 21.0, w, 1.0, 0.0, line);
+        pen.text(
+            &format!("{count} more {what}"),
+            Face::Ui400,
+            11.0,
+            d.text_muted,
+            (x + 36.0, y + 11.5),
+            Anchor::Start,
+        );
+    };
     let all_on = held.inserts.iter().any(|insert| !insert.bypassed);
     head(pen, y, "Inserts", Some(all_on));
     y += 15.0;
-    for (index, insert) in held.inserts.iter().enumerate() {
+    for (index, insert) in held.inserts.iter().take(inserts_shown).enumerate() {
         pen.fill(x, y + 21.0, w, 1.0, 0.0, line);
         pen.out.push(Shape::Disc {
             centre: (x + 9.0, y + 11.0),
@@ -1223,6 +1263,10 @@ fn mixer(pen: &mut Pen, d: &Design, mixer: &Mixer) {
         );
         y += 22.0;
     }
+    if inserts_cut {
+        more(pen, y, held.inserts.len() - inserts_shown, "plug-ins");
+        y += 22.0;
+    }
     add(
         pen,
         y,
@@ -1230,10 +1274,10 @@ fn mixer(pen: &mut Pen, d: &Design, mixer: &Mixer) {
         "Plug-ins are added from the browser, which has no plug-in list yet",
     );
     y += 22.0;
-    if !matches!(chosen.look.kind, Kind::Master | Kind::Return) {
+    if sends {
         head(pen, y, "Sends", None);
         y += 15.0;
-        for send in &held.sends {
+        for send in held.sends.iter().take(sends_shown) {
             let target = mixer.strip_of(&send.target);
             pen.fill(x, y + 21.0, w, 1.0, 0.0, line);
             pen.fill(
@@ -1276,6 +1320,10 @@ fn mixer(pen: &mut Pen, d: &Design, mixer: &Mixer) {
                 (x + w - 6.0, y + 11.0),
                 Anchor::End,
             );
+            y += 22.0;
+        }
+        if sends_cut {
+            more(pen, y, held.sends.len() - sends_shown, "sends");
             y += 22.0;
         }
         add(
@@ -1338,5 +1386,54 @@ mod tests {
         assert!(words.contains(&"120.000"));
         assert!(words.contains(&"No patterns"));
         assert_eq!(chrome.press(415.0, 40.0), Some(Press::Play));
+    }
+
+    #[test]
+    fn a_long_chain_keeps_the_output_in_the_panel() {
+        let mut desk = crate::desk::Desk::new();
+        let track = crate::mixer::new_id();
+        let made = desk.send(
+            "track.create",
+            serde_json::json!({"trackId": track, "name": "Keys", "kind": "audio"}),
+        );
+        assert_eq!(made.status, xyn_protocol::Status::Applied);
+        for n in 0..14 {
+            let added = desk.send(
+                "fx.add",
+                serde_json::json!({"trackId": track, "instanceId": crate::mixer::new_id(), "pluginId": format!("x:Fx {n}")}),
+            );
+            assert_eq!(
+                added.status,
+                xyn_protocol::Status::Applied,
+                "{:?}",
+                added.error
+            );
+        }
+        let mut mixer = Mixer::attach(desk).expect("the session opens");
+        let index = mixer.index_of(&track).expect("the track has a strip");
+        mixer.select(index);
+        let arrangement = Arrangement::of(&mixer);
+        let chrome = chrome(&Facts {
+            mixer: &mixer,
+            arrangement: &arrangement,
+            playing: false,
+            recording: false,
+            bpm: 120.0,
+        });
+        let foot = PANEL.y + PANEL.h;
+        let mut said_more = false;
+        for shape in &chrome.over {
+            if let Shape::Text { text, at, .. } = shape {
+                assert!(at.1 < foot, "{text} is below the panel");
+                said_more |= text.contains("more plug-ins");
+            }
+        }
+        assert!(said_more, "the panel says how many plug-ins it leaves out");
+        assert!(
+            chrome
+                .spots
+                .iter()
+                .any(|(rect, _)| rect.y + rect.h <= foot && rect.y > PANEL.y + 300.0)
+        );
     }
 }

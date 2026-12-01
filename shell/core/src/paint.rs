@@ -157,8 +157,12 @@ impl Sheet {
 
     /// A part of the sheet (`from`, in its own pixels) as pixels of its own, and its width and height.
     pub fn cut(self, from: &Rect) -> (u32, u32, Vec<u8>) {
+        self.cut_from(&self.pixels(), from)
+    }
+
+    /// As [`Sheet::cut`], from the sheet's pixels decoded once (`Sheet::pixels`), for cutting many cells.
+    pub fn cut_from(self, pixels: &[u8], from: &Rect) -> (u32, u32, Vec<u8>) {
         let (sheet_wide, sheet_high) = self.size();
-        let pixels = self.pixels();
         let (left, top) = (from.x.round() as u32, from.y.round() as u32);
         let wide = (from.w.round() as u32).min(sheet_wide.saturating_sub(left));
         let high = (from.h.round() as u32).min(sheet_high.saturating_sub(top));
