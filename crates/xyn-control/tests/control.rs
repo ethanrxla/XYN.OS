@@ -539,10 +539,15 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         .unwrap();
     let schema = &track_set["inputSchema"];
     assert_eq!(schema["if"], json!({"required": ["gestureId"]}));
-    assert_eq!(
-        schema["then"],
-        json!({"required": ["gainDb"], "not": {"anyOf":[{"required": ["arm"]},{"required":["muted"]}]}})
-    );
+    assert_eq!(schema["then"]["required"], json!(["gainDb"]));
+    let alternatives = schema["anyOf"].as_array().unwrap();
+    let forbidden = schema["then"]["not"]["anyOf"].as_array().unwrap();
+    for field in ["arm", "muted", "pan", "meterTap"] {
+        let rule = json!({"required":[field]});
+        assert!(alternatives.contains(&rule));
+        assert!(forbidden.contains(&rule));
+    }
+    assert!(!forbidden.contains(&json!({"required":["gainDb"]})));
 }
 
 #[test]
