@@ -7,7 +7,7 @@
 //! the shell draws it from the mockup's demo project and nothing changes it.
 
 use serde_json::{Value, json};
-use xyn_protocol::{Error, ErrorCode, Response, Status};
+use xyn_protocol::{Error, ErrorCode, MAX_PATTERN_STEPS, Response, Status, TICKS_PER_BEAT};
 
 use crate::desk::Desk;
 
@@ -581,8 +581,8 @@ impl Mixer {
         self.act("transport.seek", json!({"tick": tick}))
     }
 
-    /// Places a pattern on a track at a tick: the brush, the pattern last placed or made, or a new one-bar pattern
-    /// with a beat on each quarter if the project has none yet. A new pattern and its clip go in one transaction,
+    /// Places a pattern on a track at a tick: the brush, the pattern last placed or made, or a new pattern one bar of
+    /// the opening meter long, with a hit on each beat, if the project has none yet. A new pattern and its clip go in one transaction,
     /// so a refused clip leaves no pattern behind and Undo takes both back.
     pub fn place(&mut self, index: usize, tick: u64) -> Result<(), Refusal> {
         let track = self.id(index)?.to_owned();
@@ -600,19 +600,42 @@ impl Mixer {
         }
         let pattern = new_id();
         let count = patterns.map_or(0, serde_json::Map::len);
-        let beat: Vec<u8> = (0..16)
-            .map(|step| if step % 4 == 0 { 100 } else { 0 })
+        // One bar of the opening meter, so that the next bar is free for the next press: 16 steps in 4/4, 12 in
+        // 3/4 and 6/8. A bar that is not whole steps, or longer than a pattern can be, is cut by the clip's length.
+        let meter = &self.project["tempoMap"][0];
+        let beats = meter["numerator"].as_u64().map_or(4, |n| n.clamp(1, 32));
+        let beat_ticks = meter["denominator"]
+            .as_u64()
+            .filter(|unit| matches!(unit, 1 | 2 | 4 | 8 | 16 | 32))
+            .map_or(u64::from(TICKS_PER_BEAT), |unit| {
+                u64::from(TICKS_PER_BEAT) * 4 / unit
+            });
+        let bar = beats * beat_ticks;
+        let step = u64::from(TICKS_PER_BEAT / 4);
+        let steps = bar.div_ceil(step).clamp(1, u64::from(MAX_PATTERN_STEPS));
+        let hits: Vec<u8> = (0..steps)
+            .map(|index| {
+                if index * step % beat_ticks == 0 {
+                    100
+                } else {
+                    0
+                }
+            })
             .collect();
+        let mut placed = clip(&pattern);
+        if steps * step != bar {
+            placed["lengthTicks"] = json!(bar.min(steps * step));
+        }
         let edits = [
             (
                 "pattern.create",
-                json!({"patternId": pattern, "name": format!("Pattern {}", count + 1), "lengthSteps": 16}),
+                json!({"patternId": pattern, "name": format!("Pattern {}", count + 1), "lengthSteps": steps}),
             ),
             (
                 "pattern.setSteps",
-                json!({"patternId": pattern, "steps": beat}),
+                json!({"patternId": pattern, "steps": hits}),
             ),
-            ("clip.place", clip(&pattern)),
+            ("clip.place", placed),
         ];
         self.act_together("shell-place", &edits)?;
         self.brush = Some(pattern);
@@ -953,6 +976,24 @@ mod tests {
             .collect();
         assert_eq!(starts, [json!(2880)]);
         assert_eq!(Arrangement::of(&mixer).blocks[0].start, 2880);
+        // The starter beat is one bar of 3/4, three hits in twelve steps, so the bars beside it stay free.
+        let pattern = mixer.project()["patterns"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        let hits: Vec<u64> = pattern["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect();
+        assert_eq!(hits, [100, 0, 0, 0, 100, 0, 0, 0, 100, 0, 0, 0]);
+        mixer.place(strip, 0).unwrap();
+        mixer.place(strip, 2 * 2880).unwrap();
+        assert_eq!(mixer.project()["clips"].as_object().unwrap().len(), 3);
     }
 
     #[test]
