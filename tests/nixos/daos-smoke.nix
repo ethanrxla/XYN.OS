@@ -194,9 +194,13 @@ pkgs.testers.runNixOSTest {
 
     with subtest("recording is refused, not faked"):
         xyn("track.set", {"trackId": TRACK, "arm": True})
-        out = as_dev("xyn call transport.record '{}'")
-        response = json.loads(out)
-        assert response["status"] == "failed" and response["error"]["code"] == "UNSUPPORTED", response
+        # A failed call exits non-zero and reports `CODE at revision N: message` on stderr.
+        status, out = machine.execute(
+            "runuser -u developer -- env XDG_RUNTIME_DIR=/run/user/1000 sh -c "
+            + shlex.quote("xyn call transport.record '{}' 2>&1")
+        )
+        print(status, out)
+        assert status != 0 and out.startswith("xyn: UNSUPPORTED") and "recording" in out, out
 
     print(as_dev("journalctl --user -u xynd-maolan --no-pager"))
     machine.succeed("cd /tmp && tar czf /tmp/evidence.tgz tone.wav quiet.wav muted.wav trimmed.wav *.log")
