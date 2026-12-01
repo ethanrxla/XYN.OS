@@ -41,7 +41,8 @@ Gate evidence (VM and cloud host only; no native timing figure exists):
    `maolan-plugin-host 0.1.3` when plug-ins arrive), by crates.io checksum in a `Cargo.lock`.
    BSD-2-Clause, compatible with AGPL-3.0-or-later Xyn code (ADR 018).
 2. **Upstream-first patches.** The spike's three patches stay in `spikes/maolan/patches/` and are
-   offered upstream (wiring plan task C5) before XynOS depends on them:
+   offered upstream (wiring plan task C5; texts and status in `upstream/maolan/`) before XynOS
+   depends on them:
    - A, offline bounce reads clips at random access instead of the real-time rings (F4);
    - B, track creation under JACK (F2);
    - C, Linux VST3 loading and editors in the plug-in host (F6).
