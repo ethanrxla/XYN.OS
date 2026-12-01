@@ -17,13 +17,13 @@ use xyn_protocol::{
     TransportState, tool_request,
 };
 
-use crate::checkpoint;
 use crate::events::{Events, Subscription, gain_gesture};
 use crate::history::{Gesture, History};
 use crate::journal::{Edit, Journal};
 use crate::manifests::Manifests;
 use crate::project::{MAX_LABEL_CHARS, Project, error};
 use crate::storage::{ProjectFileAccess, ProjectStore, validate_path};
+use crate::{checkpoint, libraries::LibraryServices};
 
 pub(crate) const MAX_ERROR_MESSAGE_BYTES: usize = 512;
 const MAX_PREVIEW_ASSET_BYTES: u64 = 16 * 1024 * 1024;
@@ -37,6 +37,14 @@ const PAGE_STRING_BYTES: usize = 4096;
 
 /// Engine adapter called exclusively on the control thread.
 pub trait EngineControl {
+    /// Supply host-configured library instances to the session owner.
+    fn take_library_services(&mut self) -> LibraryServices {
+        LibraryServices::default()
+    }
+
+    /// Update host snapshots without blocking the control thread.
+    fn update_library_services(&mut self, _services: &mut LibraryServices) {}
+
     /// Read runtime health. The daemon calls this on the control thread at
     /// up to 10 Hz and after failed engine calls. Keep this call bounded.
     fn status(&mut self) -> EngineStatus {
@@ -154,6 +162,7 @@ struct ActiveFile {
 #[derive(Debug)]
 pub struct Session<E> {
     engine: E,
+    libraries: LibraryServices,
     engine_status: EngineStatus,
     last_engine_poll: Instant,
     restart_restore_error: Option<String>,
@@ -177,8 +186,10 @@ impl<E: EngineControl> Session<E> {
     pub fn new(mut engine: E) -> Self {
         let engine_status = engine_health::bounded_status(engine.status());
         let meters = meters::Meters::new(engine.meter_bus());
+        let libraries = engine.take_library_services();
         Self {
             engine,
+            libraries,
             engine_status,
             last_engine_poll: Instant::now(),
             restart_restore_error: None,
@@ -197,6 +208,15 @@ impl<E: EngineControl> Session<E> {
             meters,
             bundle_origin: None,
         }
+    }
+
+    pub fn libraries_mut(&mut self) -> &mut LibraryServices {
+        &mut self.libraries
+    }
+
+    pub fn poll_libraries(&mut self) {
+        self.engine.update_library_services(&mut self.libraries);
+        self.libraries.poll();
     }
 
     /// Enable save and open with a storage provider chosen by the host.
@@ -337,7 +357,12 @@ impl<E: EngineControl> Session<E> {
         }
         let is_query = matches!(
             command,
-            Command::EngineStatus(_)
+            Command::RecallStatus(_)
+                | Command::RecallTimeline(_)
+                | Command::TraceGraph(_)
+                | Command::PatchDestinations(_)
+                | Command::PluginList(_)
+                | Command::EngineStatus(_)
                 | Command::ProjectGet(_)
                 | Command::MixerLatency(_)
                 | Command::FxParameters(_)
@@ -497,6 +522,53 @@ impl<E: EngineControl> Session<E> {
             ));
         }
         match command {
+            Command::RecallStatus(_) => return Ok(Some(self.libraries.recall_status())),
+            Command::RecallTimeline(args) => return self.libraries.recall_timeline(args).map(Some),
+            Command::TraceGraph(args) => {
+                return self
+                    .libraries
+                    .trace_graph(args.cursor.unwrap_or_default())
+                    .map(Some);
+            }
+            Command::PatchDestinations(args) => {
+                return self.libraries.patch_destinations(args).map(Some);
+            }
+            Command::PluginList(args) => {
+                return Ok(Some(
+                    self.libraries.plugin_list(args.cursor.unwrap_or_default()),
+                ));
+            }
+            Command::PluginScan(args) => {
+                return self.libraries.plugin_scan(&args.candidate_id).map(Some);
+            }
+            Command::RecallExport(args) | Command::RecallSendToSampler(args) => {
+                validate_path(&args.path)
+                    .map_err(|err| file_error(err, ErrorCode::PermissionDenied))?;
+                if args.path.contains('/')
+                    || !args.path.ends_with(".wav")
+                    || self.project.has_asset_path(&args.path)
+                {
+                    return Err(error(
+                        ErrorCode::PermissionDenied,
+                        "Recall needs a new WAV filename in the project root",
+                    ));
+                }
+                let store = self
+                    .project_store()?
+                    .render_store()
+                    .map_err(|err| file_error(err, ErrorCode::IoError))?;
+                let root = store
+                    .checked_root_path()
+                    .map_err(|err| file_error(err, ErrorCode::IoError))?;
+                return self
+                    .libraries
+                    .recall_save(
+                        args,
+                        root,
+                        matches!(command, Command::RecallSendToSampler(_)),
+                    )
+                    .map(Some);
+            }
             Command::EngineStatus(_) => return Ok(Some(self.engine_status_payload())),
             Command::EngineRestart(_) => return self.restart_engine().map(Some),
             Command::RenderExport(args) => return self.start_render(args, false).map(Some),

@@ -4,6 +4,7 @@ mod checkpoint;
 mod events;
 mod history;
 mod journal;
+pub mod libraries;
 mod manifests;
 pub mod mcp;
 mod preview;

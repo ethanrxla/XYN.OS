@@ -1431,9 +1431,13 @@ dependencies = [
  "tempfile",
  "xyn-meter",
  "xyn-model",
+ "xyn-plugin-lab",
+ "xyn-plugin-scan",
  "xyn-protocol",
+ "xyn-recall",
  "xyn-render",
  "xyn-sampler",
+ "xyn-trace",
 ]
 
 [[package]]

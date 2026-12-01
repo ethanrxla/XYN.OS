@@ -16,6 +16,10 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 xyn-model.workspace = true
+xyn-trace = { path = "../xyn-trace" }
+xyn-recall = { path = "../xyn-recall" }
+xyn-plugin-scan = { path = "../xyn-plugin-scan" }
+xyn-plugin-lab = { path = "../xyn-plugin-lab" }
 xyn-meter = { path = "../xyn-meter" }
 xyn-render = { path = "../xyn-render" }
 xyn-sampler = { path = "../xyn-sampler" }

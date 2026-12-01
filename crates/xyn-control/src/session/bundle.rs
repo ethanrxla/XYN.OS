@@ -178,7 +178,9 @@ impl<E: EngineControl> Session<E> {
 
     pub(super) fn mark_missing(&self, project: &mut Project) {
         project.mark_missing_plugins(|id| {
-            self.manifests.has_descriptor(id) || self.engine.has_plugin_descriptor(id)
+            self.manifests.has_descriptor(id)
+                || self.libraries.has_descriptor(id)
+                || self.engine.has_plugin_descriptor(id)
         });
     }
 }

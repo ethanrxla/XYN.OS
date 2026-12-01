@@ -15,6 +15,8 @@ mod events;
 pub use events::*;
 mod json_limits;
 pub use json_limits::*;
+mod libraries;
+pub use libraries::*;
 mod mixer;
 pub use mixer::*;
 mod notes;

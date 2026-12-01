@@ -7,6 +7,7 @@ use crate::{
     BackToArrangement, LaunchScene, LaunchSlot, SceneCreate, SceneRemove, SceneRename,
     SceneReorder, SessionCapture, SessionGet, SlotClear, SlotSet, StopAll, StopTrack,
 };
+use crate::{LibraryPage, PatchDestinations, PluginScan, RecallQuery, RecallSave};
 use crate::{LoopRegion, Marker, MarkerMove, MarkerRemove, MarkerRename, MeterEdit};
 use crate::{
     NoteAdd, NoteDuplicate, NoteMove, NoteQuantize, NoteRemove, NoteResize, NoteSetVelocity,
@@ -69,6 +70,14 @@ macro_rules! routes {
 }
 
 routes! {
+    RecallStatus(Empty) => "recall.status": Read,
+    RecallTimeline(RecallQuery) => "recall.timeline": Read,
+    TraceGraph(LibraryPage) => "trace.graph": Read,
+    PatchDestinations(PatchDestinations) => "patch.destinations": Read,
+    PluginList(LibraryPage) => "plugin.list": Read,
+    RecallExport(RecallSave) => "recall.export": Project,
+    RecallSendToSampler(RecallSave) => "recall.send_to_sampler": Project,
+    PluginScan(PluginScan) => "plugin.scan": Project,
     EngineStatus(Empty) => "engine.status": Read,
     EngineRestart(Empty) => "engine.restart": Project,
     RenderExport(RenderRequest) => "render.export": Project,

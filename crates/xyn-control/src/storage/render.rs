@@ -8,8 +8,8 @@ use std::{
 const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
 
 impl RootedProjectStore {
-    /// O(root path length). Only an owner-only random directory is exposed to the renderer.
-    pub(crate) fn render_scratch(&self) -> io::Result<tempfile::TempDir> {
+    /// O(root path length). Confirm the host-selected name still refers to the pinned root.
+    pub(crate) fn checked_root_path(&self) -> io::Result<&Path> {
         let root = self.root.metadata()?;
         let path = std::fs::symlink_metadata(&self.root_path)?;
         if !path.is_dir() || (root.dev(), root.ino()) != (path.dev(), path.ino()) {
@@ -18,10 +18,14 @@ impl RootedProjectStore {
                 "project root changed",
             ));
         }
+        Ok(&self.root_path)
+    }
+
+    pub(crate) fn render_scratch(&self) -> io::Result<tempfile::TempDir> {
         tempfile::Builder::new()
             .prefix(TEMP_PREFIX)
             .permissions(Permissions::from_mode(0o700))
-            .tempdir_in(&self.root_path)
+            .tempdir_in(self.checked_root_path()?)
     }
 
     /// O(path bytes + encoded data). The export worker verifies the hashes in

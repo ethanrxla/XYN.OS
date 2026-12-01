@@ -850,3 +850,16 @@ fn daemon_binding_survives_a_failed_engine_and_a_failed_restore() {
         );
     }
 }
+
+#[test]
+fn library_routes_enforce_the_agent_profile() {
+    let server = Server::start(NullEngine::default(), "read,edit".parse().unwrap());
+    for route in ["plugin.scan", "recall.export", "recall.send_to_sampler"] {
+        let blocked = request(&server.socket, route, route, json!({}));
+        assert_eq!(blocked.error.unwrap().code, ErrorCode::PermissionDenied);
+    }
+    assert_eq!(
+        request(&server.socket, "available", "recall.status", json!({})).status,
+        Status::Applied
+    );
+}

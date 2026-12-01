@@ -61,6 +61,41 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             json!({"tick":tick,"numerator":{"type":"integer","minimum":1,"maximum":32},"denominator":{"enum":[1,2,4,8,16,32]}}),
             json!(["tick", "numerator", "denominator"]),
         ),
+        "recall.status" => ("Read Recall capture indicators", json!({}), json!([])),
+        "recall.timeline" => (
+            "Read Recall metadata in a sample-frame range",
+            json!({"sourceIds":{"type":"array","maxItems":32,"items":{"type":"integer","minimum":0}},
+                "startFrame":{"type":"integer","minimum":0},"endFrame":{"type":"integer","minimum":1}}),
+            json!(["sourceIds", "startFrame", "endFrame"]),
+        ),
+        "recall.export" | "recall.send_to_sampler" => (
+            "Export frames from authorized Recall audio",
+            json!({"sourceId":{"type":"integer","minimum":0},"startFrame":{"type":"integer","minimum":0},
+                "endFrame":{"type":"integer","minimum":1},"path":{"type":"string","minLength":1}}),
+            json!(["sourceId", "startFrame", "endFrame", "path"]),
+        ),
+        "trace.graph" => (
+            "Read the stable PipeWire graph",
+            json!({"cursor":{"type":"integer","minimum":0}}),
+            json!([]),
+        ),
+        "patch.destinations" => (
+            "Classify destinations for an output port",
+            json!({"nodeName":{"type":"string"},"objectPath":{"type":"string"},"applicationName":{"type":"string"},
+                "portName":{"type":"string"},"allowDownmix":{"type":"boolean"},
+                "delayFrames":{"type":"integer","minimum":1,"maximum":u32::MAX},"cursor":{"type":"integer","minimum":0}}),
+            json!(["portName"]),
+        ),
+        "plugin.list" => (
+            "List installed plug-ins, Lab builds and scan candidates",
+            json!({"cursor":{"type":"integer","minimum":0}}),
+            json!([]),
+        ),
+        "plugin.scan" => (
+            "Queue a host-approved scan candidate",
+            json!({"candidateId":label}),
+            json!(["candidateId"]),
+        ),
         "engine.status" => ("Read engine health", json!({}), json!([])),
         "engine.restart" => (
             "Restart the engine and restore the project",

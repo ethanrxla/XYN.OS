@@ -880,3 +880,28 @@ transport event with `reset: true` before attempting that restore. A
 missing remembered checkpoint can start an empty session while its path
 remains remembered. `project.saveAs` exports a portable copy and does
 not change the active attachment in `active.json`.
+
+#### Library routes
+
+`recall.status`, `recall.timeline`, `trace.graph`, `patch.destinations`
+and `plugin.list` require read scope. Recall timeline takes up to 32
+`sourceIds` and a half-open `startFrame` to `endFrame` viewport. The
+other list routes return up to 32 entries and `nextCursor`. Restart
+enumeration if the host updates its snapshot. Patch destination queries
+take a stable output name and node identity and report consent or delay
+requirements without applying a link.
+
+`recall.export`, `recall.send_to_sampler` and `plugin.scan` require
+project scope. Supply a Recall `sourceId`, frame range and new WAV
+filename within the project root. Capture is host-configured and Recall
+checks authorization through publication. Sampler exports return the
+`asset.register` arguments. Scanning takes a host-approved
+`candidateId`; the supervisor uses the host inventory and content hash.
+
+The daemon reads `$XDG_STATE_HOME/xyn/plugin-registry.json` at startup
+(or `~/.local/state/xyn/plugin-registry.json`). The fallback format is
+`{"schemaVersion":1,"plugins":[{"pluginId":"…","name":"…"}]}`. With no
+registry the inventory starts empty. Installed descriptors participate in
+checkpoint restore and absent descriptors retain their placeholders.
+Adapters can supply live snapshots and host-configured Recall, Trace,
+scanner and Lab instances through `EngineControl`.

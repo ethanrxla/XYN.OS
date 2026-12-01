@@ -219,7 +219,15 @@ impl Project {
     /// O((tracks + routes) log tracks) time and O(tracks + routes) temporary space.
     pub(crate) fn apply(&mut self, command: &Command) -> Result<(), Error> {
         match command {
-            Command::EngineStatus(_)
+            Command::RecallStatus(_)
+            | Command::RecallTimeline(_)
+            | Command::TraceGraph(_)
+            | Command::PatchDestinations(_)
+            | Command::PluginList(_)
+            | Command::RecallExport(_)
+            | Command::RecallSendToSampler(_)
+            | Command::PluginScan(_)
+            | Command::EngineStatus(_)
             | Command::EngineRestart(_)
             | Command::RenderExport(_)
             | Command::RenderStems(_)

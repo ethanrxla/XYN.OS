@@ -185,6 +185,20 @@ fn run_until<E: EngineControl>(
     let mut notify = Notify::from_environment()?;
     let mut session =
         Session::new(engine).with_project_store(RootedProjectStore::new(&config.projects_root)?);
+    let state_home = env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join(".local/state"))
+                .filter(|path| path.is_absolute())
+        });
+    if let Some(path) = state_home {
+        let registry = path.join("xyn/plugin-registry.json");
+        if let Err(err) = session.libraries_mut().load_registry(&registry) {
+            eprintln!("xynd: plugin registry {}: {err}", registry.display());
+        }
+    }
     lifecycle.restore(&mut session)?;
     if let Some(warning) = session.record_initial_engine_health() {
         eprintln!("xynd: {warning}");
@@ -219,6 +233,7 @@ fn run_until<E: EngineControl>(
             notify.ping_if_due();
             session.poll_engine();
             session.poll_render();
+            session.poll_libraries();
             let idle = session
                 .poll_meters()
                 .map_or(POLL_INTERVAL, |time| time.min(POLL_INTERVAL));
