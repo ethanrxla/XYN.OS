@@ -65,7 +65,9 @@ pkgs.testers.runNixOSTest {
         return json.loads(as_dev("xyn call " + route + " \"$(cat /tmp/xyn-args.json)\""))
 
     def transport_mode():
-        return call("project.get", {})["result"]["transport"]["mode"]
+        # The session reports no transport until the engine has acknowledged one: stopped, as the shell reads it.
+        transport = call("project.get", {})["result"].get("transport")
+        return transport["mode"] if transport else "stopped"
 
     def wait_for_mode(mode):
         for _ in range(30):
