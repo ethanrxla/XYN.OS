@@ -236,7 +236,10 @@ fn run_until<E: EngineControl>(
                     "project.new" | "project.open" | "project.save" | "project.snapshot.restore"
                 );
                 let mut response = session.dispatch_request(request, &capabilities);
-                if changes_attachment && let Err(err) = lifecycle.remember(&session) {
+                if changes_attachment
+                    && response.was_applied()
+                    && let Err(err) = lifecycle.remember(&session)
+                {
                     let warning =
                         format!("project attached but restart selection could not be saved: {err}");
                     eprintln!("xynd: {warning}");

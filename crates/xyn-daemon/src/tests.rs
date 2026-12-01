@@ -850,3 +850,28 @@ fn daemon_binding_survives_a_failed_engine_and_a_failed_restore() {
         );
     }
 }
+
+#[test]
+fn a_refused_switch_keeps_a_missing_checkpoint_remembered() {
+    use std::os::unix::fs::DirBuilderExt;
+    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = env::temp_dir().join(format!("xynd-test-{}-{serial}", std::process::id()));
+    let state = root.join("projects/.xyn-daemon");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&state)
+        .unwrap();
+    let active = state.join("active.json");
+    let attachment = br#"{"path":"Missing.json","readOnly":false}"#;
+    fs::write(&active, attachment).unwrap();
+    let server = Server::start_in(NullEngine::default(), Capabilities::full(), root);
+    let socket = &server.socket;
+    let model = request(socket, "read", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert!(model["journalWarning"].as_str().is_some());
+    let denied = request(socket, "switch", "project.new", json!({}));
+    assert_eq!(denied.error.unwrap().code, ErrorCode::EngineUnavailable);
+    assert_eq!(fs::read(active).unwrap(), attachment);
+}

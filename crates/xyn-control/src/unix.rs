@@ -129,6 +129,10 @@ impl ClientReply {
         }
     }
 
+    pub fn was_applied(&self) -> bool {
+        self.response.status == Status::Applied
+    }
+
     /// Report a daemon durability warning without changing an applied status.
     pub fn add_journal_warning(&mut self, warning: &str) {
         if self.response.status != Status::Applied || self.subscription.is_some() {
