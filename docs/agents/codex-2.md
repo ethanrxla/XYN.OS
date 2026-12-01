@@ -444,10 +444,10 @@ Branch `codex/c2-review-fixes-8` starts at `9b5d34e` from `origin/codex/c2-daemo
 
 - A missing remembered checkpoint warns while a healthy engine remains available. `renamed_checkpoint_can_be_opened_after_a_missing_startup_warning` and `a_refused_switch_keeps_a_missing_checkpoint_remembered` cover both attachment outcomes.
 - `socket_client_keeps_startup_warning_when_reassembling_project_pages` guards the warning forwarding already present in the base. `latency_output_matches_golden_report` covers nonzero bus compensation.
-- `daemon_scan_poll_renews_an_exhausted_batch` checks that a later submission uses a renewed budget. `lab_only_builds_are_individually_pageable_and_unavailable_for_restore` covers the separate archive entries and restore inventory.
+- `waiting_scan_enters_a_fresh_budget_after_exhaustion` checks that a later submission starts when the daemon renews the budget. The test models a spent budget without needing scanner namespaces in CI. `lab_only_builds_are_individually_pageable_and_unavailable_for_restore` covers the separate archive entries and restore inventory.
 - `existing_mute_override_displaces_the_new_output_default` and `explicit_collision_names_both_actions` cover TUI key precedence.
 - `periodic_checkpoint_keeps_long_gain_sessions_writable_and_recovers_the_last_edit` and `failed_automatic_checkpoint_emits_a_project_warning_and_preserves_edits` cover durable autosave, failed checkpoint events and the attached path.
-- Windows `cargo test --locked -p xyn-model -p xyn-protocol` passed 14 tests. Linux `check` and `engine-maolan` results are pending. No dependency or licence changes. Revert the implementation to roll back, keeping checkpoint and journal backups together.
+- Windows `cargo test --locked -p xyn-model -p xyn-protocol` passed 14 tests. The native Windows control build stops in Linux-only `seccompiler`. In the initial Linux run, `engine-maolan` passed and `check` failed. The rerun is pending. No dependency or licence changes. Revert the implementation to roll back, keeping checkpoint and journal backups together.
 
 ## Prompt 40, engine context and audio clip removal
 

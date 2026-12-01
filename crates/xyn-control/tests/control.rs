@@ -3500,7 +3500,10 @@ fn migrated_model_at_the_budget_can_shrink_restore_and_save() {
             invoke(&mut session, "reopen", "project.open", json!({"path":path})),
             5,
         );
-        assert_eq!(paged_model(&mut session), expected);
+        let mut model = paged_model(&mut session);
+        assert_eq!(model["projectPath"], path);
+        model["projectPath"] = expected["projectPath"].clone();
+        assert_eq!(model, expected);
     }
 }
 

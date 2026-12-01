@@ -662,54 +662,6 @@ mod tests {
     }
 
     #[test]
-    fn daemon_scan_poll_renews_an_exhausted_batch() {
-        use std::{thread, time::Duration};
-        let directory = tempfile::tempdir().unwrap();
-        let mut candidates = BTreeMap::new();
-        for id in ["first", "later"] {
-            let path = directory.path().join(format!("{id}.clap"));
-            std::fs::write(&path, id).unwrap();
-            let mut discovered =
-                xyn_plugin_scan::discovery::discover(&[path], Default::default()).unwrap();
-            candidates.insert(id.into(), discovered.pop().unwrap());
-        }
-        let worker =
-            xyn_plugin_scan::Supervisor::new("/bin/false".into(), Default::default()).unwrap();
-        let queue = ScanQueue::new(
-            worker,
-            xyn_plugin_scan::queue::Limits {
-                max_jobs: 2,
-                max_attempts: 1,
-                initial_backoff_ms: 1,
-                max_backoff_ms: 1,
-                batch_attempt_budget: 1,
-            },
-        );
-        let mut libraries = LibraryServices::default();
-        libraries.set_scanner(queue, candidates);
-        let wait_for_scan = |libraries: &mut LibraryServices, id: &str| {
-            let until = Instant::now() + Duration::from_secs(5);
-            loop {
-                libraries.poll();
-                let scan = libraries.scans.as_ref().unwrap();
-                if matches!(
-                    scan.queue.status(&scan.candidates[id].path),
-                    Some(QueueStatus::Quarantined { attempts: 1, .. })
-                ) {
-                    return;
-                }
-                assert!(Instant::now() < until, "{id} never used its scan budget");
-                thread::sleep(Duration::from_millis(5));
-            }
-        };
-        assert_eq!(libraries.plugin_scan("first").unwrap()["status"], "queued");
-        wait_for_scan(&mut libraries, "first");
-        assert!(libraries.scans.as_ref().unwrap().queue.budget_exhausted());
-        assert_eq!(libraries.plugin_scan("later").unwrap()["status"], "queued");
-        wait_for_scan(&mut libraries, "later");
-    }
-
-    #[test]
     fn lab_only_builds_are_individually_pageable_and_unavailable_for_restore() {
         use xyn_plugin_lab::{Format, Limits, Metadata, Registration, Registry};
         let directory = tempfile::tempdir().unwrap();
