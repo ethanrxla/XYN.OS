@@ -145,7 +145,8 @@ fn run_compare(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode> {
 }
 
 fn main() -> ExitCode {
-    let mut args = env::args_os().skip(1).peekable();
+    let tokens: Vec<_> = env::args_os().skip(1).collect();
+    let mut args = tokens.iter().cloned().peekable();
     if args
         .peek()
         .is_some_and(|arg| arg == "--help" || arg == "-h")
@@ -153,7 +154,14 @@ fn main() -> ExitCode {
         println!("{USAGE}\n{COMPARE_USAGE}");
         return ExitCode::SUCCESS;
     }
-    if args.peek().is_some_and(|arg| arg == "compare") {
+    let compare_command = match tokens.as_slice() {
+        [verb, flag, ..] if verb == "compare" && (flag == "--help" || flag == "-h") => true,
+        [verb, _, candidate, ..] if verb == "compare" => {
+            !candidate.as_encoded_bytes().starts_with(b"-")
+        }
+        _ => false,
+    };
+    if compare_command {
         args.next();
         return match run_compare(args) {
             Ok(status) => status,
