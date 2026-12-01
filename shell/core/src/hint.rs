@@ -238,20 +238,16 @@ pub fn describe(over: Over, now: Now<'_>) -> Option<Hint> {
             Spot::Add => Some(Hint::named("Add track").does("adds an audio track")),
         },
         Over::Bar(button) => Some(match button {
+            // The keymap's toggle plays when stopped and stops when playing, so its chord is shown only on the
+            // key whose press it would do now.
+            Button::Play if now.transport.playing => Hint::named("Play").value("Playing"),
             Button::Play => Hint::named("Play")
-                .value(if now.transport.playing {
-                    "Playing"
-                } else {
-                    "Stopped"
-                })
+                .value("Stopped")
                 .action(action::TRANSPORT_TOGGLE),
-            Button::Stop => Hint::named("Stop")
-                .value(if now.transport.playing {
-                    "Playing"
-                } else {
-                    "Stopped"
-                })
+            Button::Stop if now.transport.playing => Hint::named("Stop")
+                .value("Playing")
                 .action(action::TRANSPORT_TOGGLE),
+            Button::Stop => Hint::named("Stop").value("Stopped"),
             Button::Position => Hint::named("Song position")
                 .value(format!("bar.beat {}", counter(now.playhead)))
                 .does("click the ruler to move it"),
@@ -507,6 +503,24 @@ mod tests {
             let moved = Keys::from_bindings([("Enter", action::TRANSPORT_TOGGLE)]).unwrap();
             assert_eq!(Line::of(&play, &moved).shortcut.as_deref(), Some("Enter"));
             assert_eq!(Line::of(&play, &Keys::default()).shortcut, None);
+            // Stopped, the toggle would play: its chord is not shown on Stop.
+            let stop = describe(Over::Bar(Button::Stop), now).unwrap();
+            assert_eq!(Line::of(&stop, &Keys::xynos()).shortcut, None);
+            let playing = Transport {
+                playing: true,
+                ..*now.transport
+            };
+            let now_playing = Now {
+                transport: &playing,
+                ..now
+            };
+            let stop = describe(Over::Bar(Button::Stop), now_playing).unwrap();
+            assert_eq!(
+                Line::of(&stop, &Keys::xynos()).shortcut.as_deref(),
+                Some("Space")
+            );
+            let play = describe(Over::Bar(Button::Play), now_playing).unwrap();
+            assert_eq!(Line::of(&play, &Keys::xynos()).shortcut, None);
             let undo = describe(Over::Bar(Button::Undo), now).unwrap();
             assert_eq!(
                 Line::of(&undo, &Keys::xynos()).shortcut.as_deref(),

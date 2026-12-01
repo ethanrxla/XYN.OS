@@ -1063,6 +1063,20 @@ impl Playlist<'_> {
         }
         .clamped(&self.shell.arrangement)
     }
+
+    /// What the pointer is on, as a press there would find it: the hint line and a press ask the same question.
+    fn under(
+        &self,
+        scrolled: (f32, f32),
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Spot> {
+        let at = cursor.position_in(bounds)?;
+        let view = self.view(scrolled, bounds);
+        self.shell
+            .arrangement
+            .spot(&self.shell.mixer, view, at.x, at.y)
+    }
 }
 
 impl canvas::Program<Message> for Playlist<'_> {
@@ -1078,18 +1092,11 @@ impl canvas::Program<Message> for Playlist<'_> {
         let shell = self.shell;
         match event {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let view = self.view(*scrolled, bounds);
-                let now = cursor
-                    .position_in(bounds)
-                    .and_then(|at| shell.arrangement.spot(&shell.mixer, view, at.x, at.y))
-                    .map(Over::Lane);
-                hover(over, now)
+                hover(over, self.under(*scrolled, bounds, cursor).map(Over::Lane))
             }
             Event::Mouse(mouse::Event::CursorLeft) => hover(over, None),
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let at = cursor.position_in(bounds)?;
-                let view = self.view(*scrolled, bounds);
-                let message = match shell.arrangement.spot(&shell.mixer, view, at.x, at.y)? {
+                let message = match self.under(*scrolled, bounds, cursor)? {
                     Spot::Seek(tick) => Message::Seek(tick),
                     Spot::Light(index) => Message::Mute(index),
                     Spot::Arm(index) => Message::Arm(index),
@@ -1115,14 +1122,29 @@ impl canvas::Program<Message> for Playlist<'_> {
                 }
                 .clamped(&shell.arrangement);
                 *scrolled = (view.left, view.top);
-                Some(canvas::Action::request_redraw().and_capture())
+                // The pointer stays, the playlist moves under it: the hint line names what is there now.
+                let now = self.under(*scrolled, bounds, cursor).map(Over::Lane);
+                Some(
+                    hover(over, now)
+                        .unwrap_or_else(canvas::Action::request_redraw)
+                        .and_capture(),
+                )
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 SHIFT.with(|shift| shift.set(modifiers.shift()));
                 None
             }
-            Event::Window(window::Event::RedrawRequested(now)) if shell.transport.playing => {
-                Some(canvas::Action::request_redraw_at(*now + FRAME))
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                // A change under a resting pointer (a pattern placed, a track added elsewhere) changes what a
+                // press there does: the hint line follows it.
+                let under = self.under(*scrolled, bounds, cursor).map(Over::Lane);
+                if let Some(changed) = hover(over, under) {
+                    return Some(changed);
+                }
+                shell
+                    .transport
+                    .playing
+                    .then(|| canvas::Action::request_redraw_at(*now + FRAME))
             }
             _ => None,
         }
@@ -1721,6 +1743,9 @@ mod tests {
         // Rebound, the key that works and the key the hint line names move together.
         shell.keys = Keys::from_bindings([("Enter", action::TRANSPORT_TOGGLE)]).unwrap();
         assert_eq!(shell.keys.target(space), None);
+        // Space played, so the toggle's chord is now on Stop.
+        assert!(shell.transport.playing, "Space played");
+        shell.hovered = Some(Over::Bar(Button::Stop));
         assert_eq!(shell.hint().unwrap().shortcut.as_deref(), Some("Enter"));
         // A key with nothing bound does nothing.
         let _ = shell.update(Message::Key(Chord::parse("Q").unwrap()));
@@ -1741,6 +1766,24 @@ mod tests {
         let line = shell.hint().expect("a hint");
         assert_eq!(line.name, "Song position");
         assert!(line.rest.starts_with("3."), "{}", line.rest);
+        // Scrolled a bar sideways under the resting pointer: the hint names the bar a press there lands on now.
+        let mut ui = Simulator::with_size(settings(), size, shell.playlist());
+        ui.point_at(at);
+        let _ = ui.simulate([
+            Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels {
+                    x: -BAR_WIDTH,
+                    y: 0.0,
+                },
+            }),
+        ]);
+        let sent: Vec<Message> = ui.into_messages().collect();
+        for message in &sent {
+            let _ = shell.update(*message);
+        }
+        let line = shell.hint().expect("a hint");
+        assert!(line.rest.starts_with("4."), "{} after {sent:?}", line.rest);
     }
 
     #[test]
