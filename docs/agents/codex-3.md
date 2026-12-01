@@ -587,3 +587,7 @@ The version 3 launcher and supervisor exchange a private authorization byte befo
 ## Prompt 27 — done (Block U)
 
 `codex/c3-patch-apply` adds exact command previews, ordered application, live observation and reverse rollback of confirmed named edits. Three fake-tool tests passed for dry run/order, rollback and stale/recording refusal. PipeWire CLI operations have no atomic compare-and-swap against concurrent external changes. The adapter checks observed identities and reports uncertain state or rollback failure. No dependency changes. Revert the Patch commit to roll back.
+
+## Prompt 28 — done (Block U)
+
+`codex/c3-live-recall` adds explicit raw f32 capture through pw-record, existing source authorization, immediate child signalling on revoke or clock expiry, and a discontinuity on exit. Three fake-tool tests passed with exact samples, a tested revoke-and-reap budget of 500 ms, a new grant that could not consume stale pipe data, and expiry at the exclusive deadline. The crate reuses locked rustix 1.1.4 (Apache-2.0 with LLVM exception, Apache-2.0, or MIT). Claude owns real PipeWire, Nix and VM checks. Revert the live Recall commit to roll back.
