@@ -116,12 +116,12 @@
         control-preview = import ./tests/nixos/control-preview.nix {
           inherit pkgs sharedModules;
         };
-        # First end-to-end proof (wiring plan C4): `xyn` -> xynd-maolan -> Maolan -> PipeWire, one tone
-        # recorded back, then quieter, muted and trimmed. Needs KVM to be fast.
+        # First end-to-end proof (wiring plan C4): `xyn` -> the `xynd` user service -> Maolan ->
+        # PipeWire, one tone recorded back, then quieter, muted, trimmed and after a restart.
+        # Needs KVM to be fast.
         daos-smoke = import ./tests/nixos/daos-smoke.nix {
           inherit pkgs sharedModules;
           fixtures = self.packages.${system}.fixtures;
-          engine = self.packages.${system}.xyn-engine-maolan;
         };
       };
 

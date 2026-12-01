@@ -1,11 +1,14 @@
 # DAOS smoke test: the first end-to-end proof that XynOS makes sound (wiring plan, task C4).
 #
 # One tone goes through the whole chain: the `xyn` CLI sends Control API requests over the user's
-# socket to `xynd-maolan`, the session validates and journals them, the Maolan adapter drives the
+# socket to `xynd` (the user service `xyn.apps.engineService` starts: Codex 2's daemon with the
+# Maolan engine), the session validates and journals them, the Maolan adapter drives the
 # engine, the engine plays through PipeWire's ALSA device into a null sink, and the test records
 # that sink's monitor. Then the same clip is played 12 dB quieter and muted, to show that
 # `track.set` reaches the engine audibly, and a clip trimmed into its source is checked to start
-# at its offset. The engine captures from ALSA's `null` PCM (no microphone is opened).
+# at its offset. The engine captures from ALSA's `null` PCM (no microphone is opened). The test
+# also checks that the audio thread runs real-time, and that a restarted service recovers the
+# saved project into a fresh engine that plays it again.
 #
 # Functional evidence only. Under QEMU the levels are exact but timings are not native ones
 # (AGENTS.md). Needs KVM to be quick; CI runs it in the manual `vm-test` job.
@@ -15,7 +18,6 @@
   pkgs,
   sharedModules,
   fixtures,
-  engine,
 }:
 pkgs.testers.runNixOSTest {
   name = "xyn-daos-smoke";
@@ -28,6 +30,7 @@ pkgs.testers.runNixOSTest {
 
     xyn.desktop.enable = false;
     xyn.audio.realtimeKernel = false;
+    xyn.apps.engineService = true;
 
     users.users.developer = {
       uid = 1000;
@@ -51,9 +54,8 @@ pkgs.testers.runNixOSTest {
       }
     ];
 
-    # `xyn` comes from modules/apps, which every XynOS host imports.
+    # `xyn` and the engine come from modules/apps, which every XynOS host imports.
     environment.systemPackages = [
-      engine
       pkgs.sox
       pkgs.jq
     ];
@@ -132,14 +134,24 @@ pkgs.testers.runNixOSTest {
         frames = int(as_dev(f"soxi -s {PROJECTS}/tone.wav").strip())
         assert frames == 240000, frames
 
-    with subtest("xynd-maolan serves the socket with Maolan on PipeWire"):
-        as_dev(
-            "systemd-run --user --unit=xynd-maolan --property=LimitRTPRIO=95 "
-            + "--setenv=RUST_LOG=warn,xyn_engine_maolan=info "
-            + "${engine}/bin/xynd-maolan --device pipewire"
-        )
-        machine.wait_until_succeeds("test -S /run/user/1000/xyn/control.sock", timeout=timedelta(seconds=60))
-        print(as_dev("journalctl --user -u xynd-maolan --no-pager"))
+    with subtest("xynd serves the socket with Maolan on PipeWire"):
+        # Type=notify: active means the engine is open and the socket bound.
+        machine.wait_for_unit("xynd.service", "developer")
+        machine.succeed("test -S /run/user/1000/xyn/control.sock")
+        print(as_dev("journalctl --user -u xynd --no-pager"))
+
+    with subtest("the audio thread runs real-time with its memory locked"):
+        pid = as_dev("systemctl --user show -p MainPID --value xynd").strip()
+        limits = machine.succeed(f"cat /proc/{pid}/limits")
+        threads = machine.succeed(f"ps -L -o cls=,rtprio=,comm= -p {pid}")
+        print(limits, threads)
+        assert re.search(r"Max realtime priority\s+95\s+95", limits), limits
+        assert re.search(r"Max locked memory\s+unlimited\s+unlimited", limits), limits
+        fifo = [line.split() for line in threads.splitlines() if line.split()[:1] == ["FF"]]
+        assert fifo, f"no SCHED_FIFO thread: {threads}"
+        log = as_dev("journalctl --user -u xynd --no-pager")
+        assert "realtime priority not enabled" not in log, log
+        assert "memory lock not enabled" not in log, log
 
     with subtest("build the project through the Control API"):
         xyn("track.create", {"trackId": TRACK, "name": "Tone"})
@@ -150,6 +162,8 @@ pkgs.testers.runNixOSTest {
         })
         model = json.loads(as_dev("xyn get"))["result"]
         assert CLIP in model["audioClips"], model
+        # Attach a project file, so later edits are journaled and the service recovers them.
+        xyn("project.save", {"path": "smoke.xyn"})
 
     with subtest("the tone plays through the engine and PipeWire"):
         full = capture("tone")
@@ -201,8 +215,22 @@ pkgs.testers.runNixOSTest {
         print(status, out)
         assert status != 0 and out.startswith("xyn: UNSUPPORTED") and "recording" in out, out
 
-    print(as_dev("journalctl --user -u xynd-maolan --no-pager"))
-    machine.succeed("cd /tmp && tar czf /tmp/evidence.tgz tone.wav quiet.wav muted.wav trimmed.wav *.log")
+    with subtest("a restarted service recovers the project into a fresh engine"):
+        # SIGTERM saves the attached project; the new process reopens it and rebuilds the engine.
+        as_dev("systemctl --user restart xynd")
+        machine.wait_for_unit("xynd.service", "developer")
+        model = json.loads(as_dev("xyn get"))["result"]
+        assert CLIP in model["audioClips"] and TRIM_CLIP in model["audioClips"], model
+        # The tone track is still muted, so only the trimmed clip may sound, at its level.
+        again = capture("recovered")
+        assert again["rms"] > 0.01, f"the recovered project is silent: {again}"
+        assert again["peak"] <= 0.25, f"the recovered project plays the wrong part: {again}"
+        assert abs(again["peak"] - trimmed["peak"]) <= 0.02, f"{again} vs {trimmed}"
+
+    print(as_dev("journalctl --user -u xynd --no-pager"))
+    machine.succeed(
+        "cd /tmp && tar czf /tmp/evidence.tgz tone.wav quiet.wav muted.wav trimmed.wav recovered.wav *.log"
+    )
     machine.copy_from_machine("/tmp/evidence.tgz")
   '';
 }

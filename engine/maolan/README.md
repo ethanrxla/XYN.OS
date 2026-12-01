@@ -72,9 +72,14 @@ xynd-maolan --device pipewire          # default; also --input-device (default n
                                        # --period, --periods, --projects, --engine-dir
 ```
 
-It is a stand-in that serves one client at a time, like the silent preview (PR #86). When Codex 2's
-`xyn-daemon` lands (prompt 31), it becomes `xyn_daemon::run(MaolanEngine::start(..), config)` and
-gains journal recovery, readiness, and engine health. Packaging it as the user service is task C3.
+It is Codex 2's daemon (`xyn_daemon::run`, the same one `xynd` runs with no engine) given this
+engine: many clients at once, the project journal, the last attached project recovered at start
+and saved on SIGTERM, and systemd readiness. A bad flag exits 2, a second copy exits 3.
+
+On XynOS it runs as the user service `xynd` (`xyn.apps.engineService` in `modules/apps`, on by
+default in the test guests): `systemctl --user status xynd`, logs with `journalctl --user -u xynd`.
+The unit asks for the real-time limits musnix gives the `audio` group, so Maolan's audio thread
+runs at `SCHED_FIFO` with its memory locked; `daos-smoke` checks both.
 
 ## Known gaps
 
@@ -90,4 +95,8 @@ gains journal recovery, readiness, and engine health. Packaging it as the user s
   would close that.
 - **Recording** is refused until takes are imported into the project (Codex 1, prompt 45) and the
   capture offset (F1) is measured.
+- **A project that cannot be restored stops the service.** If the last attached project refers
+  to a source that has gone (moved, deleted, replaced), recovery fails and the daemon exits 1, so
+  systemd restarts it until it gives up. Until the daemon starts empty with a warning instead
+  (Codex 2), move the file back or remove `~/XynOS/Projects/.xyn-daemon/active.json`.
 - Maolan keeps its own undo history of every request, which grows beside Xyn's.
