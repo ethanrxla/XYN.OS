@@ -29,6 +29,10 @@ pkgs.testers.runNixOSTest {
       initialPassword = "xyn";
     };
 
+    # The test machinery raises the kernel's console level for its serial log; on the screen the boot is to be
+    # as quiet as on a real machine. The messages are still in the journal.
+    boot.consoleLogLevel = pkgs.lib.mkForce 3;
+
     # QEMU's display, from the first boot image, so that Plymouth has a screen before the root disk is mounted.
     boot.initrd.kernelModules = [ "bochs" ];
 
@@ -64,7 +68,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("grep -x 'Theme=xyn' /etc/plymouth/plymouthd.conf")
         # The theme's pictures are in the first boot image (its /etc/plymouth/themes links to this store path).
         machine.succeed(
-            "${pkgs.zstd}/bin/zstd -dc /run/booted-system/initrd | ${pkgs.cpio}/bin/cpio -t 2>/dev/null"
+            "${pkgs.zstd}/bin/zstd -dc < /run/booted-system/initrd | ${pkgs.cpio}/bin/cpio -t 2>/dev/null"
             + " | grep -q 'plymouth-initrd-themes/xyn/p215.png$'"
         )
         # And Plymouth was started from it, before the root disk was mounted.

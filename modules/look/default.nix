@@ -87,6 +87,9 @@ in
           "rd.udev.log_level=3"
           "udev.log_priority=3"
           "rd.systemd.show_status=auto"
+          # With a serial console on the command line (virtual machines often have one) Plymouth otherwise shows
+          # only text on every screen. The serial console still gets the boot messages.
+          "plymouth.ignore-serial-consoles"
         ];
       })
 
