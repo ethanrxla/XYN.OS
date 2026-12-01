@@ -54,7 +54,14 @@ rerun the checks on Linux (the engine's audio features don't build on Windows).
 
 Easiest route: fork [maolan/engine](https://github.com/maolan/engine/fork) and
 [maolan/plugin-host](https://github.com/maolan/plugin-host/fork) on github.com, and Claude pushes the three branches
-to the forks. Each pull request is then "Compare & pull request" on the fork and a paste.
+to the forks. Each pull request is then "Compare & pull request" on the fork and a paste. Pushed on 1 Dec 2026, one
+commit each on the upstream base:
+
+| PR | Fork branch | Open the pull request |
+|----|-------------|-----------------------|
+| A | `ethanrxla/rxla-engine` `offline-bounce-random-access` | [compare](https://github.com/maolan/engine/compare/main...ethanrxla:rxla-engine:offline-bounce-random-access?expand=1) |
+| B | `ethanrxla/rxla-engine` `jack-add-track` | [compare](https://github.com/maolan/engine/compare/main...ethanrxla:rxla-engine:jack-add-track?expand=1) |
+| C | `ethanrxla/rxla-plugin-host` `linux-vst3` | [compare](https://github.com/maolan/plugin-host/compare/main...ethanrxla:rxla-plugin-host:linux-vst3?expand=1) |
 
 By hand, from a Linux shell (the VM works), after forking:
 
