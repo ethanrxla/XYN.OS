@@ -159,6 +159,7 @@ Codex 1's chains 6 (blocks Q to S), Codex 2's chain 3 (N to P) and Codex 3's cha
 | Agent | Block | Effort | Prompts |
 |---|---|---|---|
 | Codex 2, chain 4 | W | high | 39 review fixes (36b, 37a, 38a), 40 asset base and plug-in locations for the engine, 41 finished takes to clips |
+| | W2 | high | 41a instrument sound in the project: sampler definition on instrument tracks, `instrument.set`, export reads it (step 1 of the pattern playback plan) |
 | | X | medium | 42 parity and contracts |
 | Codex 3, chain 5 | Y | high | 32 review fixes (25c, 29a, 30a), 33 plug-in load plan and state checks |
 | | Z | medium | 34 recording inputs from the Trace graph, 35 contracts |
