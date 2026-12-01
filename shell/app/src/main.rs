@@ -35,156 +35,31 @@ use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, LineCap, LineJoin, Path, Stroke, path};
 use iced::widget::text::{LineHeight, Shaping};
-use iced::widget::{Stack, button, column, container, image, row, scrollable, space, text};
+use iced::widget::{Stack, container, image, scrollable};
 use iced::{
-    Background, Border, Color, Element, Event, Font, Length, Point, Radians, Rectangle, Renderer,
-    Size, Subscription, Task, Theme, Vector, alignment, font, keyboard, mouse, window,
+    Background, Color, Element, Event, Font, Length, Point, Radians, Rectangle, Renderer, Size,
+    Subscription, Task, Theme, Vector, alignment, font, keyboard, mouse, window,
 };
+use xyn_shell_core::chrome::{self, Chrome, Facts, Press};
 use xyn_shell_core::desk::Desk;
-use xyn_shell_core::mixer::{Kind, Mixer, Refresh};
-use xyn_shell_core::paint::{Anchor, Colour, Control, Design, Face, Hit, Layout, Shape, Sheet};
+use xyn_shell_core::mixer::{Mixer, Refresh};
+use xyn_shell_core::paint::{
+    Anchor, Colour, Control, Design, Face, Hit, Layout, Rect as PaintRect, Shape, Sheet,
+};
 use xyn_shell_core::playlist::{Arrangement, Spot, Transport, View};
 
-const BAR: f32 = 36.0;
+/// The height of the scroll bar over the foot of the strips.
+const SCROLL: f32 = 6.0;
 
-/// The mixer's title bar, the selected track's panel beside the strips, and one line of that panel.
-const MIXER_TITLE: f32 = 26.0;
-const PANEL: f32 = 280.0;
-const PANEL_ROW: f32 = 22.0;
-
-/// A sunk display or tray, as the mockup draws every display.
-fn well(design: &Design) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(colour(design.well))),
-        border: Border {
-            color: colour(design.border),
-            width: 1.0,
-            radius: 3.0.into(),
-        },
-        ..container::Style::default()
-    }
+/// The page's size, which the window opens at (maximized, and the page scaled to fit).
+fn chrome_size() -> Size {
+    Size::new(chrome::WIDTH, chrome::HEIGHT)
 }
 
-/// The mark on a transport key.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Glyph {
-    Play,
-    Stop,
-    Record,
-}
+/// The smallest the window may be made: half the page.
+const LEAST: Size = Size::new(960.0, 540.0);
 
-/// A transport key's mark, drawn: a triangle, a square or a disc, lit in its colour while it is on.
-#[derive(Debug)]
-struct Mark {
-    glyph: Glyph,
-    lit: bool,
-}
-
-impl canvas::Program<Message> for Mark {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &(),
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let design = Design::get();
-        let mut frame = Frame::new(renderer, bounds.size());
-        let (w, h) = (bounds.width, bounds.height);
-        let (cx, cy) = (w / 2.0, h / 2.0);
-        match self.glyph {
-            Glyph::Play => {
-                let ink = if self.lit {
-                    design.play
-                } else {
-                    design.play.dimmed(0.8)
-                };
-                let triangle = Path::new(|path| {
-                    path.move_to(Point::new(cx - 4.0, cy - 6.0));
-                    path.line_to(Point::new(cx + 6.0, cy));
-                    path.line_to(Point::new(cx - 4.0, cy + 6.0));
-                    path.close();
-                });
-                frame.fill(&triangle, colour(ink));
-            }
-            Glyph::Stop => {
-                frame.fill_rectangle(
-                    Point::new(cx - 5.0, cy - 5.0),
-                    Size::new(10.0, 10.0),
-                    colour(design.text),
-                );
-            }
-            Glyph::Record => {
-                let ink = if self.lit {
-                    design.record
-                } else {
-                    design.record.dimmed(0.75)
-                };
-                frame.fill(&Path::circle(Point::new(cx, cy), 5.5), colour(ink));
-            }
-        }
-        vec![frame.into_geometry()]
-    }
-}
-
-/// A transport key: a raised key with its mark; lit while what it starts is running.
-fn transport_key(glyph: Glyph, lit: bool, message: Message) -> Element<'static, Message> {
-    let design = Design::get();
-    button(
-        Canvas::new(Mark { glyph, lit })
-            .width(Length::Fixed(18.0))
-            .height(Length::Fixed(18.0)),
-    )
-    .padding([2, 6])
-    .on_press(message)
-    .style(move |_, status| button::Style {
-        background: Some(Background::Color(colour(match (lit, status) {
-            (true, _) => design.hover,
-            (false, button::Status::Pressed) => design.well,
-            _ => design.control,
-        }))),
-        border: Border {
-            color: colour(design.border),
-            width: 1.0,
-            radius: 3.0.into(),
-        },
-        ..button::Style::default()
-    })
-    .into()
-}
-
-/// The playlist's height when the window opens, and the least it may be made.
-const PLAYLIST: f32 = 300.0;
-const PLAYLIST_LEAST: f32 = 120.0;
-
-/// The narrowest the window opens, so that the bar's words fit over a project of one or two tracks.
-const NARROWEST: f32 = 720.0;
-
-/// The widest the window opens: a 1280-pixel screen with room to spare. Strips past it are reached by scrolling
-/// (the window can also be made wider).
-const WIDEST: f32 = 1240.0;
-
-/// The height of the scroll bar under the strips.
-const SCROLL: f32 = 10.0;
-
-/// The window's size when it opens, for strips `high` tall: the bar, the playlist and the strips, as wide as the
-/// widest window, since the playlist uses the room.
-fn window_size(high: f32) -> Size {
-    Size::new(WIDEST, BAR + PLAYLIST + MIXER_TITLE + high + SCROLL)
-}
-
-/// The smallest the window may be made: the strips whole, so that no arm key or fader is cut off (they are placed
-/// at fixed heights), some of the playlist, and no narrower than the narrowest window. Wider projects scroll
-/// sideways instead.
-fn least_size(high: f32) -> Size {
-    Size::new(
-        NARROWEST,
-        BAR + PLAYLIST_LEAST + MIXER_TITLE + high + SCROLL,
-    )
-}
+/// How often the moving parts are drawn while they move.
 const FRAME: Duration = Duration::from_micros(16_667);
 /// How often a shell wired to a control service reads the project again.
 const POLL: Duration = Duration::from_millis(250);
@@ -223,6 +98,8 @@ enum Message {
     Record,
     /// A press on a part that has no engine call or browser yet: the bar says so.
     Tell(&'static str),
+    /// The window's size changed: the page is scaled to fill it.
+    Resized(Size),
 }
 
 struct Shell {
@@ -232,10 +109,18 @@ struct Shell {
     /// The transport as last read, and when.
     transport: Transport,
     heard: Instant,
-    sprites: HashMap<(Sheet, u32), image::Handle>,
+    sprites: HashMap<(Sheet, u32, u32), image::Handle>,
     /// The part that does not move, cut into layers, and a cache for each layer.
     layers: Vec<Vec<Shape>>,
     caches: Vec<canvas::Cache>,
+    /// The window's frame from the layout mockup, and its layers under and over the playlist, each cached.
+    chrome: Chrome,
+    under: Vec<Vec<Shape>>,
+    over: Vec<Vec<Shape>>,
+    under_caches: Vec<canvas::Cache>,
+    over_caches: Vec<canvas::Cache>,
+    /// How much the 1920 by 1080 page is scaled to fill the window.
+    scale: f32,
     /// The track whose fader is held, and the number of its drag. By id, since a refresh may move its strip.
     held: Option<(String, u64)>,
     /// The mixer's shape the layout was made for.
@@ -298,18 +183,21 @@ impl Shell {
         let mut sprites = HashMap::new();
         for sheet in Sheet::ALL {
             let (wide, high) = sheet.size();
-            let side = match sheet {
-                Sheet::Lights | Sheet::Keys => high,
-                Sheet::FaderCap | Sheet::KnobBody => wide,
-            };
-            for left in (0..wide).step_by(side as usize) {
-                let from =
-                    xyn_shell_core::paint::Rect::new(left as f32, 0.0, side as f32, high as f32);
-                let (cut_wide, cut_high, pixels) = sheet.cut(&from);
-                sprites.insert(
-                    (sheet, left),
-                    image::Handle::from_rgba(cut_wide, cut_high, pixels),
-                );
+            let side = sheet.cell();
+            for top in (0..high.saturating_sub(side - 1).max(1)).step_by(side as usize) {
+                for left in (0..wide).step_by(side as usize) {
+                    let from = xyn_shell_core::paint::Rect::new(
+                        left as f32,
+                        top as f32,
+                        side as f32,
+                        side.min(high) as f32,
+                    );
+                    let (cut_wide, cut_high, pixels) = sheet.cut(&from);
+                    sprites.insert(
+                        (sheet, left, top),
+                        image::Handle::from_rgba(cut_wide, cut_high, pixels),
+                    );
+                }
             }
         }
         let mut shell = Self {
@@ -321,6 +209,12 @@ impl Shell {
             sprites,
             layers: Vec::new(),
             caches: Vec::new(),
+            chrome: Chrome::default(),
+            under: Vec::new(),
+            over: Vec::new(),
+            under_caches: Vec::new(),
+            over_caches: Vec::new(),
+            scale: 1.0,
             held: None,
             shape,
             animate: std::env::var_os("XYN_SHELL_ANIMATE").is_some(),
@@ -334,36 +228,28 @@ impl Shell {
         shell
     }
 
-    /// Sorts the still part into layers again, after the mixer changed. A shape goes one layer above whatever
-    /// lies under it that Iced would draw after it: a shape on a picture or on text, a picture on text.
+    /// Sorts the still part of the strips and the window's frame into layers again, after anything changed.
     fn relayer(&mut self) {
-        let rank = |shape: &Shape| match shape {
-            Shape::Sprite { .. } => 1,
-            Shape::Text { .. } => 2,
-            _ => 0,
-        };
-        let shapes = self.layout.still(&self.mixer);
-        let reaches: Vec<[f32; 4]> = shapes.iter().map(reach).collect();
-        let mut on: Vec<usize> = Vec::with_capacity(shapes.len());
-        for (index, shape) in shapes.iter().enumerate() {
-            let [left, top, right, bottom] = reaches[index];
-            let layer = (0..index)
-                .filter(|&under| {
-                    let [l, t, r, b] = reaches[under];
-                    l < right && left < r && t < bottom && top < b
-                })
-                .map(|under| on[under] + usize::from(rank(&shapes[under]) > rank(shape)))
-                .max()
-                .unwrap_or(0);
-            on.push(layer);
-        }
-        let count = on.iter().max().map_or(0, |top| top + 1);
-        self.layers = vec![Vec::new(); count];
-        for (shape, layer) in shapes.into_iter().zip(on) {
-            self.layers[layer].push(shape);
-        }
-        self.caches.resize_with(count, canvas::Cache::new);
+        self.layers = layered(self.layout.still(&self.mixer));
+        self.caches
+            .resize_with(self.layers.len(), canvas::Cache::new);
         for cache in &self.caches {
+            cache.clear();
+        }
+        self.chrome = chrome::chrome(&Facts {
+            mixer: &self.mixer,
+            arrangement: &self.arrangement,
+            playing: self.transport.playing,
+            recording: self.transport.recording,
+            bpm: f64::from(self.transport.bpm),
+        });
+        self.under = layered(std::mem::take(&mut self.chrome.under));
+        self.over = layered(std::mem::take(&mut self.chrome.over));
+        self.under_caches
+            .resize_with(self.under.len(), canvas::Cache::new);
+        self.over_caches
+            .resize_with(self.over.len(), canvas::Cache::new);
+        for cache in self.under_caches.iter().chain(&self.over_caches) {
             cache.clear();
         }
     }
@@ -411,6 +297,13 @@ impl Shell {
             Message::Tell(words) => {
                 self.mixer.tell(words);
                 Ok(())
+            }
+            Message::Resized(size) => {
+                // The size is in the window's logical pixels at the current scale: the screen's own pixels are
+                // that times the scale, and the page fits them whole.
+                let (wide, high) = (size.width * self.scale, size.height * self.scale);
+                self.scale = (wide / chrome::WIDTH).min(high / chrome::HEIGHT).max(0.25);
+                return Task::none();
             }
             Message::Stop => self.mixer.stop(),
             Message::Toggle if self.transport.playing => self.mixer.stop(),
@@ -468,15 +361,12 @@ impl Shell {
     fn reshape(&mut self) -> Task<Message> {
         self.arrangement = Arrangement::of(&self.mixer);
         self.listen();
-        if self.mixer.shape() == self.shape {
-            self.relayer();
-            return Task::none();
+        if self.mixer.shape() != self.shape {
+            self.shape = self.mixer.shape();
+            self.layout = Layout::of(&self.mixer);
         }
-        self.shape = self.mixer.shape();
-        self.layout = Layout::of(&self.mixer);
         self.relayer();
-        let (_, high) = self.layout.size();
-        window::latest().and_then(move |id| window::set_min_size(id, Some(least_size(high))))
+        Task::none()
     }
 
     /// Takes the transport the session last reported; the playhead runs on from it while playing.
@@ -493,13 +383,6 @@ impl Shell {
         self.transport.at(self.heard.elapsed().as_secs_f32())
     }
 
-    fn playlist(&self) -> Element<'_, Message> {
-        Canvas::new(Playlist { shell: self })
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    }
-
     fn subscription(&self) -> Subscription<Message> {
         // Keys no widget took: Space plays and stops, Ctrl+Z takes back the last step.
         let keys = keyboard::listen().filter_map(|event| match event {
@@ -514,10 +397,16 @@ impl Shell {
             } if modifiers.command() && letter.as_str() == "z" => Some(Message::Undo),
             _ => None,
         });
+        let sizes = window::events().filter_map(|(_, event)| match event {
+            window::Event::Opened { size, .. } | window::Event::Resized(size) => {
+                Some(Message::Resized(size))
+            }
+            _ => None,
+        });
         if self.editor {
-            Subscription::batch([keys, window::open_events().map(Message::Opened)])
+            Subscription::batch([keys, sizes, window::open_events().map(Message::Opened)])
         } else {
-            keys
+            Subscription::batch([keys, sizes])
         }
     }
 
@@ -537,356 +426,56 @@ impl Shell {
         scrollable(stacked.push(part(None)))
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new()
-                    .width(SCROLL - 2.0)
-                    .scroller_width(SCROLL - 2.0)
-                    .spacing(2.0),
+                    .width(SCROLL)
+                    .scroller_width(SCROLL),
             ))
-            .width(Length::Fill)
+            .width(Length::Fixed(chrome::STRIPS.w))
+            .height(Length::Fixed(chrome::STRIPS.h))
             .into()
     }
 
+    /// The window as the layout mockup draws it, on a 1920 by 1080 page scaled to the window: the frame, the
+    /// playlist in its window, and the mixer floating over it with its strips and the selected track's panel.
     fn view(&self) -> Element<'_, Message> {
-        let design = Design::get();
-        let ground = colour(design.raised);
-        let key = |words: String, message: Message| {
-            button(text(words).font(face(Face::Label700)).size(12))
-                .padding([3, 10])
-                .on_press(message)
-                .style(move |_, status| button::Style {
-                    background: Some(Background::Color(colour(
-                        if status == button::Status::Pressed {
-                            design.well
-                        } else {
-                            design.control
-                        },
-                    ))),
-                    text_color: colour(design.text),
-                    border: Border {
-                        color: colour(design.border),
-                        width: 1.0,
-                        radius: 3.0.into(),
-                    },
-                    ..button::Style::default()
-                })
-        };
-        let playing = self.transport.playing;
-        let recording = self.transport.recording;
-        let ticks = self.playhead();
-        let counter = Transport::clock(
-            ticks,
-            self.arrangement.beats_per_bar,
-            self.arrangement.beat_ticks,
-        );
-        // The transport as the mockup groups it: play, stop and record keys in one sunk tray, then the tempo and
-        // the counter in sunk displays. Every number is the session's.
-        let tray = container(
-            row![
-                transport_key(Glyph::Play, playing, Message::Play),
-                transport_key(Glyph::Stop, false, Message::Stop),
-                transport_key(Glyph::Record, recording, Message::Record),
-            ]
-            .spacing(3),
-        )
-        .padding(3)
-        .style(move |_| well(design));
-        let display = |big: String, small: &'static str| {
-            container(
-                row![
-                    text(big)
-                        .font(face(Face::Mono600))
-                        .size(19)
-                        .color(colour(design.text)),
-                    text(small)
-                        .font(face(Face::Label600))
-                        .size(10)
-                        .color(colour(design.text_secondary)),
-                ]
-                .spacing(5)
-                .align_y(alignment::Vertical::Bottom),
-            )
-            .padding([2, 8])
-            .style(move |_| well(design))
-        };
-        let mut bar = row![
-            tray,
-            display(format!("{:.3}", self.transport.bpm), "BPM"),
-            display(counter, "B:B:T"),
-            key("Add track".to_owned(), Message::AddTrack),
-            space::horizontal(),
-            text(self.mixer.status())
-                .font(face(Face::Label600))
-                .size(12)
-                .color(colour(design.text_secondary)),
-        ]
-        .spacing(10)
-        .align_y(alignment::Vertical::Center);
-        if self.mixer.engine_stopped() {
-            bar = bar.push(
-                button(text("Restart engine").font(face(Face::Label700)).size(12))
-                    .padding([3, 10])
-                    .on_press(Message::RestartEngine)
-                    .style(move |_, _| button::Style {
-                        background: Some(Background::Color(colour(design.accent))),
-                        text_color: colour(design.on_accent),
-                        border: Border {
-                            color: colour(design.border),
-                            width: 1.0,
-                            radius: 3.0.into(),
-                        },
-                        ..button::Style::default()
-                    }),
-            );
-        }
-        let bar = bar.push(key("Undo".to_owned(), Message::Undo));
-        column![
-            container(bar)
-                .padding([0, 8])
-                .height(Length::Fixed(BAR))
-                .width(Length::Fill)
-                .align_y(alignment::Vertical::Center)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(ground)),
-                    ..container::Style::default()
-                }),
-            self.playlist(),
-            self.mixer_title(),
-            self.mixer_row(),
-        ]
-        .into()
-    }
-
-    /// The strips and, right after them, the selected track's panel. The panel's width is kept first: the strips
-    /// take what is left, as far as their own width, and scroll when they need more.
-    fn mixer_row(&self) -> Element<'_, Message> {
-        let (wide, _) = self.layout.size();
-        row![
-            container(self.strips()).width(Length::Fill).max_width(wide),
-            self.panel(),
-        ]
-        .into()
-    }
-
-    /// The mixer's title bar: its name, the selected track, and how its lights read.
-    fn mixer_title(&self) -> Element<'_, Message> {
-        let design = Design::get();
-        container(
-            row![
-                text("Mixer")
-                    .font(face(Face::Label700))
-                    .size(13)
-                    .color(colour(design.text)),
-                text(format!("· {}", self.mixer.title()))
-                    .font(face(Face::Label600))
-                    .size(13)
-                    .color(colour(design.text_secondary)),
-                space::horizontal(),
-                text("Light on = unmuted")
-                    .font(face(Face::Label600))
-                    .size(12)
-                    .color(colour(design.text_secondary)),
-            ]
-            .spacing(6)
-            .align_y(alignment::Vertical::Center),
-        )
-        .padding([0, 10])
-        .height(Length::Fixed(MIXER_TITLE))
-        .width(Length::Fill)
-        .align_y(alignment::Vertical::Center)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(colour(design.chassis))),
-            border: Border {
-                color: colour(design.border),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
-    }
-
-    /// The selected track's panel beside the strips (`design/preview/mixer.html`): its plug-ins, its sends and
-    /// where it plays into, as the session reports them. What the session cannot hold yet (the input, the EQ, the
-    /// stereo width, the latency figure) is left out rather than drawn with made-up values.
-    fn panel(&self) -> Element<'_, Message> {
-        let design = Design::get();
-        let strips = self.mixer.strips();
-        let chosen = &strips[self.mixer.selected()];
-        let (_, high) = self.layout.size();
-        let label = |words: &'static str| {
-            container(
-                text(words)
-                    .font(face(Face::Label600))
-                    .size(10)
-                    .color(colour(design.text_secondary)),
-            )
-            .padding([3, 8])
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(colour(design.raised))),
-                ..container::Style::default()
-            })
-        };
-        let line = |content: Element<'static, Message>| {
+        fn place(content: Element<'_, Message>, at: PaintRect) -> Element<'_, Message> {
             container(content)
-                .padding([3, 8])
-                .width(Length::Fill)
-                .height(Length::Fixed(PANEL_ROW))
-                .align_y(alignment::Vertical::Center)
-        };
-        let words = |words: String, ink: Colour| {
-            text(words)
-                .font(face(Face::Label600))
-                .size(12)
-                .color(colour(ink))
-        };
-        let small = |words: String, ink: Colour| {
-            text(words)
-                .font(face(Face::Mono400))
-                .size(10)
-                .color(colour(ink))
-        };
-        let light = |on: bool| {
-            container(space::horizontal().width(Length::Fixed(8.0)))
-                .width(Length::Fixed(8.0))
-                .height(Length::Fixed(8.0))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(colour(if on {
-                        design.play
-                    } else {
-                        design.well
-                    }))),
-                    border: Border {
-                        color: colour(design.border),
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..container::Style::default()
+                .padding(iced::Padding {
+                    top: at.y,
+                    left: at.x,
+                    right: 0.0,
+                    bottom: 0.0,
                 })
+                .width(Length::Fixed(at.x + at.w))
+                .height(Length::Fixed(at.y + at.h))
+                .into()
+        }
+        let frame = |part: Part| {
+            Canvas::new(Framed { shell: self, part })
+                .width(Length::Fixed(chrome::WIDTH))
+                .height(Length::Fixed(chrome::HEIGHT))
         };
-        let mark = |ink: Colour| {
-            container(space::horizontal().width(Length::Fixed(3.0)))
-                .width(Length::Fixed(3.0))
-                .height(Length::Fixed(12.0))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(colour(ink))),
-                    ..container::Style::default()
-                })
-        };
-        let add = |words: &'static str, why: &'static str| {
-            button(
-                row![
-                    text("+")
-                        .font(face(Face::Label700))
-                        .size(12)
-                        .color(colour(design.text)),
-                    text(words)
-                        .font(face(Face::Label600))
-                        .size(12)
-                        .color(colour(design.text_secondary)),
-                ]
-                .spacing(8),
-            )
-            .padding([3, 8])
-            .width(Length::Fill)
-            .on_press(Message::Tell(why))
-            .style(|_, _| button::Style::default())
-        };
-        let kind = match chosen.look.kind {
-            Kind::Master => "MASTER".to_owned(),
-            Kind::Bus | Kind::Return => format!("BUS {}", chosen.look.number),
-            Kind::Instrument | Kind::Audio => format!("TRACK {}", chosen.look.number),
-        };
-        let tint = design.track(chosen.look.colour);
-        let mut list = column![line(
-            row![
-                mark(tint),
-                words(chosen.held.name.clone(), design.text),
-                space::horizontal(),
-                text(kind)
-                    .font(face(Face::Label600))
-                    .size(10)
-                    .color(colour(design.text_secondary)),
-            ]
-            .spacing(6)
-            .align_y(alignment::Vertical::Center)
-            .into()
-        )];
-        list = list.push(label("INSERTS"));
-        for (place, insert) in chosen.held.inserts.iter().enumerate() {
-            let on = !insert.bypassed && !chosen.look.effects_held;
-            list = list.push(line(
-                row![
-                    light(on),
-                    small(format!("{}", place + 1), design.text_muted),
-                    words(
-                        insert.name.clone(),
-                        if on { design.text } else { design.text_muted }
-                    ),
-                ]
-                .spacing(8)
-                .align_y(alignment::Vertical::Center)
+        let mut page = Stack::new();
+        for layer in 0..self.under.len() {
+            page = page.push(frame(Part::Under(layer)));
+        }
+        page = page.push(frame(Part::Counter));
+        page = page.push(place(
+            Canvas::new(Playlist { shell: self })
+                .width(Length::Fixed(chrome::PLAYLIST.w))
+                .height(Length::Fixed(chrome::PLAYLIST.h))
                 .into(),
-            ));
-        }
-        list = list.push(add(
-            "Plug-in or preset",
-            "Plug-ins are added from the browser, which is not in the window yet",
+            chrome::PLAYLIST,
         ));
-        if chosen.look.kind != Kind::Master {
-            list = list.push(label("SENDS"));
-            for send in &chosen.held.sends {
-                let target = strips.iter().find(|strip| strip.id == send.target);
-                list = list.push(line(
-                    row![
-                        mark(target.map_or(design.text_muted, |target| {
-                            design.track(target.look.colour)
-                        })),
-                        small(
-                            target.map_or(String::new(), |target| target.look.number.clone()),
-                            design.text_muted
-                        ),
-                        words(
-                            target.map_or("?".to_owned(), |target| target.held.name.clone()),
-                            design.text
-                        ),
-                        space::horizontal(),
-                        small(
-                            format!(
-                                "{} {}",
-                                if send.post { "POST" } else { "PRE" },
-                                xyn_shell_core::mixer::db_text(send.gain_db)
-                            ),
-                            design.text_secondary
-                        ),
-                    ]
-                    .spacing(8)
-                    .align_y(alignment::Vertical::Center)
-                    .into(),
-                ));
-            }
-            list = list.push(add(
-                "Send",
-                "A send is made from the mixer's bus keys, which have no picker yet",
-            ));
-            let out = chosen
-                .held
-                .output
-                .as_deref()
-                .and_then(|id| self.mixer.strip_of(id))
-                .map_or_else(|| "—".to_owned(), |strip| strip.held.name.clone());
-            list = list.push(label("OUT"));
-            list = list.push(line(words(out, design.text).into()));
+        for layer in 0..self.over.len() {
+            page = page.push(frame(Part::Over(layer)));
         }
-        container(scrollable(list))
-            .width(Length::Fixed(PANEL))
-            .height(Length::Fixed(high))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(colour(design.panel))),
-                border: Border {
-                    color: colour(design.border),
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
+        page = page.push(frame(Part::Presses));
+        page = page.push(place(self.strips(), chrome::STRIPS));
+        container(page)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(Background::Color(colour(Design::get().chassis))),
                 ..container::Style::default()
             })
             .into()
@@ -911,7 +500,7 @@ impl Shell {
                     }
                 }
                 Shape::Sprite { sheet, from, to } => {
-                    if let Some(cell) = self.sprites.get(&(*sheet, from.x as u32)) {
+                    if let Some(cell) = self.sprites.get(&(*sheet, from.x as u32, from.y as u32)) {
                         frame.draw_image(
                             Rectangle::new(Point::new(to.x, to.y), Size::new(to.w, to.h)),
                             canvas::Image::new(cell.clone()),
@@ -1010,6 +599,36 @@ impl Shell {
     }
 }
 
+/// Sorts shapes into layers. Within one layer Iced draws shapes first, then pictures, then text, whatever their
+/// order: a shape goes one layer above whatever lies under it that Iced would draw after it.
+fn layered(shapes: Vec<Shape>) -> Vec<Vec<Shape>> {
+    let rank = |shape: &Shape| match shape {
+        Shape::Sprite { .. } => 1,
+        Shape::Text { .. } => 2,
+        _ => 0,
+    };
+    let reaches: Vec<[f32; 4]> = shapes.iter().map(reach).collect();
+    let mut on: Vec<usize> = Vec::with_capacity(shapes.len());
+    for (index, shape) in shapes.iter().enumerate() {
+        let [left, top, right, bottom] = reaches[index];
+        let layer = (0..index)
+            .filter(|&under| {
+                let [l, t, r, b] = reaches[under];
+                l < right && left < r && t < bottom && top < b
+            })
+            .map(|under| on[under] + usize::from(rank(&shapes[under]) > rank(shape)))
+            .max()
+            .unwrap_or(0);
+        on.push(layer);
+    }
+    let count = on.iter().max().map_or(0, |top| top + 1);
+    let mut layers = vec![Vec::new(); count];
+    for (shape, layer) in shapes.into_iter().zip(on) {
+        layers[layer].push(shape);
+    }
+    layers
+}
+
 fn round(width: f32, ink: Colour) -> Stroke<'static> {
     Stroke::default()
         .with_color(colour(ink))
@@ -1040,7 +659,7 @@ fn reach(shape: &Shape) -> [f32; 4] {
                 Sheet::Lights => 3.0,
                 Sheet::Keys => 4.0,
                 Sheet::FaderCap => 5.0,
-                Sheet::KnobBody => 0.0,
+                Sheet::KnobBody | Sheet::Buttons | Sheet::Icons => 0.0,
             };
             [
                 to.x + margin,
@@ -1191,6 +810,92 @@ impl canvas::Program<Message> for Strips<'_> {
             );
         }
         vec![moving.into_geometry()]
+    }
+}
+
+/// A part of the window's frame (`xyn_shell_core::chrome`).
+#[derive(Debug, Clone, Copy)]
+enum Part {
+    /// A layer of the frame under the playlist.
+    Under(usize),
+    /// The counter's figures, drawn every frame while playing.
+    Counter,
+    /// A layer of the mixer window, over the playlist.
+    Over(usize),
+    /// Draws nothing: takes the presses on the frame, and every press on the mixer window that its strips do not
+    /// take, so that none reaches the playlist under it.
+    Presses,
+}
+
+struct Framed<'a> {
+    shell: &'a Shell,
+    part: Part,
+}
+
+impl canvas::Program<Message> for Framed<'_> {
+    type State = ();
+
+    fn update(
+        &self,
+        _state: &mut (),
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        let shell = self.shell;
+        match (self.part, event) {
+            (Part::Presses, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))) => {
+                let at = cursor.position_in(bounds)?;
+                let message = match shell.chrome.press(at.x, at.y) {
+                    Some(Press::Play) => Message::Play,
+                    Some(Press::Stop) => Message::Stop,
+                    Some(Press::Record) => Message::Record,
+                    Some(Press::RestartEngine) => Message::RestartEngine,
+                    Some(Press::Tell(words)) => Message::Tell(words),
+                    None if chrome::MIXER.holds(at.x, at.y) => {
+                        return Some(canvas::Action::capture());
+                    }
+                    None => return None,
+                };
+                Some(canvas::Action::publish(message).and_capture())
+            }
+            (Part::Counter, Event::Window(window::Event::RedrawRequested(now)))
+                if shell.transport.playing =>
+            {
+                Some(canvas::Action::request_redraw_at(*now + FRAME))
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let shell = self.shell;
+        let (cache, shapes) = match self.part {
+            Part::Under(layer) => (&shell.under_caches[layer], &shell.under[layer]),
+            Part::Over(layer) => (&shell.over_caches[layer], &shell.over[layer]),
+            Part::Presses => return Vec::new(),
+            Part::Counter => {
+                let mut frame = Frame::new(renderer, bounds.size());
+                let words = Transport::clock(
+                    shell.playhead(),
+                    shell.arrangement.beats_per_bar,
+                    shell.arrangement.beat_ticks,
+                );
+                shell.paint(&mut frame, &[chrome::counter(&words)]);
+                return vec![frame.into_geometry()];
+            }
+        };
+        if shell.uncached {
+            cache.clear();
+        }
+        vec![cache.draw(renderer, bounds.size(), |frame| shell.paint(frame, shapes))]
     }
 }
 
@@ -1357,7 +1062,6 @@ fn main() -> iced::Result {
             std::process::exit(2);
         }
     };
-    let (_, high) = Layout::of(&mixer).size();
     if let Ok(mut opened) = OPENED.lock() {
         *opened = Some(mixer);
     }
@@ -1365,9 +1069,11 @@ fn main() -> iced::Result {
         .title("XynOS")
         .theme(|_: &Shell| theme())
         .subscription(Shell::subscription)
+        .scale_factor(|shell: &Shell| shell.scale)
         .window(window::Settings {
-            size: window_size(high),
-            min_size: Some(least_size(high)),
+            size: chrome_size(),
+            min_size: Some(LEAST),
+            maximized: true,
             resizable: true,
             ..window::Settings::default()
         });
@@ -1382,7 +1088,7 @@ mod tests {
     use iced_test::Simulator;
     use serde_json::json;
     use xyn_control::unix::LocalListener;
-    use xyn_shell_core::mixer::seed;
+    use xyn_shell_core::mixer::seed_with;
     use xyn_shell_core::paint::Column;
 
     use super::*;
@@ -1395,7 +1101,7 @@ mod tests {
         let socket = listener.path().to_owned();
         std::thread::spawn(move || {
             let mut desk = Desk::new();
-            seed(&mut desk);
+            seed_with(&mut desk, false);
             desk.begin_here().unwrap();
             panic!("the service stopped: {}", desk.serve(&listener));
         });
@@ -1514,22 +1220,34 @@ mod tests {
     }
 
     #[test]
-    fn the_window_cannot_be_made_shorter_than_its_strips_and_some_playlist() {
-        for high in [400.0, 520.0] {
-            let opened = window_size(high);
-            let least = least_size(high);
-            assert!(least.height <= opened.height, "{high}");
-            assert!(
-                least.height >= BAR + PLAYLIST_LEAST + high + SCROLL,
-                "the strips fit whole under the bar and some of the playlist"
-            );
-            assert!(least.width <= opened.width, "{high}");
+    fn the_frame_plays_and_keeps_presses_on_the_mixer_from_the_playlist() {
+        let mut shell = Shell::new();
+        let size = chrome_size();
+        let mut sent = Vec::new();
+        for at in [
+            Point::new(412.0, 43.0),
+            // An empty part of the mixer's title bar, over the playlist's lanes.
+            Point::new(1500.0, 676.0),
+        ] {
+            let mut ui = Simulator::with_size(settings(), size, shell.view());
+            ui.point_at(at);
+            let _ = ui.simulate([
+                Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                press().unwrap(),
+            ]);
+            sent.extend(ui.into_messages());
         }
+        assert_eq!(sent, [Message::Play]);
+        let _ = shell.update(Message::Play);
+        assert!(shell.transport.playing);
     }
 
     /// Presses the playlist, in a view of the given size, and hands what it published to the shell.
     fn press_playlist(shell: &mut Shell, size: Size, x: f32, y: f32) -> Vec<Message> {
-        let mut ui = Simulator::with_size(settings(), size, shell.playlist());
+        let playlist = Canvas::new(Playlist { shell })
+            .width(Length::Fill)
+            .height(Length::Fill);
+        let mut ui = Simulator::with_size(settings(), size, playlist);
         let at = Point::new(x, y);
         ui.point_at(at);
         let _ = ui.simulate([
@@ -1650,12 +1368,8 @@ mod tests {
         }
         let mut shell = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
         let (wide, high) = shell.layout.size();
-        let window = window_size(high);
-        assert!(
-            wide > WIDEST && window.width == WIDEST,
-            "{wide} wide opens at {}",
-            window.width
-        );
+        let seen = chrome::STRIPS.w;
+        assert!(wide > seen, "{wide} is wider than the mixer window");
         let last = shell.mixer.strips().len() - 1;
         let left = shell
             .layout
@@ -1663,23 +1377,18 @@ mod tests {
             .iter()
             .find_map(|(left, column)| (*column == Column::Strip(last)).then_some(*left))
             .expect("the last strip has a column");
-        assert!(left > window.width, "the last strip starts out of sight");
+        assert!(left > seen, "the last strip starts out of sight");
         assert!(!shell.mixer.strips()[last].held.armed);
-        // The strips and the panel together, as the window lays them out: the panel keeps its width.
         let _ = shell.update(Message::Select(last));
         let number = shell.mixer.strips()[last].look.number.clone();
-        let seen = window.width - PANEL;
+        let panel_says = shell.over.iter().flatten().any(
+            |shape| matches!(shape, Shape::Text { text, .. } if *text == format!("TRACK {number}")),
+        );
+        assert!(panel_says, "the selected track's panel names it");
         // Scroll all the way to the right, then press the last strip's arm key where it shows now.
-        let mut ui = Simulator::with_size(
-            settings(),
-            Size::new(window.width, high + SCROLL),
-            shell.mixer_row(),
-        );
-        assert!(
-            ui.find(format!("TRACK {number}")).is_ok(),
-            "the selected track's panel is in sight beside a wide mixer"
-        );
-        let over = Point::new(seen / 2.0, high / 2.0);
+        let mut ui = Simulator::with_size(settings(), chrome_size(), shell.view());
+        let (x, y) = (chrome::STRIPS.x, chrome::STRIPS.y);
+        let over = Point::new(x + seen / 2.0, y + high / 2.0);
         ui.point_at(over);
         let _ = ui.simulate([
             Event::Mouse(mouse::Event::CursorMoved { position: over }),
@@ -1690,7 +1399,7 @@ mod tests {
                 },
             }),
         ]);
-        let key = Point::new(left - (wide - seen) + 9.0, 331.0);
+        let key = Point::new(x + left - (wide - seen) + 9.0, y + 331.0);
         ui.point_at(key);
         let _ = ui.simulate([
             Event::Mouse(mouse::Event::CursorMoved { position: key }),
@@ -1801,9 +1510,7 @@ mod tests {
 
     /// The whole window, for a look beside the mockups: `target/shots/window-NAME.png`.
     fn shoot(shell: &Shell, name: &str) {
-        let (_, high) = shell.layout.size();
-        let size = window_size(high);
-        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        let mut ui = Simulator::with_size(settings(), chrome_size(), shell.view());
         let shot = ui.snapshot(&theme()).expect("the window is drawn");
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/shots");
         let file = folder.join(format!("window-{name}"));

@@ -25,7 +25,7 @@ pub const RULER: f32 = 22.0;
 /// One track's row: the mockup's "small" row height.
 pub const ROW: f32 = 36.0;
 /// One bar of 4/4 at the playlist's one zoom.
-pub const BAR_WIDTH: f32 = 64.0;
+pub const BAR_WIDTH: f32 = 80.0;
 /// The row under the tracks that adds one.
 pub const ADD: f32 = 28.0;
 /// The fewest bars the timeline shows.
@@ -108,6 +108,10 @@ pub struct Arrangement {
     /// changes are not drawn yet.
     pub beats_per_bar: u32,
     pub beat_ticks: u32,
+    /// The session's markers: tick and name, in order.
+    pub markers: Vec<(u32, String)>,
+    /// The session's loop: start and end ticks, and whether it is on.
+    pub loop_region: Option<(u32, u32, bool)>,
 }
 
 impl Arrangement {
@@ -186,12 +190,37 @@ impl Arrangement {
             .max()
             .unwrap_or(0);
         let bars = (end.div_ceil(bar) as u32 + 8).max(LEAST_BARS);
+        let mut markers: Vec<(u32, String)> = project["markers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|marker| {
+                Some((
+                    u32::try_from(marker["tick"].as_u64()?).ok()?,
+                    marker["name"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+        markers.sort();
+        let held = &project["loop"];
+        let loop_region = held["startTick"]
+            .as_u64()
+            .zip(held["endTick"].as_u64())
+            .map(|(start, end)| {
+                (
+                    start as u32,
+                    end as u32,
+                    held["enabled"].as_bool().unwrap_or(false),
+                )
+            });
         Self {
             rows,
             blocks,
             bars,
             beats_per_bar,
             beat_ticks,
+            markers,
+            loop_region,
         }
     }
 
@@ -415,7 +444,8 @@ impl Arrangement {
                 up: false,
             });
         };
-        // The timeline's ground, its rows, and the lines of bars and beats.
+        // The timeline's ground as the mockup's lanes: every second run of four bars a shade lighter, a line under
+        // each row, a dark line at each bar and a fainter one at each beat, down to the foot of the view.
         fill(
             &mut out,
             HEAD,
@@ -423,25 +453,29 @@ impl Arrangement {
             view.width - HEAD,
             view.height - RULER,
             0.0,
-            design.base,
+            design.grid_lane,
         );
         let first_bar = (view.left / BAR_WIDTH) as u32;
-        let last_bar = (((view.left + view.width - HEAD) / BAR_WIDTH).ceil() as u32).min(self.bars);
+        let last_bar = ((view.left + view.width - HEAD) / BAR_WIDTH).ceil() as u32;
+        for bar in first_bar..=last_bar {
+            let x = HEAD + bar as f32 * BAR_WIDTH - view.left;
+            if bar % 8 >= 4 {
+                let left = x.max(HEAD);
+                fill(
+                    &mut out,
+                    left,
+                    RULER,
+                    x + BAR_WIDTH - left,
+                    view.height - RULER,
+                    0.0,
+                    design.grid_bar_alt,
+                );
+            }
+        }
         for (row, &strip) in self.rows.iter().enumerate() {
             let top = RULER + row as f32 * ROW - view.top;
             if top + ROW < RULER || top > view.height {
                 continue;
-            }
-            if row % 2 == 1 {
-                fill(
-                    &mut out,
-                    HEAD,
-                    top,
-                    view.width - HEAD,
-                    ROW,
-                    0.0,
-                    design.well,
-                );
             }
             if strip == mixer.selected() {
                 fill(
@@ -451,27 +485,43 @@ impl Arrangement {
                     view.width - HEAD,
                     ROW,
                     0.0,
-                    design.select.dimmed(0.18),
+                    Colour::rgba(design.select.r, design.select.g, design.select.b, 22),
                 );
             }
         }
-        let rows_foot = (RULER + self.rows.len() as f32 * ROW - view.top).min(view.height);
+        let mut line = RULER + ROW - 1.0 - view.top.rem_euclid(ROW);
+        while line < view.height {
+            if line >= RULER {
+                fill(
+                    &mut out,
+                    HEAD,
+                    line,
+                    view.width - HEAD,
+                    1.0,
+                    0.0,
+                    design.grid_beat,
+                );
+            }
+            line += ROW;
+        }
+        let rows_foot = view.height;
         for bar in first_bar..=last_bar {
             let x = HEAD + bar as f32 * BAR_WIDTH - view.left;
-            if x < HEAD {
-                continue;
-            }
-            fill(
-                &mut out,
-                x,
-                RULER,
-                1.0,
-                rows_foot - RULER,
-                0.0,
-                design.border,
-            );
             for beat in 1..self.beats_per_bar {
                 let x = x + beat as f32 * BAR_WIDTH / self.beats_per_bar as f32;
+                if x >= HEAD {
+                    fill(
+                        &mut out,
+                        x,
+                        RULER,
+                        1.0,
+                        rows_foot - RULER,
+                        0.0,
+                        design.grid_sub,
+                    );
+                }
+            }
+            if x >= HEAD {
                 fill(
                     &mut out,
                     x,
@@ -479,7 +529,7 @@ impl Arrangement {
                     1.0,
                     rows_foot - RULER,
                     0.0,
-                    design.raised,
+                    design.grid_bar,
                 );
             }
         }
@@ -498,7 +548,7 @@ impl Arrangement {
             } else {
                 (left, wide)
             };
-            let high = ROW - 2.0;
+            let high = ROW - 3.0;
             let muted = strip.held.muted;
             let body = if muted {
                 tint.dimmed(0.25)
@@ -543,7 +593,8 @@ impl Arrangement {
             // An audio clip shows no wave yet: the session reports no peaks of the file, and the shell draws none it
             // did not read.
         }
-        // The ruler: bar numbers over the timeline.
+        // The ruler: a raised strip with a dark line at each bar and its number, the session's markers along its
+        // foot and its loop along its top.
         fill(
             &mut out,
             HEAD,
@@ -551,7 +602,7 @@ impl Arrangement {
             view.width - HEAD,
             RULER,
             0.0,
-            design.chassis,
+            design.raised,
         );
         fill(
             &mut out,
@@ -567,16 +618,52 @@ impl Arrangement {
             if x < HEAD {
                 continue;
             }
-            fill(&mut out, x, 12.0, 1.0, RULER - 12.0, 0.0, design.text_muted);
+            fill(&mut out, x, 0.0, 1.0, RULER - 1.0, 0.0, design.grid_bar);
             text(
                 &mut out,
                 &(bar + 1).to_string(),
                 Face::Mono400,
                 10.0,
                 design.text_secondary,
-                (x + 4.0, 8.0),
+                (x + 5.0, 7.5),
                 Anchor::Start,
             );
+        }
+        const MARKS: [&str; 5] = ["sky", "amber", "teal", "violet", "pink"];
+        for (index, marker) in self.markers.iter().enumerate() {
+            let x = self.x_of(f64::from(marker.0)) - view.left;
+            let wide = marker.1.chars().count() as f32 * 5.4 + 8.0;
+            if x < HEAD || x > view.width {
+                continue;
+            }
+            fill(
+                &mut out,
+                x,
+                RULER - 9.0,
+                wide,
+                9.0,
+                2.0,
+                design.track(MARKS[index % MARKS.len()]),
+            );
+            text(
+                &mut out,
+                &marker.1,
+                Face::Label600,
+                8.5,
+                design.on_accent,
+                (x + 4.0, RULER - 4.5),
+                Anchor::Start,
+            );
+        }
+        if let Some((start, end, enabled)) = self.loop_region {
+            let left = (self.x_of(f64::from(start)) - view.left).max(HEAD);
+            let right = (self.x_of(f64::from(end)) - view.left).min(view.width);
+            let colour = if enabled {
+                design.select
+            } else {
+                design.select.dimmed(0.4)
+            };
+            fill(&mut out, left, 0.0, right - left, 4.0, 2.0, colour);
         }
         // The playhead.
         let x = self.x_of(playhead) - view.left;
@@ -964,7 +1051,7 @@ mod tests {
 
     #[test]
     fn the_rows_are_the_mixer_tracks_with_the_master_last() {
-        let mixer = Mixer::demo();
+        let mixer = Mixer::demo_without_clips();
         let arrangement = Arrangement::of(&mixer);
         let names: Vec<&str> = arrangement
             .rows

@@ -7,6 +7,7 @@
 //! mockup's measures, the design's tokens and its rendered sprites, and says what a pointer is on. The shell
 //! draws that list and sends its changes through the mixer.
 
+pub mod chrome;
 pub mod desk;
 pub mod mixer;
 pub mod paint;

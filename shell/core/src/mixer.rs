@@ -313,6 +313,11 @@ const PLAIN_COLOURS: [&str; 6] = ["red", "orange", "lime", "teal", "blue", "viol
 /// Makes the mockup's demo project in a session, through the control API: every track is created and set by a
 /// command the session applied. The stand-in control service seeds its session with it too.
 pub fn seed(desk: &mut Desk) {
+    seed_with(desk, true);
+}
+
+/// The demo, with or without its patterns and clips.
+pub fn seed_with(desk: &mut Desk, clips: bool) {
     let master = desk.snapshot().expect("a new session reports its project")["masterTrackId"]
         .as_str()
         .expect("the session names its master track")
@@ -422,6 +427,63 @@ pub fn seed(desk: &mut Desk) {
             json!({"sendId": new_id(), "sourceTrackId": id_of(number), "targetBusId": id_of(target), "tap": "postFader", "gainDb": gain_db}),
         );
     }
+    // The mockup's song parts and its loop over the hook, in bars of four beats.
+    let bar = 4 * TICKS_PER_BEAT;
+    // Its patterns, as steps or notes of one bar, and where the playlist plays them: track, first bar, bars.
+    let step = |pattern: &str| -> Vec<u8> {
+        pattern
+            .chars()
+            .map(|c| match c {
+                'x' => 110,
+                'o' => 60,
+                _ => 0,
+            })
+            .collect::<Vec<u8>>()
+            .repeat(4)
+    };
+    // Each pattern is four bars of its one, so that a clip of up to four bars plays it whole.
+    for (name, steps, notes, places) in DEMO_PATTERNS.iter().filter(|_| clips) {
+        let pattern = new_id();
+        made(
+            "pattern.create",
+            json!({"patternId": pattern, "name": name, "lengthSteps": 64}),
+        );
+        if !steps.is_empty() {
+            made(
+                "pattern.setSteps",
+                json!({"patternId": pattern, "steps": step(steps)}),
+            );
+        }
+        if !notes.is_empty() {
+            let notes: Vec<Value> = (0..4u32)
+                .flat_map(|lap| notes.iter().enumerate().map(move |(index, &pitch)| (lap * 16 + index as u32, pitch)))
+                .filter(|&(_, pitch)| pitch > 0)
+                .map(|(index, pitch)| {
+                    json!({"startTick": index * TICKS_PER_BEAT / 4, "lengthTicks": TICKS_PER_BEAT / 4 - 12, "pitch": pitch, "velocity": 100})
+                })
+                .collect();
+            made(
+                "pattern.setNotes",
+                json!({"patternId": pattern, "notes": notes}),
+            );
+        }
+        for &(number, first, bars) in *places {
+            made(
+                "clip.place",
+                json!({"clipId": new_id(), "trackId": id_of(number), "patternId": pattern, "startTick": first * bar, "lengthTicks": bars * bar}),
+            );
+        }
+    }
+    for (at, name) in [(0, "Intro"), (4, "Hook"), (12, "Verse")] {
+        made(
+            "marker.add",
+            json!({"markerId": new_id(), "tick": at * bar, "name": name}),
+        );
+    }
+    made(
+        "loop.set",
+        json!({"startTick": 4 * bar, "endTick": 12 * bar, "enabled": true}),
+    );
 }
 
 /// The mockup's plug-ins (`design/preview/preview.js`), by track number; a leading `-` is a bypassed one.
@@ -439,6 +501,83 @@ const DEMO_INSERTS: &[(&str, &[&str])] = &[
 ];
 
 /// The mockup's sends: from, to, level in dB.
+/// The mockup's patterns (`CLIPS` in design/preview/layout.html): name, steps (x hit, o soft), notes as pitches
+/// on eighths, and the clips that play it as track number, first bar and length in bars.
+type DemoPattern = (
+    &'static str,
+    &'static str,
+    &'static [u8],
+    &'static [(&'static str, u32, u32)],
+);
+const DEMO_PATTERNS: &[DemoPattern] = &[
+    (
+        "Pattern 1 · Drums",
+        "x...x...x...x...",
+        &[],
+        &[("1", 4, 4), ("1", 8, 3), ("1", 12, 4), ("1", 16, 3)],
+    ),
+    (
+        "Clap part",
+        "....x.......x...",
+        &[],
+        &[("2", 4, 4), ("2", 8, 3), ("2", 12, 4), ("2", 16, 3)],
+    ),
+    (
+        "Open hat part",
+        "..x...x...x...x.",
+        &[],
+        &[("4", 4, 4), ("4", 8, 3), ("4", 12, 4), ("4", 16, 3)],
+    ),
+    (
+        "Snare part",
+        "........x.......",
+        &[],
+        &[("5", 4, 4), ("5", 8, 3), ("5", 12, 4), ("5", 16, 3)],
+    ),
+    (
+        "Pattern 2 · Drums fill",
+        "x..x..x...x.x...",
+        &[],
+        &[("1", 11, 1), ("5", 11, 1)],
+    ),
+    (
+        "Hats A",
+        "x.x.x.x.x.x.x.x.",
+        &[],
+        &[("3", 4, 2), ("3", 8, 2), ("3", 12, 2), ("3", 16, 2)],
+    ),
+    (
+        "Hats roll",
+        "xoxoxxxoxoxoxxxx",
+        &[],
+        &[("3", 6, 2), ("3", 10, 2), ("3", 14, 2)],
+    ),
+    (
+        "Perc",
+        "..o...x...o..x..",
+        &[],
+        &[("6", 8, 4), ("6", 16, 3)],
+    ),
+    (
+        "808 main",
+        "",
+        &[36, 36, 0, 36, 39, 0, 36, 34, 36, 36, 0, 41, 39, 0, 36, 34],
+        &[("7", 4, 4), ("7", 12, 4), ("7", 16, 3)],
+    ),
+    (
+        "808 bounce",
+        "",
+        &[36, 0, 36, 43, 0, 36, 41, 0, 39, 36, 0, 34, 36, 0, 43, 41],
+        &[("7", 8, 4)],
+    ),
+    (
+        "Counter melody",
+        "",
+        &[72, 75, 77, 0, 79, 77, 75, 0, 72, 70, 72, 0, 75, 77, 0, 0],
+        &[("8", 8, 4), ("8", 16, 3)],
+    ),
+];
+
 const DEMO_SENDS: &[(&str, &str, f32)] = &[
     ("8", "R1", -12.0),
     ("8", "R2", -18.0),
@@ -522,8 +661,17 @@ impl Mixer {
     /// that plays nothing. The project is then saved and opened again, so that Undo reaches only what is done
     /// after it, and never the demo's own setup.
     pub fn demo() -> Self {
+        Self::demo_with(true)
+    }
+
+    /// The demo's tracks, routing and plug-ins without its patterns and clips: an empty timeline.
+    pub fn demo_without_clips() -> Self {
+        Self::demo_with(false)
+    }
+
+    fn demo_with(clips: bool) -> Self {
         let mut desk = Desk::new();
-        seed(&mut desk);
+        seed_with(&mut desk, clips);
         desk.begin_here()
             .expect("the session saves the demo and opens it again");
         let mut mixer = Self::attach(desk).expect("the session reports the project it just made");
@@ -1137,7 +1285,7 @@ mod tests {
 
     #[test]
     fn a_new_pattern_and_its_clip_are_one_step_and_a_refused_clip_leaves_nothing() {
-        let mut mixer = Mixer::demo();
+        let mut mixer = Mixer::demo_without_clips();
         let kick = 2;
         assert_eq!(patterns_and_clips(&mixer), (0, 0));
         // Past the end of the timeline: the clip is refused, and the pattern made for it with it.
@@ -1187,7 +1335,7 @@ mod tests {
     #[test]
     fn a_press_in_three_four_places_the_clip_where_the_bar_is_drawn() {
         use crate::playlist::{Arrangement, BAR_WIDTH, HEAD, ROW, RULER, Spot, View};
-        let mut mixer = Mixer::demo();
+        let mut mixer = Mixer::demo_without_clips();
         mixer
             .act(
                 "tempoMap.set",

@@ -86,10 +86,31 @@ pub enum Sheet {
     Keys,
     FaderCap,
     KnobBody,
+    /// The transport keys: up, down, playing and recording, 34 px cells holding a 28 px key.
+    Buttons,
+    /// The mockups' icons (`design/preview/icons.js`): a 16 px cell per icon, a row per colour.
+    Icons,
 }
 
 impl Sheet {
-    pub const ALL: [Self; 4] = [Self::Lights, Self::Keys, Self::FaderCap, Self::KnobBody];
+    pub const ALL: [Self; 6] = [
+        Self::Lights,
+        Self::Keys,
+        Self::FaderCap,
+        Self::KnobBody,
+        Self::Buttons,
+        Self::Icons,
+    ];
+
+    /// The side of one cell, in the sheet's own pixels: every cell of a sheet is square.
+    pub fn cell(self) -> u32 {
+        match self {
+            Self::Lights | Self::Keys => self.size().1,
+            Self::FaderCap | Self::KnobBody => self.size().0,
+            Self::Buttons => 102,
+            Self::Icons => 48,
+        }
+    }
 
     /// The sheet as the design ships it: a PNG with straight alpha.
     pub fn png(self) -> &'static [u8] {
@@ -98,6 +119,8 @@ impl Sheet {
             Self::Keys => include_bytes!("../../../design/assets/skin/strip_keys@3x.png"),
             Self::FaderCap => include_bytes!("../../../design/assets/skin/fader_cap@3x.png"),
             Self::KnobBody => include_bytes!("../../../design/assets/skin/knob_body@3x.png"),
+            Self::Buttons => include_bytes!("../../../design/assets/skin/buttons@3x.png"),
+            Self::Icons => include_bytes!("../../../design/assets/skin/icons@3x.png"),
         }
     }
 
@@ -298,6 +321,13 @@ pub struct Design {
     pub bevel_light: Colour,
     pub bevel_dark: Colour,
     pub select: Colour,
+    pub select_fill: Colour,
+    pub ok: Colour,
+    pub grid_bar: Colour,
+    pub grid_beat: Colour,
+    pub grid_sub: Colour,
+    pub grid_lane: Colour,
+    pub grid_bar_alt: Colour,
     pub text: Colour,
     pub text_secondary: Colour,
     pub text_muted: Colour,
@@ -370,6 +400,13 @@ impl Design {
             bevel_light: colour("color.bevel.light"),
             bevel_dark: colour("color.bevel.dark"),
             select: colour("color.select.base"),
+            select_fill: colour("color.select.fill"),
+            ok: colour("color.state.ok"),
+            grid_bar: colour("color.grid.bar"),
+            grid_beat: colour("color.grid.beat"),
+            grid_sub: colour("color.grid.sub"),
+            grid_lane: colour("color.grid.lane"),
+            grid_bar_alt: colour("color.grid.barAlt"),
             text: colour("color.text.primary"),
             text_secondary: colour("color.text.secondary"),
             text_muted: colour("color.text.muted"),
