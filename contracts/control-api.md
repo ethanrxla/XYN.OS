@@ -73,7 +73,9 @@ first frame is the applied response with the current revision and
 `result.sequence`. Later frames contain `{sequence, revision, type, payload}`.
 The framing limit is 1 MiB. Session sequences start at one. Subscribers may
 filter for `model`, `transport`, `history` and `project`. Resync markers are
-always delivered. Subscription is available on read-only projects.
+always delivered. Daemon shutdown sends the terminal `shutdown` marker
+regardless of the event filter. Subscription is available on read-only
+projects.
 
 The session keeps the last 1,024 events. A resume cursor is the last sequence
 the client consumed. A retained cursor replays subsequent events once before
@@ -689,3 +691,58 @@ transport bar uses the snapshot and acknowledged transport events.
 On resync the terminal opens a new event feed and reads the paged snapshot
 again. Model updates refresh the editors and preserve selected IDs when
 possible. Losing the control connection restores the terminal and exits.
+
+### Daemon
+
+`xynd` binds `$XDG_RUNTIME_DIR/xyn/control.sock` in a mode 0700 runtime
+directory with a mode 0600 socket. Its default project root is
+`~/XynOS/Projects`. `--projects ABSOLUTE-DIR` selects a different root.
+An adapter can call `xyn_daemon::run` with an engine and a `DaemonConfig`.
+The standalone binary runs the silent `NullEngine`. It acknowledges
+transport and model edits, and refuses audio recording and plug-in hosting
+with `UNSUPPORTED`. An existing plug-in instance can still be removed
+from the model.
+
+The default socket scope grants all four native capabilities. The host can
+set a narrower profile in `DaemonConfig`. A connection can narrow it
+further with the existing `session.restrict` handshake.
+
+The acceptor caps concurrent readers at 64, including subscriptions. Each
+reader applies the native three-second framing deadline and submits one
+decoded request at a time to the 16-entry control queue. Queue admission
+and per-request reply routing cost O(1) beyond O(frame bytes) framing
+and the command's normal dispatch cost. A full queue replies `BUSY`
+with the latest committed revision. The request did not execute and may
+be retried. The session and engine belong to one control thread. Readers
+write their own replies, and subscription writers keep the existing replay,
+queue and resync semantics without delaying edits.
+
+#### Daemon lifecycle
+
+`DaemonConfig::new` puts daemon state in `.xyn-daemon` under the project
+root. The project API reserves this path component. Hosts can set an
+absolute `journal_dir` in `DaemonConfig`. Its parent directory must exist.
+The daemon takes the writer lock in that directory and a listener lock in
+the runtime directory. Project journals retain their existing loose-file
+or bundle paths. Before binding, the daemon reopens the selected checkpoint
+in its remembered access mode and replays that project's journal. Restart
+retains the recovered revision. An unnamed project needs an explicit save
+to become the restart selection.
+
+An existing Unix socket is probed with a nonblocking connect. A live or
+saturated listener causes startup to exit as already running. An owned
+socket that refuses the connection can be reclaimed after an inode check.
+Regular files and symlinks at the socket path are refused.
+
+When `NOTIFY_SOCKET` is set, `xynd` sends `READY=1` after recovery and bind.
+With `WATCHDOG_USEC` enabled for this process, it sends `WATCHDOG=1` from
+the control thread at half that interval while able to dispatch. SIGTERM
+and SIGINT stop accepting clients while the in-flight request finishes.
+Queued requests can receive `BUSY`. The daemon sends `STOPPING=1`, saves a
+writable attached project at the same revision, clears its journal and ends
+subscriptions with a terminal `shutdown` event containing the final revision
+and a `null` payload.
+
+Exit code `0` indicates a clean shutdown or `--help`, `2` indicates an
+argument or daemon configuration error, and `3` indicates a live writer
+or listener. Other startup, recovery and shutdown errors exit `1`.

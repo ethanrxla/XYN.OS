@@ -1,5 +1,6 @@
 //! Sample-accurate, deterministic stereo rendering from a self-contained plan.
 
+pub mod compare;
 mod graph;
 mod instrument;
 mod processor;

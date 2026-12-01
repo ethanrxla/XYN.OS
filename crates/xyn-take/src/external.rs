@@ -48,12 +48,15 @@ pub struct TakeImport {
 }
 
 impl TakeImport {
-    /// O(argument bytes). The caller submits these commands in one transaction.
-    pub fn commands(&self) -> [serde_json::Value; 2] {
-        [
-            serde_json::json!({"command":"asset.register","args":self.asset}),
-            serde_json::json!({"command":"audioClip.place","args":self.clip}),
-        ]
+    /// Build the transaction against the registry at the caller's expected
+    /// revision. O(argument bytes) plus one registry lookup.
+    pub fn commands(&self, is_registered: impl FnOnce(&str) -> bool) -> Vec<serde_json::Value> {
+        let mut commands = Vec::with_capacity(2);
+        if !is_registered(&self.asset.sha256) {
+            commands.push(serde_json::json!({"command":"asset.register","args":self.asset}));
+        }
+        commands.push(serde_json::json!({"command":"audioClip.place","args":self.clip}));
+        commands
     }
 }
 
