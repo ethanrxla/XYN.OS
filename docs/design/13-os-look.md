@@ -68,8 +68,12 @@ actually do anything"):
 - **The playlist:** a row for each track in the mixer's order with the master last, the project's pattern and audio
   clips on a timeline of bars, a ruler that moves the playhead, and the playhead, which runs on at the tempo
   between reads. A press on an empty part of a row places a pattern there: the last one placed, or a new one-bar
-  pattern with a beat on each quarter if the project has none. The light in a row's header mutes the track, the
-  red dot arms it, the row under the tracks adds one. The wheel scrolls the rows, with Shift the bars.
+  pattern with a beat on each quarter if the project has none (the new pattern and its clip are one transaction,
+  so a refusal leaves nothing behind and Undo takes both back). **On Maolan this is refused for now:** its adapter
+  cannot place a pattern on the timeline yet, so the bar says so; the preview service places them. The grid
+  follows the project's opening meter (3/4, 6/8), and audio clips follow every tempo change. The light in a row's
+  header mutes the track, the red dot arms it, the row under the tracks adds one: an audio track, the kind Maolan
+  takes (it has no instrument tracks yet). The wheel scrolls the rows, with Shift the bars.
 - **The mixer:** the fader, arm and select as before; the light now mutes (`track.set` gained `muted`), and the
   column after the tracks adds one. Pan, stereo separation, invert phase, swap and the effects key still have no
   engine call (08, "What the engine cannot hold yet"): a press on one says so in the bar instead of doing nothing.

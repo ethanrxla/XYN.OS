@@ -1,12 +1,12 @@
 //! The playlist: one row for each track, in the mixer's order with the master last, and the project's clips on a
 //! timeline of bars, as `design/preview/layout.html` draws it. A pattern clip shows its steps or notes, an audio clip
-//! its file's name. The ruler over the rows moves the playhead; a press on an empty part of an instrument track's
-//! row places a pattern there (`Mixer::place`).
+//! its file's name. The ruler over the rows moves the playhead; a press on an empty part of a track's row
+//! places a pattern there (`Mixer::place`).
 //!
 //! Like [`crate::paint`], this turns state into plain shapes and says what a point is on, with no toolkit in it.
 
 use serde_json::Value;
-use xyn_protocol::TICKS_PER_BEAT;
+use xyn_protocol::{TICKS_PER_BEAT, TempoMap};
 
 use crate::mixer::{Kind, Mixer, Strip};
 use crate::paint::{Anchor, Colour, Design, Face, Rect, Shape};
@@ -71,9 +71,10 @@ impl Transport {
         self.position as f64 + run
     }
 
-    /// The playhead's place in bars and beats, counted from 1 as a DAW's counter shows it.
-    pub fn counter(ticks: f64, beats_per_bar: u32) -> String {
-        let beats = (ticks / f64::from(TICKS_PER_BEAT)).max(0.0) as u64;
+    /// The playhead's place in bars and beats, counted from 1 as a DAW's counter shows it, with beats of
+    /// `beat_ticks` (960 for a quarter, 480 for an eighth).
+    pub fn counter(ticks: f64, beats_per_bar: u32, beat_ticks: u32) -> String {
+        let beats = (ticks / f64::from(beat_ticks.max(1))).max(0.0) as u64;
         let per = u64::from(beats_per_bar.max(1));
         format!("{}.{}", beats / per + 1, beats % per + 1)
     }
@@ -86,7 +87,10 @@ pub struct Arrangement {
     pub rows: Vec<usize>,
     pub blocks: Vec<Block>,
     pub bars: u32,
+    /// The project's opening meter: beats in a bar, and ticks in a beat (the meter's denominator). Later meter
+    /// changes are not drawn yet.
     pub beats_per_bar: u32,
+    pub beat_ticks: u32,
 }
 
 impl Arrangement {
@@ -101,9 +105,13 @@ impl Arrangement {
         let beats_per_bar = project["tempoMap"][0]["numerator"]
             .as_u64()
             .map_or(4, |beats| beats.clamp(1, 32) as u32);
-        let micros = project["tempoMap"][0]["microsPerQuarter"]
-            .as_f64()
-            .unwrap_or(500_000.0);
+        let beat_ticks = project["tempoMap"][0]["denominator"]
+            .as_u64()
+            .filter(|unit| matches!(unit, 1 | 2 | 4 | 8 | 16 | 32))
+            .map_or(TICKS_PER_BEAT, |unit| TICKS_PER_BEAT * 4 / unit as u32);
+        // Audio clips sit at sample positions: their ticks follow every tempo change, as the session's do.
+        let tempo: TempoMap =
+            serde_json::from_value(project["tempoMap"].clone()).unwrap_or_default();
         let mut blocks = Vec::new();
         if let Some(clips) = project["clips"].as_object() {
             for clip in clips.values() {
@@ -133,19 +141,20 @@ impl Arrangement {
                     continue;
                 };
                 let asset = &project["assets"][clip["assetSha256"].as_str().unwrap_or_default()];
-                let rate = asset["sampleRate"].as_f64().unwrap_or(48_000.0).max(1.0);
-                let ticks = |samples: u64| {
-                    (samples as f64 / rate * 1_000_000.0 / micros * f64::from(TICKS_PER_BEAT))
-                        as u64
-                };
+                let (start, length) = audio_ticks(
+                    &tempo,
+                    asset["sampleRate"].as_u64().unwrap_or(48_000) as u32,
+                    clip["startSample"].as_u64().unwrap_or(0),
+                    clip["lengthSamples"].as_u64().unwrap_or(0),
+                );
                 let name = asset["path"]
                     .as_str()
                     .and_then(|path| path.rsplit('/').next())
                     .unwrap_or("Audio");
                 blocks.push(Block {
                     row,
-                    start: ticks(clip["startSample"].as_u64().unwrap_or(0)),
-                    length: ticks(clip["lengthSamples"].as_u64().unwrap_or(0)).max(1),
+                    start,
+                    length,
                     name: name.to_owned(),
                     marks: Vec::new(),
                     audio: true,
@@ -153,7 +162,7 @@ impl Arrangement {
             }
         }
         blocks.sort_by_key(|block| (block.row, block.start));
-        let bar = u64::from(TICKS_PER_BEAT * beats_per_bar);
+        let bar = u64::from(beat_ticks * beats_per_bar);
         let end = blocks
             .iter()
             .map(|block| block.start + block.length)
@@ -165,11 +174,13 @@ impl Arrangement {
             blocks,
             bars,
             beats_per_bar,
+            beat_ticks,
         }
     }
 
-    fn bar_ticks(&self) -> f64 {
-        f64::from(TICKS_PER_BEAT * self.beats_per_bar)
+    /// Ticks in one bar of the opening meter.
+    pub fn bar_ticks(&self) -> f64 {
+        f64::from(self.beat_ticks * self.beats_per_bar)
     }
 
     fn x_of(&self, ticks: f64) -> f32 {
@@ -185,22 +196,30 @@ impl Arrangement {
     }
 }
 
+/// Where an audio clip of `length` samples from `start` falls in ticks, through every tempo change: its start and
+/// its length (at least 1).
+fn audio_ticks(tempo: &TempoMap, rate: u32, start: u64, length: u64) -> (u64, u64) {
+    let ticks = |samples: u64| {
+        tempo
+            .sample_to_tick(samples, rate)
+            .map_or(u64::from(u32::MAX), u64::from)
+    };
+    let from = ticks(start);
+    (
+        from,
+        ticks(start.saturating_add(length))
+            .saturating_sub(from)
+            .max(1),
+    )
+}
+
 /// How long a pattern plays when nothing shortens it, and the marks of its steps and notes.
 fn pattern_marks(pattern: &Value) -> (u64, Vec<(f32, f32, f32)>) {
     let step = u64::from(TICKS_PER_BEAT / 4);
     let steps = pattern["steps"].as_array().map_or(&[][..], Vec::as_slice);
     let notes = pattern["notes"].as_array().map_or(&[][..], Vec::as_slice);
-    let note_end = notes
-        .iter()
-        .map(|note| {
-            note["startTick"].as_u64().unwrap_or(0) + note["lengthTicks"].as_u64().unwrap_or(0)
-        })
-        .max()
-        .unwrap_or(0);
-    let bar = u64::from(TICKS_PER_BEAT * 4);
-    let natural = (steps.len() as u64 * step)
-        .max(note_end.div_ceil(bar) * bar)
-        .max(step);
+    // As the session counts it: the steps alone, which the notes must fit in.
+    let natural = (steps.len() as u64 * step).max(step);
     let span = natural as f32;
     let mut marks = Vec::new();
     for (index, velocity) in steps.iter().enumerate() {
@@ -265,8 +284,8 @@ pub enum Spot {
     Light(usize),
     Arm(usize),
     Select(usize),
-    /// An empty part of a track's row, at this bar (from 0); by strip.
-    Place(usize, u32),
+    /// An empty part of a track's row, at the start tick of the bar pressed; by strip.
+    Place(usize, u64),
     /// A clip; by strip.
     Clip(usize),
     /// The row that adds a track.
@@ -308,7 +327,7 @@ impl Arrangement {
             }
             let ticks = f64::from(x + view.left - HEAD) / f64::from(BAR_WIDTH) * self.bar_ticks();
             // The ruler lands on beats.
-            let beat = f64::from(TICKS_PER_BEAT);
+            let beat = f64::from(self.beat_ticks);
             return Some(Spot::Seek(((ticks / beat).round() * beat).max(0.0) as u64));
         }
         let down = y - RULER + view.top;
@@ -338,7 +357,8 @@ impl Arrangement {
         if on_clip {
             return Some(Spot::Clip(strip));
         }
-        Some(Spot::Place(strip, (ticks / self.bar_ticks()) as u32))
+        let bar = (ticks / self.bar_ticks()).floor();
+        Some(Spot::Place(strip, (bar * self.bar_ticks()) as u64))
     }
 
     /// The playlist's shapes in the view's own coordinates, with the playhead at `playhead` ticks.
@@ -728,9 +748,39 @@ mod tests {
     }
 
     #[test]
+    fn audio_clips_follow_every_tempo_change() {
+        // 120 to a quarter for the first bar, then 60: three seconds in is a bar and a half of a bar at 60.
+        let tempo: TempoMap = serde_json::from_value(serde_json::json!([
+            {"tick": 0, "microsPerQuarter": 500_000, "numerator": 4, "denominator": 4},
+            {"tick": 3840, "microsPerQuarter": 1_000_000, "numerator": 4, "denominator": 4},
+        ]))
+        .unwrap();
+        assert_eq!(audio_ticks(&tempo, 48_000, 3 * 48_000, 48_000), (4800, 960));
+        // A clip across the change: one second at 120 (1920 ticks) and one at 60 (960).
+        assert_eq!(
+            audio_ticks(&tempo, 48_000, 48_000, 2 * 48_000),
+            (1920, 2880)
+        );
+    }
+
+    #[test]
+    fn a_pattern_lasts_its_steps() {
+        // Eight steps with one note in the second half: half a bar, as the session counts it.
+        let pattern = serde_json::json!({
+            "steps": [0, 0, 0, 0, 0, 0, 0, 0],
+            "notes": [{"startTick": 960, "lengthTicks": 240, "pitch": 60, "velocity": 100}],
+        });
+        let (natural, marks) = pattern_marks(&pattern);
+        assert_eq!(natural, 1920);
+        assert_eq!(marks, [(0.5, 0.625, 0.5)]);
+    }
+
+    #[test]
     fn the_counter_and_the_playhead_follow_the_tempo() {
-        assert_eq!(Transport::counter(0.0, 4), "1.1");
-        assert_eq!(Transport::counter(5.0 * 960.0, 4), "2.2");
+        assert_eq!(Transport::counter(0.0, 4, 960), "1.1");
+        assert_eq!(Transport::counter(5.0 * 960.0, 4, 960), "2.2");
+        // 6/8: six eighths to a bar.
+        assert_eq!(Transport::counter(7.0 * 480.0, 6, 480), "2.2");
         let playing = Transport {
             playing: true,
             recording: false,

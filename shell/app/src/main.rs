@@ -98,8 +98,8 @@ enum Message {
     Toggle,
     /// The ruler was pressed at this tick.
     Seek(u64),
-    /// An empty part of a track's row was pressed, at this bar: a pattern goes there.
-    Place(usize, u32),
+    /// An empty part of a track's row was pressed, in the bar that starts at this tick: a pattern goes there.
+    Place(usize, u64),
     /// Restarts the control service, when its engine stopped answering.
     RestartEngine,
     Undo,
@@ -295,9 +295,9 @@ impl Shell {
             Message::Toggle if self.transport.playing => self.mixer.stop(),
             Message::Toggle => self.mixer.play(),
             Message::Seek(tick) => self.mixer.seek(tick),
-            Message::Place(index, bar) => {
+            Message::Place(index, tick) => {
                 self.mixer.select(index);
-                self.mixer.place(index, bar)
+                self.mixer.place(index, tick)
             }
             Message::RestartEngine => {
                 // xynd opens the project it had again when it starts. systemctl waits for the restart, so it
@@ -451,7 +451,11 @@ impl Shell {
                 })
         };
         let playing = self.transport.playing;
-        let counter = Transport::counter(self.playhead(), self.arrangement.beats_per_bar);
+        let counter = Transport::counter(
+            self.playhead(),
+            self.arrangement.beats_per_bar,
+            self.arrangement.beat_ticks,
+        );
         let mut bar = row![
             key(
                 "Play".to_owned(),
@@ -844,7 +848,7 @@ impl canvas::Program<Message> for Playlist<'_> {
                     Spot::Light(index) => Message::Mute(index),
                     Spot::Arm(index) => Message::Arm(index),
                     Spot::Select(index) | Spot::Clip(index) => Message::Select(index),
-                    Spot::Place(index, bar) => Message::Place(index, bar),
+                    Spot::Place(index, tick) => Message::Place(index, tick),
                     Spot::Add => Message::AddTrack,
                 };
                 Some(canvas::Action::publish(message).and_capture())
@@ -1153,7 +1157,7 @@ mod tests {
         let middle = RULER + kick as f32 * ROW + ROW / 2.0;
         let sent = press_playlist(&mut shell, size, HEAD + 2.5 * BAR_WIDTH, middle);
         let index = shell.arrangement.rows[kick];
-        assert_eq!(sent, [Message::Place(index, 2)]);
+        assert_eq!(sent, [Message::Place(index, 2 * 3840)]);
         assert_eq!(shell.mixer.status(), "The session applied the last change");
         let blocks: Vec<_> = shell
             .arrangement

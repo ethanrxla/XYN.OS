@@ -207,11 +207,32 @@ impl Desk {
     /// Sends one command and returns the session's answer. A service that cannot be reached gives an answer
     /// that failed, with the reason.
     pub fn send(&mut self, command: &str, args: Value) -> Response {
-        self.send_at(command, args, None)
+        self.send_at(command, args, None, None)
+    }
+
+    /// Sends edits as one transaction: the session applies all of them or none, and Undo takes them back
+    /// together. `label` names the transaction in the session's history.
+    pub fn send_together(&mut self, label: &str, edits: &[(&str, Value)]) -> Response {
+        let commands: Vec<Value> = edits
+            .iter()
+            .map(|(command, args)| json!({"command": command, "args": args}))
+            .collect();
+        self.send_at(
+            "project.transaction",
+            json!({"commands": commands}),
+            None,
+            Some(label.to_owned()),
+        )
     }
 
     /// As [`Desk::send`], for a session still at `expected` (a page of a project that does not fit one answer).
-    fn send_at(&mut self, command: &str, args: Value, expected: Option<u64>) -> Response {
+    fn send_at(
+        &mut self,
+        command: &str,
+        args: Value,
+        expected: Option<u64>,
+        transaction: Option<String>,
+    ) -> Response {
         self.sent += 1;
         let request = Request {
             api_version: API_VERSION,
@@ -219,7 +240,7 @@ impl Desk {
             expected_revision: expected,
             command: command.to_owned(),
             args,
-            transaction_id: None,
+            transaction_id: transaction,
         };
         let answer = match &mut self.link {
             Link::Here(session) => session.dispatch(request),
@@ -303,7 +324,7 @@ impl Desk {
     }
 
     fn page(&mut self, args: Value, expected: Option<u64>) -> Result<Value, Error> {
-        let answer = self.send_at("project.get", args, expected);
+        let answer = self.send_at("project.get", args, expected, None);
         match (answer.status, answer.result, answer.error) {
             (Status::Applied, Some(result), _) => Ok(result),
             (_, _, Some(error)) => Err(error),

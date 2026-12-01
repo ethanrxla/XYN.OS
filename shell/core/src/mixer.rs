@@ -7,7 +7,7 @@
 //! the shell draws it from the mockup's demo project and nothing changes it.
 
 use serde_json::{Value, json};
-use xyn_protocol::{Error, ErrorCode, Status};
+use xyn_protocol::{Error, ErrorCode, Response, Status};
 
 use crate::desk::Desk;
 
@@ -550,7 +550,8 @@ impl Mixer {
         self.change(args)
     }
 
-    /// Makes a new instrument track, named after its place, and selects it.
+    /// Makes a new audio track, named after its place, and selects it. Audio, because it is the kind every engine
+    /// behind the service takes: Maolan has no instrument tracks yet.
     pub fn add_track(&mut self) -> Result<(), Refusal> {
         let id = new_id();
         let count = self
@@ -560,7 +561,7 @@ impl Mixer {
             .count();
         self.act(
             "track.create",
-            json!({"trackId": id, "name": format!("Track {}", count + 1), "kind": "instrument"}),
+            json!({"trackId": id, "name": format!("Track {}", count + 1), "kind": "audio"}),
         )?;
         if let Some(index) = self.index_of(&id) {
             self.selected = index;
@@ -580,9 +581,10 @@ impl Mixer {
         self.act("transport.seek", json!({"tick": tick}))
     }
 
-    /// Places a pattern on a track at a bar (counted from 0): the brush, the pattern last placed or made, or a new
-    /// one-bar pattern with a beat on each quarter if the project has none yet.
-    pub fn place(&mut self, index: usize, bar: u32) -> Result<(), Refusal> {
+    /// Places a pattern on a track at a tick: the brush, the pattern last placed or made, or a new one-bar pattern
+    /// with a beat on each quarter if the project has none yet. A new pattern and its clip go in one transaction,
+    /// so a refused clip leaves no pattern behind and Undo takes both back.
+    pub fn place(&mut self, index: usize, tick: u64) -> Result<(), Refusal> {
         let track = self.id(index)?.to_owned();
         let patterns = self.project["patterns"].as_object();
         let brush = self
@@ -590,30 +592,31 @@ impl Mixer {
             .clone()
             .filter(|id| patterns.is_some_and(|patterns| patterns.contains_key(id)))
             .or_else(|| patterns.and_then(|patterns| patterns.keys().next_back().cloned()));
-        let pattern = match brush {
-            Some(pattern) => pattern,
-            None => {
-                let pattern = new_id();
-                let count = patterns.map_or(0, serde_json::Map::len);
-                self.act(
-                    "pattern.create",
-                    json!({"patternId": pattern, "name": format!("Pattern {}", count + 1), "lengthSteps": 16}),
-                )?;
-                let beat: Vec<u8> = (0..16)
-                    .map(|step| if step % 4 == 0 { 100 } else { 0 })
-                    .collect();
-                self.act(
-                    "pattern.setSteps",
-                    json!({"patternId": pattern, "steps": beat}),
-                )?;
-                pattern
-            }
-        };
-        self.brush = Some(pattern.clone());
-        self.act(
-            "clip.place",
-            json!({"clipId": new_id(), "trackId": track, "patternId": pattern, "bar": bar}),
-        )
+        let clip = |pattern: &str| json!({"clipId": new_id(), "trackId": track, "patternId": pattern, "startTick": tick});
+        if let Some(pattern) = brush {
+            let args = clip(&pattern);
+            self.brush = Some(pattern);
+            return self.act("clip.place", args);
+        }
+        let pattern = new_id();
+        let count = patterns.map_or(0, serde_json::Map::len);
+        let beat: Vec<u8> = (0..16)
+            .map(|step| if step % 4 == 0 { 100 } else { 0 })
+            .collect();
+        let edits = [
+            (
+                "pattern.create",
+                json!({"patternId": pattern, "name": format!("Pattern {}", count + 1), "lengthSteps": 16}),
+            ),
+            (
+                "pattern.setSteps",
+                json!({"patternId": pattern, "steps": beat}),
+            ),
+            ("clip.place", clip(&pattern)),
+        ];
+        self.act_together("shell-place", &edits)?;
+        self.brush = Some(pattern);
+        Ok(())
     }
 
     /// Takes back the last step, as the session counts steps.
@@ -648,6 +651,18 @@ impl Mixer {
     fn act(&mut self, command: &str, args: Value) -> Result<(), Refusal> {
         self.told = None;
         let answer = self.desk.send(command, args);
+        self.take(answer)
+    }
+
+    /// As [`Mixer::act`], for edits the session applies all together or not at all.
+    fn act_together(&mut self, label: &str, edits: &[(&str, Value)]) -> Result<(), Refusal> {
+        self.told = None;
+        let answer = self.desk.send_together(label, edits);
+        self.take(answer)
+    }
+
+    /// Takes in the session's answer to a change: the project read again, or the refusal for the bar.
+    fn take(&mut self, answer: Response) -> Result<(), Refusal> {
         match (answer.status, answer.error) {
             (Status::Applied, _) => {
                 self.refused = None;
@@ -835,6 +850,77 @@ mod tests {
         assert_eq!(mixer.status(), "Restarting the engine…");
         mixer.toggle_mute(2).unwrap();
         assert_eq!(mixer.status(), "The session applied the last change");
+    }
+
+    fn patterns_and_clips(mixer: &Mixer) -> (usize, usize) {
+        let count = |key: &str| {
+            mixer.project()[key]
+                .as_object()
+                .map_or(0, serde_json::Map::len)
+        };
+        (count("patterns"), count("clips"))
+    }
+
+    #[test]
+    fn a_new_pattern_and_its_clip_are_one_step_and_a_refused_clip_leaves_nothing() {
+        let mut mixer = Mixer::demo();
+        let kick = 2;
+        assert_eq!(patterns_and_clips(&mixer), (0, 0));
+        // Past the end of the timeline: the clip is refused, and the pattern made for it with it.
+        assert!(mixer.place(kick, u64::MAX).is_err());
+        assert_eq!(patterns_and_clips(&mixer), (0, 0));
+        assert_eq!(mixer.brush, None);
+        mixer.place(kick, 3840).unwrap();
+        assert_eq!(patterns_and_clips(&mixer), (1, 1));
+        mixer.undo().unwrap();
+        assert_eq!(
+            patterns_and_clips(&mixer),
+            (0, 0),
+            "one undo takes both back"
+        );
+    }
+
+    #[test]
+    fn a_new_track_is_an_audio_track() {
+        let mut mixer = Mixer::demo();
+        mixer.add_track().unwrap();
+        let id = &mixer.strips()[mixer.selected()].id;
+        assert_eq!(mixer.project()["tracks"][id]["kind"], "audio");
+        assert_eq!(mixer.strips()[mixer.selected()].held.name, "Track 12");
+    }
+
+    #[test]
+    fn a_press_in_three_four_places_the_clip_where_the_bar_is_drawn() {
+        use crate::playlist::{Arrangement, BAR_WIDTH, HEAD, ROW, RULER, Spot, View};
+        let mut mixer = Mixer::demo();
+        mixer
+            .act(
+                "tempoMap.set",
+                json!({"points": [{"tick": 0, "microsPerQuarter": 500_000, "numerator": 3, "denominator": 4}]}),
+            )
+            .unwrap();
+        let arrangement = Arrangement::of(&mixer);
+        assert_eq!(arrangement.bar_ticks(), 2880.0);
+        let view = View {
+            width: 1200.0,
+            height: 600.0,
+            ..View::default()
+        };
+        let y = RULER + ROW / 2.0;
+        let Some(Spot::Place(strip, tick)) =
+            arrangement.spot(&mixer, view, HEAD + 1.5 * BAR_WIDTH, y)
+        else {
+            panic!("an empty part of the first row");
+        };
+        assert_eq!(tick, 2880);
+        mixer.place(strip, tick).unwrap();
+        let clips = mixer.project()["clips"].as_object().unwrap();
+        let starts: Vec<_> = clips
+            .values()
+            .map(|clip| clip["startTick"].clone())
+            .collect();
+        assert_eq!(starts, [json!(2880)]);
+        assert_eq!(Arrangement::of(&mixer).blocks[0].start, 2880);
     }
 
     #[test]
