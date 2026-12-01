@@ -390,3 +390,13 @@ Stopped at the end of block E3, before block F.
   adapter validation are pending with Claude. Revert the implementation
   and keep a schema 13 checkpoint and matching sidecars for rollback.
   Block O is complete. Stopped before Block P.
+
+### Block P review fixes (32b–36a)
+
+Implementation `abba366` on `codex/c2-meter-stream` after merging main.
+Startup can serve a recovered checkpoint with its graph offline. Engine
+restart emits a transport reset and preview observes the health gate.
+Render scratch is private and project-local. MIDI lanes, range limits and
+render request sizes have regression coverage. Mixer tool schemas, bus
+latency and muted-solo stem traversal use the corrected rules. Formatting,
+workspace Clippy and the changed crates' library tests passed.
