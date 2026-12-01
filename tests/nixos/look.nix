@@ -77,7 +77,7 @@ pkgs.testers.runNixOSTest {
     with subtest("the login screen is XynOS's"):
         machine.wait_for_unit("display-manager.service")
         machine.wait_until_succeeds("pgrep -f sddm-greeter", timeout=120)
-        machine.succeed("grep -rqx 'Current=xyn' /etc/sddm.conf.d")
+        machine.succeed("grep -qx 'Current=xyn' /etc/sddm.conf.d/00-nixos.conf")
         time.sleep(10)
         machine.screenshot("login")
 
