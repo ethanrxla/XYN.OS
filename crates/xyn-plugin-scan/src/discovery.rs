@@ -1,7 +1,7 @@
 //! Bounded Linux bundle discovery using directory-relative, no-follow opens.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     ffi::OsStr,
     fs::File,
     io::{self, Read, Write},
@@ -53,7 +53,7 @@ pub struct Candidate {
 #[derive(Debug)]
 pub struct DiscoveryReport {
     pub candidates: Vec<Candidate>,
-    /// Canonical VST3 bundle paths omitted because a size limit was exceeded.
+    /// Canonical bundle paths omitted because a size limit was exceeded.
     pub oversized_bundles: Vec<PathBuf>,
 }
 
@@ -74,6 +74,7 @@ struct Walker {
     entries: usize,
     found: Vec<Candidate>,
     bundles: HashMap<PathBuf, Option<BundleContents>>,
+    store: Option<PathBuf>,
 }
 
 fn io_error(path: &Path, error: impl Into<io::Error>) -> Error {
@@ -100,27 +101,65 @@ pub fn discover(roots: &[PathBuf], limits: Limits) -> Result<Vec<Candidate>, Err
 }
 
 /// O(visited entries + bytes hashed + results log results). Depth counts path
-/// components below a root. Discovery caps VST3 bundles at 512 MiB because
+/// components below a root. Discovery caps bundles at 512 MiB because
 /// a larger bundle cannot be staged by the scanner. Returns other candidates
 /// alongside sorted oversized bundle paths.
 pub fn discover_with_report(roots: &[PathBuf], limits: Limits) -> Result<DiscoveryReport, Error> {
+    discover_roots(roots, limits, None, false)
+}
+
+/// Discover in root precedence order. Follow links to canonical plug-in
+/// files or directories under the configured Nix store. Bundle contents
+/// still use descriptor-relative no-follow inspection. O(visited entries
+/// + bytes hashed + results log results), within the same discovery limits.
+pub fn discover_installation(
+    paths: &crate::paths::SearchPaths,
+    limits: Limits,
+) -> Result<DiscoveryReport, Error> {
+    discover_roots(paths.roots(), limits, paths.store(), true)
+}
+
+fn discover_roots(
+    roots: &[PathBuf],
+    limits: Limits,
+    store: Option<&Path>,
+    ordered: bool,
+) -> Result<DiscoveryReport, Error> {
     let mut walker = Walker {
         limits,
         entries: 0,
         found: Vec::new(),
         bundles: HashMap::new(),
+        store: store.map(Path::to_owned),
     };
     for root in roots {
-        let fd = open(root, DIR_FLAGS, Mode::empty()).map_err(|error| io_error(root, error))?;
-        let canonical = std::fs::canonicalize(root).map_err(|error| io_error(root, error))?;
+        let fd = if ordered {
+            open_directory(root).map_err(|error| io_error(root, error))?
+        } else {
+            open(root, DIR_FLAGS, Mode::empty()).map_err(|error| io_error(root, error))?
+        };
+        let canonical = if ordered {
+            root.clone()
+        } else {
+            std::fs::canonicalize(root).map_err(|error| io_error(root, error))?
+        };
+        let start = walker.found.len();
         if canonical.extension() == Some(OsStr::new("vst3")) {
             walker.walk(fd, &canonical, 0, Some((&canonical, 0)))?;
+        } else if canonical.extension() == Some(OsStr::new("lv2")) {
+            walker.lv2(canonical)?;
         } else {
             walker.walk(fd, &canonical, 0, None)?;
         }
+        if ordered {
+            walker.found[start..].sort_by(|a, b| a.path.cmp(&b.path));
+        }
     }
-    walker.found.sort_by(|a, b| a.path.cmp(&b.path));
-    walker.found.dedup_by(|a, b| a.path == b.path);
+    if !ordered {
+        walker.found.sort_by(|a, b| a.path.cmp(&b.path));
+    }
+    let mut seen = BTreeSet::new();
+    walker.found.retain(|item| seen.insert(item.path.clone()));
     let mut oversized_bundles: Vec<_> = walker
         .bundles
         .into_iter()
@@ -134,6 +173,64 @@ pub fn discover_with_report(roots: &[PathBuf], limits: Limits) -> Result<Discove
 }
 
 impl Walker {
+    fn lv2(&mut self, path: PathBuf) -> Result<(), Error> {
+        if self.bundles.contains_key(&path) {
+            return Ok(());
+        }
+        let contents = match inspect(
+            &path,
+            self.limits,
+            None,
+            false,
+            Some(MAX_SCANNABLE_BUNDLE_BYTES),
+        ) {
+            Ok(contents) => Some(contents),
+            Err(Error::TooLarge(_)) => None,
+            Err(error) => return Err(error),
+        };
+        if let Some(contents) = &contents {
+            self.found.push(Candidate {
+                bundle: Some(path.clone()),
+                path: path.clone(),
+                format: Format::Lv2,
+                hash: contents.hash,
+                moduleinfo: None,
+            });
+        }
+        self.bundles.insert(path, contents);
+        Ok(())
+    }
+
+    fn store_target(&self, path: &Path) -> Result<Option<PathBuf>, Error> {
+        let Some(store) = &self.store else {
+            return Ok(None);
+        };
+        match std::fs::canonicalize(path) {
+            Ok(real) if real != *store && real.starts_with(store) => Ok(Some(real)),
+            Ok(_) => Ok(None),
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ELOOP) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(io_error(path, error)),
+        }
+    }
+
+    fn clap(&mut self, fd: impl AsFd, name: &OsStr, path: PathBuf) -> Result<(), Error> {
+        let module = read_regular(fd, name, &path)?;
+        let (hash, _) = hash_file(module, &path, self.limits.max_file_bytes, None, |_| {})?;
+        self.found.push(Candidate {
+            path,
+            bundle: None,
+            format: Format::Clap,
+            hash: Sha256::digest(hash).into(),
+            moduleinfo: None,
+        });
+        Ok(())
+    }
+
     fn walk(
         &mut self,
         root: OwnedFd,
@@ -176,14 +273,44 @@ impl Walker {
             } else {
                 kind
             };
+            let entry_depth = *depth + 1;
             if kind == FileType::Symlink {
+                if bundle.is_some() {
+                    continue;
+                }
+                let Some(real) = self.store_target(&path)? else {
+                    continue;
+                };
+                if entry_depth > self.limits.max_depth {
+                    return Err(Error::Depth(path));
+                }
+                let metadata = std::fs::symlink_metadata(&real).map_err(|e| io_error(&real, e))?;
+                if metadata.is_dir() && !stack.iter().any(|entry| entry.0 == real) {
+                    if real.extension() == Some(OsStr::new("lv2")) {
+                        self.lv2(real)?;
+                    } else {
+                        let directory = open_directory(&real).map_err(|e| io_error(&real, e))?;
+                        let bundle = (real.extension() == Some(OsStr::new("vst3")))
+                            .then(|| (real.clone(), entry_depth));
+                        let child = Dir::new(directory).map_err(|e| io_error(&real, e))?;
+                        stack.push((real, entry_depth, bundle, child));
+                    }
+                } else if metadata.is_file() && real.extension() == Some(OsStr::new("clap")) {
+                    let directory = open_directory(real.parent().expect("absolute target"))
+                        .map_err(|e| io_error(&real, e))?;
+                    let name = real.file_name().expect("file target").to_owned();
+                    self.clap(directory, &name, real)?;
+                }
                 continue;
             }
-            let entry_depth = *depth + 1;
             if entry_depth > self.limits.max_depth {
                 return Err(Error::Depth(path));
             }
             if kind == FileType::Directory {
+                if bundle.is_none() && path.extension() == Some(OsStr::new("lv2")) {
+                    self.lv2(path)?;
+                    continue;
+                }
                 let next_bundle = if path.extension() == Some(OsStr::new("vst3")) {
                     Some((path.clone(), entry_depth))
                 } else {
@@ -348,7 +475,9 @@ fn inspect(
     let mut total_bytes = 0u64;
     let mut standard_info = None;
     let mut legacy_info = None;
+    let is_lv2 = path.extension() == Some(OsStr::new("lv2"));
     let mut linux_module = false;
+    let mut lv2_manifest = false;
     while let Some((parent, depth, dir)) = stack.last_mut() {
         let Some(entry) = dir.next() else {
             stack.pop();
@@ -409,8 +538,14 @@ fn inspect(
                 });
                 let mut prefix = Vec::new();
                 let slot = match relative.to_str() {
-                    Some("Contents/Resources/moduleinfo.json") => Some(&mut standard_info),
-                    Some("Contents/moduleinfo.json") => Some(&mut legacy_info),
+                    Some("manifest.ttl") if is_lv2 => {
+                        lv2_manifest = true;
+                        None
+                    }
+                    Some("Contents/Resources/moduleinfo.json") if !is_lv2 => {
+                        Some(&mut standard_info)
+                    }
+                    Some("Contents/moduleinfo.json") if !is_lv2 => Some(&mut legacy_info),
                     _ => None,
                 };
                 let prefix_limit = limits.max_moduleinfo_bytes.saturating_add(1);
@@ -436,7 +571,7 @@ fn inspect(
             _ => return Err(Error::UnsafeEntry(full)),
         }
     }
-    if !linux_module {
+    if if is_lv2 { !lv2_manifest } else { !linux_module } {
         return Err(Error::IncompleteBundle(path.to_owned()));
     }
     let moduleinfo = standard_info
@@ -450,7 +585,11 @@ fn inspect(
         .transpose()?;
     tree.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     let mut digest = Sha256::new();
-    digest.update(b"xyn-vst3-bundle-1");
+    if is_lv2 {
+        digest.update(b"xyn-lv2-bundle-1");
+    } else {
+        digest.update(b"xyn-vst3-bundle-1");
+    }
     for (relative, contents) in tree {
         let path = relative.as_os_str().as_bytes();
         digest.update((path.len() as u64).to_le_bytes());
@@ -515,7 +654,7 @@ pub(crate) fn stage(
         .ok_or_else(|| Error::UnsafeEntry(path.into()))?;
     if let Some(bundle) = path
         .ancestors()
-        .find(|p| p.extension() == Some(OsStr::new("vst3")))
+        .find(|p| matches!(p.extension().and_then(OsStr::to_str), Some("vst3" | "lv2")))
     {
         let staged = destination.join(
             bundle
