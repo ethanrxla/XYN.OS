@@ -29,7 +29,7 @@ releases on crates.io on 1 Dec 2026: `maolan-engine 0.4.29` (git `ccf60d7`) and 
 
 Checks run on 1 Dec 2026 on the patched trees, rustc 1.99.1, debug builds (Maolan's `AGENTS.md` routine):
 
-- engine with A and B, features `audio,midi,plugins`: `cargo fmt --check` clean; `cargo test` 527 passed, 1 ignored;
+- engine with A and B, features `audio,midi,plugins`: `cargo fmt --check` clean; `cargo test` 528 passed, 1 ignored;
   `cargo clippy --all-targets` has no warnings from the patches. One warning remains in untouched
   `src/midi/mtc.rs` (`manual_is_multiple_of`), present on stock 0.4.29 with this clippy.
 - plugin-host with C: `cargo fmt --check` clean, 31 tests pass, `cargo clippy --all-targets` clean (needs libX11 to
