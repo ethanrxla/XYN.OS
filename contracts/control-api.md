@@ -843,3 +843,31 @@ Schema 13 stores the non-default settings. Schema 12 opens with the
 prior signal and routing defaults, wet mix at one, and neutral strip
 controls. These settings use the ordinary transaction, journal, history
 and model-event paths. Gain gestures remain gain-only.
+
+#### Meter subscriptions
+
+Opt in with `events.subscribe` using `kinds: ["meters"]` or combine
+`meters` with reliable event kinds. Set `metersHz` to 1–60 (default 30).
+A `meters` payload contains a `tracks` object keyed by track or bus ID.
+Each value has the slot-local `sequence`, `tap`, `channelCount` and a
+`channels` array with linear `samplePeak`, `rms`, `truePeak` and
+`clipCount`. A new frame replaces the full prior view. A cleared slot
+drops out of that view. Use reliable frames alone to advance
+`fromSequence`. A meter frame's envelope sequence records the reliable
+cursor as of sampling.
+
+The daemon polls active meter slots no more often than every 8 ms on the
+control thread. All readers share one overwrite snapshot, outside the
+reliable queues and replay history. Each reader checks its own rate and
+socket writability before taking the latest snapshot. A slow reader can
+skip readings and the publisher uses nonblocking admission.
+
+Adapters hand off the single consumer with `EngineControl::meter_bus`
+and return one committed ID per occupied slot from `meter_track`. Prepare
+the bus with capacity for the project's track limit (128). Clear a slot
+when removing or reassigning a track, switching projects or changing
+the tap, and pass the clear sequence as `MeterTrack::after_sequence`.
+The audio producer stays in the adapter. An adapter using the default
+methods has no meter source. `track.set` accepts `meterTap: "preFader"`
+or `"postFader"`. Schema 14 persists it and older checkpoints default
+to post-fader.

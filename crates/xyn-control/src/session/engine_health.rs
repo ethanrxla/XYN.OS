@@ -91,6 +91,7 @@ impl<E: EngineControl> Session<E> {
         }
         self.launches = Default::default();
         self.transport = None;
+        self.refresh_meter_bus();
         let restored = self.engine.restore_open_project(&snapshot);
         self.restart_restore_error = restored.as_ref().err().map(|err| {
             let reason = &err.message;

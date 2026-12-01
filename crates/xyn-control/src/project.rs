@@ -6,6 +6,7 @@ mod markers;
 mod mixer;
 mod mixer_fields;
 use mixer_fields::*;
+use xyn_protocol::MeterTap;
 pub(crate) mod render;
 mod scenes;
 mod timeline;
@@ -85,6 +86,8 @@ struct Track {
     stereo_separation: f32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     fx_off: bool,
+    #[serde(default, skip_serializing_if = "MeterTap::is_default")]
+    meter_tap: MeterTap,
     effects: BTreeMap<String, Effect>,
     effect_chain: Vec<String>,
 }
@@ -191,6 +194,11 @@ fn require_space(count: usize, limit: usize) -> Result<(), Error> {
 }
 
 impl Project {
+    /// O(log tracks). Absent IDs cannot receive meter readings.
+    pub(crate) fn track_meter_tap(&self, id: &str) -> Option<MeterTap> {
+        self.tracks.get(id).map(|track| track.meter_tap)
+    }
+
     /// O(tracks) to find the validated project's single master.
     pub(crate) fn master_track_id(&self) -> &str {
         self.tracks
@@ -750,6 +758,7 @@ impl Track {
             swap_lr: false,
             stereo_separation: 0.0,
             fx_off: false,
+            meter_tap: MeterTap::PostFader,
             effects: BTreeMap::new(),
             effect_chain: Vec::new(),
         }

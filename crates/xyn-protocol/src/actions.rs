@@ -89,8 +89,9 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             "Subscribe to acknowledged session changes",
             json!({
                 "fromSequence":{"type":"integer","minimum":0},
-                "kinds":{"type":"array","uniqueItems":true,"maxItems":6,
-                         "items":{"enum":["model","transport","history","project","engine","render"]}}
+                "kinds":{"type":"array","uniqueItems":true,"maxItems":7,
+                         "items":{"enum":["model","transport","history","project","engine","render","meters"]}},
+                "metersHz":{"type":"integer","minimum":1,"maximum":60}
             }),
             json!([]),
         ),
@@ -447,7 +448,8 @@ pub fn action(route: &str) -> Option<Action<'_>> {
                 "rowHeight":{"type":"integer","minimum":20,"maximum":512},"folded":{"type":"boolean"},
                 "busKind":{"enum":["bus","return"]},"mainOutput":{"anyOf":[id,{"const":"master"}]},
                 "phaseInvert":{"type":"boolean"},"swapLR":{"type":"boolean"},
-                "stereoSeparation":{"type":"number","minimum":-1,"maximum":1},"fxOff":{"type":"boolean"}}),
+                "stereoSeparation":{"type":"number","minimum":-1,"maximum":1},"fxOff":{"type":"boolean"},
+                "meterTap":{"enum":["preFader","postFader"]}}),
             json!(["trackId"]),
         ),
         "fx.add" => (

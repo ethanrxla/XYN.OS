@@ -10,6 +10,7 @@ pub enum EventKind {
     Project,
     Engine,
     Render,
+    Meters,
     Resync,
     Shutdown,
 }
@@ -19,6 +20,8 @@ pub enum EventKind {
 pub struct Subscribe {
     pub from_sequence: Option<u64>,
     pub kinds: Option<Vec<EventKind>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meters_hz: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

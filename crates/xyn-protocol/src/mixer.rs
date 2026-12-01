@@ -29,6 +29,20 @@ impl InputMonitor {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MeterTap {
+    PreFader,
+    #[default]
+    PostFader,
+}
+
+impl MeterTap {
+    pub fn is_default(&self) -> bool {
+        *self == Self::PostFader
+    }
+}
+
 pub(crate) fn nullable_field<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<T>>, D::Error> {

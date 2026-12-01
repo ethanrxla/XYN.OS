@@ -1,6 +1,8 @@
 mod bundle;
 mod engine_health;
 mod launch;
+mod meters;
+pub use meters::MeterTrack;
 mod render;
 
 use std::collections::VecDeque;
@@ -44,6 +46,20 @@ pub trait EngineControl {
     /// Start a clean engine so the session can restore the current project.
     fn restart(&mut self) -> Result<(), Error> {
         Err(error(ErrorCode::Unsupported, "engine restart unavailable"))
+    }
+
+    /// Supply the single consumer prepared with the adapter's meter bus.
+    /// The session takes it on startup and asks for a replacement after
+    /// restart. Returning None preserves an existing consumer at restart.
+    fn meter_bus(&mut self) -> Option<xyn_meter::MeterConsumer> {
+        None
+    }
+
+    /// Resolve an audio-side slot to the current stable track or bus ID.
+    /// Clear before reassigning a slot or changing its tap, and report the
+    /// clear sequence so in-flight old samples cannot be relabelled.
+    fn meter_track(&self, _slot: usize) -> Option<MeterTrack<'_>> {
+        None
     }
 
     /// Validate engine-specific capabilities (including plugin parameters and bus/channel counts)
@@ -152,12 +168,14 @@ pub struct Session<E> {
     events: Events,
     launches: launch::LaunchSchedule,
     render_jobs: render::RenderJobs,
+    meters: meters::Meters,
     bundle_origin: Option<String>,
 }
 
 impl<E: EngineControl> Session<E> {
     pub fn new(mut engine: E) -> Self {
         let engine_status = engine_health::bounded_status(engine.status());
+        let meters = meters::Meters::new(engine.meter_bus());
         Self {
             engine,
             engine_status,
@@ -174,6 +192,7 @@ impl<E: EngineControl> Session<E> {
             events: Events::default(),
             launches: launch::LaunchSchedule::default(),
             render_jobs: Default::default(),
+            meters,
             bundle_origin: None,
         }
     }
@@ -595,6 +614,7 @@ impl<E: EngineControl> Session<E> {
             self.bundle_origin = None;
             self.history = History::default();
             self.revision = next;
+            self.reset_meters();
             self.events
                 .opened(next, serde_json::json!({"command":"project.new"}));
             return Ok(None);
@@ -777,6 +797,7 @@ impl<E: EngineControl> Session<E> {
                 session.history = History::default();
                 session.revision = next.max(journal.revision());
                 active.journal = Some(journal);
+                session.reset_meters();
                 session.events.opened(session.revision, serde_json::json!({
                     "command":"project.open", "readOnly":active.read_only, "recoveredEdits":count
                 }));

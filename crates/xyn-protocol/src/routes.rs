@@ -344,6 +344,8 @@ pub struct TrackSet {
     pub stereo_separation: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fx_off: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meter_tap: Option<crate::MeterTap>,
 }
 
 impl TrackSet {
@@ -362,6 +364,7 @@ impl TrackSet {
             || self.swap_lr.is_some()
             || self.stereo_separation.is_some()
             || self.fx_off.is_some()
+            || self.meter_tap.is_some()
     }
 }
 

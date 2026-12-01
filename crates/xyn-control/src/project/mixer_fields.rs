@@ -137,6 +137,9 @@ impl Track {
         if let Some(off) = args.fx_off {
             self.fx_off = off;
         }
+        if let Some(tap) = args.meter_tap {
+            self.meter_tap = tap;
+        }
         Ok(())
     }
 
@@ -160,6 +163,7 @@ impl Track {
             swap_lr: Some(self.swap_lr),
             stereo_separation: Some(self.stereo_separation),
             fx_off: Some(self.fx_off),
+            meter_tap: Some(self.meter_tap),
             ..TrackSet::default()
         }
     }

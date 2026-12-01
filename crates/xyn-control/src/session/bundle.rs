@@ -109,6 +109,7 @@ impl<E: EngineControl> Session<E> {
         self.history = History::default();
         self.launches = super::launch::LaunchSchedule::default();
         self.revision = next;
+        self.reset_meters();
         self.events
             .opened(next, json!({"command":"project.snapshot.restore"}));
         Ok(Some(

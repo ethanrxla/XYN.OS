@@ -216,11 +216,14 @@ fn run_until<E: EngineControl>(
             notify.ping_if_due();
             session.poll_engine();
             session.poll_render();
+            let idle = session
+                .poll_meters()
+                .map_or(POLL_INTERVAL, |time| time.min(POLL_INTERVAL));
             if let Ok(Dispatch {
                 request,
                 capabilities,
                 reply,
-            }) = pending.recv_timeout(notify.wait(POLL_INTERVAL))
+            }) = pending.recv_timeout(notify.wait(idle))
             {
                 if !keep_running() {
                     break;

@@ -13,4 +13,4 @@ mod session;
 pub mod storage;
 pub mod unix;
 
-pub use session::{EngineControl, Session};
+pub use session::{EngineControl, MeterTrack, Session};

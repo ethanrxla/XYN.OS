@@ -515,6 +515,222 @@ fn schema_twelve_projects_keep_neutral_mixer_defaults() {
     );
     assert_eq!(upgraded.status, Status::Applied);
     let v13: Value = serde_json::from_slice(&fs::read(root.join("Legacy.json")).unwrap()).unwrap();
-    assert_eq!(v13["schemaVersion"], 13);
+    assert_eq!(v13["schemaVersion"], 14);
     assert_eq!(v13["project"], v12["project"]);
+}
+
+struct MeterEngine {
+    consumer: Option<xyn_meter::MeterConsumer>,
+}
+
+impl EngineControl for MeterEngine {
+    fn apply(&mut self, _: &Command) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn restore_project(&mut self, _: &Value) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn meter_bus(&mut self) -> Option<xyn_meter::MeterConsumer> {
+        self.consumer.take()
+    }
+
+    fn meter_track(&self, slot: usize) -> Option<xyn_control::MeterTrack<'_>> {
+        let track_id = *[TRACK, OTHER].get(slot)?;
+        Some(xyn_control::MeterTrack {
+            track_id,
+            after_sequence: 0,
+        })
+    }
+}
+
+#[test]
+fn meter_topics_are_rate_limited_coalesced_and_keep_control_responsive() {
+    const LAST: u64 = 220;
+    let (mut producer, consumer) = xyn_meter::MeterBus::prepare(2, 1, 48_000).unwrap();
+    let server = Server::start(
+        MeterEngine {
+            consumer: Some(consumer),
+        },
+        Capabilities::full(),
+    );
+    let socket = &server.socket;
+    let apply = |id, route, args| {
+        let response = request(socket, id, route, args);
+        assert_eq!(response.status, Status::Applied, "{response:?}");
+        response
+    };
+    apply(
+        "track",
+        "track.create",
+        json!({"trackId":TRACK,"name":"Metered"}),
+    );
+    apply(
+        "bus",
+        "bus.create",
+        json!({"trackId":OTHER,"name":"Metered bus"}),
+    );
+    apply(
+        "tap",
+        "track.set",
+        json!({"trackId":TRACK,"meterTap":"preFader"}),
+    );
+    let refused = request(
+        socket,
+        "too-fast",
+        "events.subscribe",
+        json!({"kinds":["meters"],"metersHz":61}),
+    );
+    assert_eq!(refused.error.unwrap().code, ErrorCode::InvalidArgument);
+
+    let open = |hertz| {
+        let (_, reader) = subscribe(
+            socket,
+            &tool_request(
+                format!("meter-{hertz}"),
+                "events.subscribe".into(),
+                json!({"kinds":["meters"],"metersHz":hertz}),
+                None,
+            ),
+        )
+        .unwrap();
+        reader.unwrap()
+    };
+    let slow = open(10);
+    let fast = open(60);
+    let (reports, snapshots) = mpsc::channel();
+    let readers = [slow, fast]
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut reader)| {
+            let reports = reports.clone();
+            let cancel = reader.cancellation().unwrap();
+            let thread = thread::spawn(move || {
+                while let Ok(Some(event)) = reader.read_event() {
+                    assert_eq!(event.kind, EventKind::Meters);
+                    let track = &event.payload["tracks"][TRACK];
+                    let bus = &event.payload["tracks"][OTHER];
+                    assert_eq!(track["tap"], "preFader");
+                    if bus.is_object() {
+                        assert_eq!(bus["tap"], "postFader");
+                    }
+                    let sequence = track["sequence"].as_u64().unwrap();
+                    reports
+                        .send((
+                            index,
+                            sequence,
+                            track["channels"][0]["samplePeak"].as_f64().unwrap(),
+                        ))
+                        .unwrap();
+                    if sequence == LAST {
+                        return;
+                    }
+                }
+            });
+            (cancel, thread)
+        })
+        .collect::<Vec<_>>();
+    drop(reports);
+    let audio = thread::spawn(move || {
+        for n in 1..=LAST {
+            let sample = (n as f32) / 512.0;
+            producer.push(0, &[&[sample; 128]]).unwrap();
+            producer.push(1, &[&[sample * 0.5; 128]]).unwrap();
+            thread::sleep(Duration::from_micros(2667));
+        }
+    });
+
+    let start = Instant::now();
+    for query in 0..6 {
+        let answer = request(socket, &format!("get-{query}"), "project.get", json!({}));
+        assert_eq!(answer.status, Status::Applied);
+    }
+    assert!(start.elapsed() < Duration::from_millis(500));
+    audio.join().unwrap();
+    let mut sequences = [Vec::new(), Vec::new()];
+    while sequences.iter().any(|seq| seq.last() != Some(&LAST)) {
+        match snapshots.recv_timeout(Duration::from_secs(2)) {
+            Ok((reader, sequence, peak)) => {
+                assert_eq!(peak, sequence as f64 / 512.0);
+                sequences[reader].push(sequence);
+            }
+            Err(err) => {
+                for (cancel, _) in &readers {
+                    let _ = cancel.shutdown(std::net::Shutdown::Both);
+                }
+                panic!("meter readers did not deliver the latest frame: {err}");
+            }
+        }
+    }
+    for (_, thread) in readers {
+        thread.join().unwrap();
+    }
+    assert!(
+        sequences[0].len() >= 3 && sequences[0].len() <= 12,
+        "{sequences:?}"
+    );
+    assert!(sequences[1].len() > sequences[0].len() * 2, "{sequences:?}");
+    assert!(
+        sequences[1].len() <= 60
+            && sequences
+                .iter()
+                .all(|seq| seq.windows(2).all(|pair| pair[0] < pair[1]))
+    );
+    assert!(
+        sequences
+            .iter()
+            .all(|seq| seq.windows(2).any(|pair| pair[1] > pair[0] + 1))
+    );
+
+    apply("save", "project.save", json!({"path":"Meters.json"}));
+    apply("new", "project.new", json!({}));
+    apply("reopen", "project.open", json!({"path":"Meters.json"}));
+    assert_eq!(
+        apply("state", "project.get", json!({})).result.unwrap()["tracks"][TRACK]["meterTap"],
+        "preFader"
+    );
+}
+
+#[test]
+fn schema_thirteen_checkpoints_keep_the_post_fader_tap_by_default() {
+    let server = Server::start(MixerMock::default(), Capabilities::full());
+    let socket = &server.socket;
+    let apply = |id, route, args| {
+        let response = request(socket, id, route, args);
+        assert_eq!(response.status, Status::Applied, "{response:?}");
+        response
+    };
+    apply(
+        "bus",
+        "bus.create",
+        json!({"trackId":OTHER,"name":"Legacy return","kind":"return","soloSafe":true}),
+    );
+    apply("save", "project.save", json!({"path":"New.json"}));
+    let root = server.root.join("projects");
+    let mut legacy: Value =
+        serde_json::from_slice(&fs::read(root.join("New.json")).unwrap()).unwrap();
+    legacy["schemaVersion"] = 13.into();
+    fs::write(
+        root.join("Legacy.json"),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    apply("open", "project.open", json!({"path":"Legacy.json"}));
+    assert!(
+        apply("state", "project.get", json!({})).result.unwrap()["tracks"][OTHER]
+            .get("meterTap")
+            .is_none()
+    );
+    apply(
+        "tap",
+        "track.set",
+        json!({"trackId":OTHER,"meterTap":"preFader"}),
+    );
+    apply("undo", "project.undo", json!({}));
+    apply("upgrade", "project.save", json!({"path":"Legacy.json"}));
+    let upgraded: Value =
+        serde_json::from_slice(&fs::read(root.join("Legacy.json")).unwrap()).unwrap();
+    assert_eq!(upgraded["schemaVersion"], 14);
+    assert_eq!(upgraded["project"], legacy["project"]);
 }

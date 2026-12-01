@@ -1310,6 +1310,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "xyn-meter",
  "xyn-model",
  "xyn-protocol",
  "xyn-render",
@@ -1325,6 +1326,7 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "xyn-control",
+ "xyn-meter",
  "xyn-protocol",
 ]
 
