@@ -62,11 +62,13 @@ pkgs.testers.runNixOSTest {
             machine.screenshot(f"boot-{shot:02d}")
             time.sleep(0.5)
         machine.succeed("grep -x 'Theme=xyn' /etc/plymouth/plymouthd.conf")
-        # The theme's pictures are in the first boot image.
+        # The theme's pictures are in the first boot image (its /etc/plymouth/themes links to this store path).
         machine.succeed(
             "${pkgs.zstd}/bin/zstd -dc /run/booted-system/initrd | ${pkgs.cpio}/bin/cpio -t 2>/dev/null"
-            + " | grep -q 'etc/plymouth/themes/xyn/p215.png'"
+            + " | grep -q 'plymouth-initrd-themes/xyn/p215.png$'"
         )
+        # And Plymouth was started from it, before the root disk was mounted.
+        machine.succeed("journalctl -b -o cat _PID=1 | grep -q 'Started Show Plymouth Boot Screen'")
 
     with subtest("the login screen is XynOS's"):
         machine.wait_for_unit("display-manager.service")
