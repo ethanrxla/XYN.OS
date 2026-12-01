@@ -654,7 +654,7 @@ publisher and live Trace JSON Lines helpers. Integration coverage
 verified both help paths, complete and partial scans, refused publication
 with the previous registry intact, and once and follow graph output.
 
-## Prompt 31 — contracts and Chain 4 handoff
+## Prompt 31 — done (Block V)
 
 The scanner, Trace, Patch and Recall contracts describe the protocol,
 failure ordering, live batching and route checks, registry schema,
@@ -666,3 +666,21 @@ implementation is complete through 31.
 Block V reused locked `tempfile` 3.27.0 (MIT or Apache-2.0) for Trace
 tests. No crate versions changed. Roll back prompts by reverting the
 relevant implementation on its branch and merging the revert forward.
+
+### Block V validation
+
+On Rust 1.99.1 with umask 022, each revision passed
+`cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings` and
+`cargo test --workspace --locked`.
+
+| Work | Tested commit | Passed | Failed | Ignored |
+| --- | --- | ---: | ---: | ---: |
+| 25b, 26a, 27a | `55994d5` | 500 | 0 | 7 |
+| 29 | `86c016c` | 502 | 0 | 7 |
+| 30 | `2c741ad` | 504 | 0 | 7 |
+| 31 | `6780239` | 504 | 0 | 7 |
+
+The seven ignored entries are six FFmpeg-dependent tests and one daemon
+subprocess fixture. `scripts/check` stopped because Nix is unavailable.
+The VM checks in the contracts remain pending.
