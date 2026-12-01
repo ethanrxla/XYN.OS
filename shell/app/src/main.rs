@@ -27,6 +27,8 @@
 //! `XYN_SHELL_EDITOR=1` is for the editor-window test (`editor-probe`): the shell prints its window's X11 id on
 //! stdout, as a host would hand it to a plugin, and writes each press and key it gets to stderr.
 
+mod hint;
+
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
@@ -41,11 +43,16 @@ use iced::{
     Size, Subscription, Task, Theme, Vector, alignment, font, keyboard, mouse, window,
 };
 use xyn_shell_core::desk::Desk;
+use xyn_shell_core::hint::{Button, Line, Now, Over, action, describe};
+use xyn_shell_core::keys::{Chord, Keys};
 use xyn_shell_core::mixer::{Mixer, Refresh};
 use xyn_shell_core::paint::{Anchor, Colour, Control, Design, Face, Hit, Layout, Shape, Sheet};
 use xyn_shell_core::playlist::{Arrangement, Spot, Transport, View};
 
 const BAR: f32 = 32.0;
+
+/// The menu and hint row over the transport bar (docs/design/03-components.md, "Top bar").
+const MENU: f32 = 24.0;
 
 /// The playlist's height when the window opens, and the least it may be made.
 const PLAYLIST: f32 = 300.0;
@@ -64,14 +71,14 @@ const SCROLL: f32 = 10.0;
 /// The window's size when it opens, for strips `high` tall: the bar, the playlist and the strips, as wide as the
 /// widest window, since the playlist uses the room.
 fn window_size(high: f32) -> Size {
-    Size::new(WIDEST, BAR + PLAYLIST + high + SCROLL)
+    Size::new(WIDEST, MENU + BAR + PLAYLIST + high + SCROLL)
 }
 
 /// The smallest the window may be made: the strips whole, so that no arm key or fader is cut off (they are placed
 /// at fixed heights), some of the playlist, and no narrower than the narrowest window. Wider projects scroll
 /// sideways instead.
 fn least_size(high: f32) -> Size {
-    Size::new(NARROWEST, BAR + PLAYLIST_LEAST + high + SCROLL)
+    Size::new(NARROWEST, MENU + BAR + PLAYLIST_LEAST + high + SCROLL)
 }
 const FRAME: Duration = Duration::from_micros(16_667);
 /// How often a shell wired to a control service reads the project again.
@@ -107,6 +114,12 @@ enum Message {
     Opened(window::Id),
     /// Time to read the control service's project again.
     Poll,
+    /// The pointer came onto a control: the hint line names it.
+    Hover(Over),
+    /// The pointer left a control: the hint line forgets it, if it is still the one named.
+    Unhover(Over),
+    /// A key was pressed that no widget took: the keymap says what it does.
+    Key(Chord),
 }
 
 struct Shell {
@@ -133,6 +146,10 @@ struct Shell {
     frames: Cell<u64>,
     /// When the shell last read the control service's project.
     polled: Cell<Instant>,
+    /// The control the pointer is on, for the hint line.
+    hovered: Option<Over>,
+    /// Which chord does which action: what the shell acts on and the hint line shows.
+    keys: Keys,
 }
 
 impl std::fmt::Debug for Shell {
@@ -210,6 +227,8 @@ impl Shell {
             started: Instant::now(),
             frames: Cell::new(0),
             polled: Cell::new(Instant::now()),
+            hovered: None,
+            keys: Keys::xynos(),
         };
         shell.relayer();
         shell
@@ -252,6 +271,23 @@ impl Shell {
     fn update(&mut self, message: Message) -> Task<Message> {
         // What the session refuses stays as it was, and the bar says why (`Mixer::status`).
         let _ = match message {
+            // The pointer moving changes nothing but the hint line, so the strips are not drawn again.
+            Message::Hover(over) => {
+                self.hovered = Some(over);
+                return Task::none();
+            }
+            Message::Unhover(over) => {
+                if self.hovered == Some(over) {
+                    self.hovered = None;
+                }
+                return Task::none();
+            }
+            Message::Key(chord) => {
+                return match self.keys.target(chord).and_then(Self::act) {
+                    Some(message) => self.update(message),
+                    None => Task::none(),
+                };
+            }
             Message::Grabbed(index, position) => {
                 let drag = self.mixer.begin_drag();
                 self.held = self
@@ -355,6 +391,28 @@ impl Shell {
         window::latest().and_then(move |id| window::set_min_size(id, Some(least_size(high))))
     }
 
+    /// What an action of the keymap does in the shell, by its target id. An action the shell does not have yet
+    /// does nothing (the keymap presets bind more than the shell has).
+    fn act(target: &str) -> Option<Message> {
+        match target {
+            action::TRANSPORT_TOGGLE => Some(Message::Toggle),
+            action::UNDO => Some(Message::Undo),
+            _ => None,
+        }
+    }
+
+    /// The hint line's words for what the pointer is over now.
+    fn hint(&self) -> Option<Line> {
+        let now = Now {
+            mixer: &self.mixer,
+            arrangement: &self.arrangement,
+            transport: &self.transport,
+            playhead: self.playhead(),
+        };
+        let hint = describe(self.hovered?, now)?;
+        Some(Line::of(&hint, &self.keys))
+    }
+
     /// Takes the transport the session last reported; the playhead runs on from it while playing.
     fn listen(&mut self) {
         let transport = Transport::of(self.mixer.project());
@@ -377,17 +435,11 @@ impl Shell {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        // Keys no widget took: Space plays and stops, Ctrl+Z takes back the last step.
+        // Keys no widget took go to the keymap (`Shell::act`), which says what each does.
         let keys = keyboard::listen().filter_map(|event| match event {
-            keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(keyboard::key::Named::Space),
-                ..
-            } => Some(Message::Toggle),
-            keyboard::Event::KeyPressed {
-                key: keyboard::Key::Character(letter),
-                modifiers,
-                ..
-            } if modifiers.command() && letter.as_str() == "z" => Some(Message::Undo),
+            keyboard::Event::KeyPressed { key, modifiers, .. } => {
+                hint::chord(&key, modifiers).map(Message::Key)
+            }
             _ => None,
         });
         if self.editor {
@@ -454,42 +506,73 @@ impl Shell {
             self.arrangement.beat_ticks,
         );
         let mut bar = row![
-            key(
-                "Play".to_owned(),
-                playing.then_some(design.play),
-                Message::Play
+            hint::hinted(
+                key(
+                    "Play".to_owned(),
+                    playing.then_some(design.play),
+                    Message::Play
+                ),
+                Over::Bar(Button::Play)
             ),
-            key("Stop".to_owned(), None, Message::Stop),
-            text(counter)
-                .font(face(Face::Mono600))
-                .size(15)
-                .color(colour(design.text)),
-            text(format!("{:.1} BPM", self.transport.bpm))
-                .font(face(Face::Mono400))
-                .size(12)
-                .color(colour(design.text_secondary)),
-            key("Add track".to_owned(), None, Message::AddTrack),
+            hint::hinted(
+                key("Stop".to_owned(), None, Message::Stop),
+                Over::Bar(Button::Stop)
+            ),
+            hint::hinted(
+                text(counter)
+                    .font(face(Face::Mono600))
+                    .size(15)
+                    .color(colour(design.text)),
+                Over::Bar(Button::Position)
+            ),
+            hint::hinted(
+                text(format!("{:.1} BPM", self.transport.bpm))
+                    .font(face(Face::Mono400))
+                    .size(12)
+                    .color(colour(design.text_secondary)),
+                Over::Bar(Button::Tempo)
+            ),
+            hint::hinted(
+                key("Add track".to_owned(), None, Message::AddTrack),
+                Over::Bar(Button::AddTrack)
+            ),
             text(self.mixer.title())
                 .font(face(Face::Label600))
                 .size(13)
                 .color(colour(design.text)),
             space::horizontal(),
-            text(self.mixer.status())
-                .font(face(Face::Label600))
-                .size(12)
-                .color(colour(design.text_secondary)),
         ]
         .spacing(10)
         .align_y(alignment::Vertical::Center);
         if self.mixer.engine_stopped() {
-            bar = bar.push(key(
-                "Restart engine".to_owned(),
-                Some(design.accent),
-                Message::RestartEngine,
+            bar = bar.push(hint::hinted(
+                key(
+                    "Restart engine".to_owned(),
+                    Some(design.accent),
+                    Message::RestartEngine,
+                ),
+                Over::Bar(Button::RestartEngine),
             ));
         }
-        let bar = bar.push(key("Undo".to_owned(), None, Message::Undo));
+        let bar = bar.push(hint::hinted(
+            key("Undo".to_owned(), None, Message::Undo),
+            Over::Bar(Button::Undo),
+        ));
+        // The menu and hint row: the hint line, in the dark. The menus, the audio device and the file name join
+        // it as those parts of the shell come.
+        let menu =
+            row![hint::line(self.hint(), self.mixer.status())].align_y(alignment::Vertical::Center);
+        let dark = colour(design.base);
         column![
+            container(menu)
+                .padding([0, 8])
+                .height(Length::Fixed(MENU))
+                .width(Length::Fill)
+                .align_y(alignment::Vertical::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dark)),
+                    ..container::Style::default()
+                }),
             container(bar)
                 .padding([0, 8])
                 .height(Length::Fixed(BAR))
@@ -697,19 +780,40 @@ fn reach(shape: &Shape) -> [f32; 4] {
 }
 
 /// One canvas of the stack: a layer of the still part, or with no layer the meters, which lie on top and take
-/// the pointer. Its own state is whether a fader is held, so that it knows to follow the pointer.
+/// the pointer. Its own state is whether a fader is held, so that it knows to follow the pointer, and what the
+/// pointer was last over, for the hint line.
 #[derive(Debug)]
 struct Strips<'a> {
     shell: &'a Shell,
     layer: Option<usize>,
 }
 
+#[derive(Debug, Default)]
+struct Pointer {
+    held: bool,
+    over: Option<Over>,
+}
+
+/// Tells the shell when what the pointer is over changes: the hint line names the new control, or forgets the old.
+fn hover(last: &mut Option<Over>, now: Option<Over>) -> Option<canvas::Action<Message>> {
+    if *last == now {
+        return None;
+    }
+    let message = match (now, last.take()) {
+        (Some(over), _) => Message::Hover(over),
+        (None, Some(gone)) => Message::Unhover(gone),
+        (None, None) => return None,
+    };
+    *last = now;
+    Some(canvas::Action::publish(message))
+}
+
 impl canvas::Program<Message> for Strips<'_> {
-    type State = bool;
+    type State = Pointer;
 
     fn update(
         &self,
-        held: &mut bool,
+        pointer: &mut Pointer,
         event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -736,7 +840,7 @@ impl canvas::Program<Message> for Strips<'_> {
                 let at = cursor.position_in(bounds)?;
                 let message = match shell.layout.hit(&shell.mixer, at.x, at.y)? {
                     Hit::Fader(index) => {
-                        *held = true;
+                        pointer.held = true;
                         Message::Grabbed(index, shell.layout.fader_at(at.y))
                     }
                     Hit::Arm(index) => Message::Arm(index),
@@ -747,17 +851,25 @@ impl canvas::Program<Message> for Strips<'_> {
                 };
                 Some(canvas::Action::publish(message).and_capture())
             }
-            Event::Mouse(mouse::Event::CursorMoved { .. }) if *held => {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if pointer.held => {
                 // A held fader follows the pointer past the strips too, where the scrolling area hands the
                 // position on as "levitating" rather than as over the canvas.
                 let at = cursor.land().position()?;
                 let position = shell.layout.fader_at(at.y - bounds.y);
                 Some(canvas::Action::publish(Message::Moved(position)).and_capture())
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if *held => {
-                *held = false;
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if pointer.held => {
+                pointer.held = false;
                 Some(canvas::Action::publish(Message::Released))
             }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let now = cursor
+                    .position_in(bounds)
+                    .and_then(|at| shell.layout.hit(&shell.mixer, at.x, at.y))
+                    .map(Over::Strip);
+                hover(&mut pointer.over, now)
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => hover(&mut pointer.over, None),
             Event::Window(window::Event::RedrawRequested(now)) => {
                 let linked = shell.mixer.linked();
                 if linked && *now >= shell.polled.get() + POLL {
@@ -776,7 +888,7 @@ impl canvas::Program<Message> for Strips<'_> {
 
     fn draw(
         &self,
-        _held: &bool,
+        _pointer: &Pointer,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
@@ -807,7 +919,7 @@ impl canvas::Program<Message> for Strips<'_> {
     }
 }
 
-/// The playlist's canvas. Its own state is how far it is scrolled.
+/// The playlist's canvas. Its own state is how far it is scrolled, and what the pointer was last over.
 #[derive(Debug)]
 struct Playlist<'a> {
     shell: &'a Shell,
@@ -826,17 +938,26 @@ impl Playlist<'_> {
 }
 
 impl canvas::Program<Message> for Playlist<'_> {
-    type State = (f32, f32);
+    type State = ((f32, f32), Option<Over>);
 
     fn update(
         &self,
-        scrolled: &mut (f32, f32),
+        (scrolled, over): &mut ((f32, f32), Option<Over>),
         event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
         let shell = self.shell;
         match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let view = self.view(*scrolled, bounds);
+                let now = cursor
+                    .position_in(bounds)
+                    .and_then(|at| shell.arrangement.spot(&shell.mixer, view, at.x, at.y))
+                    .map(Over::Lane);
+                hover(over, now)
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => hover(over, None),
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let at = cursor.position_in(bounds)?;
                 let view = self.view(*scrolled, bounds);
@@ -881,7 +1002,7 @@ impl canvas::Program<Message> for Playlist<'_> {
 
     fn draw(
         &self,
-        scrolled: &(f32, f32),
+        (scrolled, _): &((f32, f32), Option<Over>),
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
@@ -1068,6 +1189,13 @@ mod tests {
         );
     }
 
+    /// What a canvas published, less the hint line's messages, which every move of the pointer may send.
+    fn acts(sent: Vec<Message>) -> Vec<Message> {
+        sent.into_iter()
+            .filter(|message| !matches!(message, Message::Hover(_) | Message::Unhover(_)))
+            .collect()
+    }
+
     fn settings() -> iced::Settings {
         iced::Settings {
             fonts: fonts().into_iter().map(Into::into).collect(),
@@ -1102,7 +1230,7 @@ mod tests {
         for message in &sent {
             let _ = shell.update(*message);
         }
-        sent
+        acts(sent)
     }
 
     #[test]
@@ -1112,7 +1240,7 @@ mod tests {
             let least = least_size(high);
             assert!(least.height <= opened.height, "{high}");
             assert!(
-                least.height >= BAR + PLAYLIST_LEAST + high + SCROLL,
+                least.height >= MENU + BAR + PLAYLIST_LEAST + high + SCROLL,
                 "the strips fit whole under the bar and some of the playlist"
             );
             assert!(least.width <= opened.width, "{high}");
@@ -1132,7 +1260,7 @@ mod tests {
         for message in &sent {
             let _ = shell.update(*message);
         }
-        sent
+        acts(sent)
     }
 
     #[test]
@@ -1279,7 +1407,7 @@ mod tests {
             Event::Mouse(mouse::Event::CursorMoved { position: key }),
             press().unwrap(),
         ]);
-        let sent: Vec<Message> = ui.into_messages().collect();
+        let sent = acts(ui.into_messages().collect());
         assert_eq!(sent, [Message::Arm(last)]);
         for message in sent {
             let _ = shell.update(message);
@@ -1380,6 +1508,111 @@ mod tests {
         let _ = shell.update(Message::Undo);
         let back = shell.mixer.strips()[2].held.gain_db;
         assert!((back - -0.72).abs() < 1e-4, "{back}");
+    }
+
+    #[test]
+    fn the_hint_line_names_what_the_pointer_is_on_and_follows_its_value() {
+        let mut shell = Shell::new();
+        let kick = shell.mixer.strips()[2].held.name.clone();
+        // Onto Kick's fader: the hint line names it, with its level now.
+        let sent = act(&mut shell, &[(124.0, 200.0, None)]);
+        assert_eq!(sent, []);
+        assert_eq!(shell.hovered, Some(Over::Strip(Hit::Fader(2))));
+        let line = shell.hint().expect("a hint");
+        assert_eq!(line.name, format!("{kick} volume"));
+        let before = format!(
+            "{} dB",
+            xyn_shell_core::mixer::db_text(shell.mixer.strips()[2].held.gain_db)
+        );
+        assert!(line.rest.starts_with(&before), "{}", line.rest);
+        // Dragged to the middle: the value follows, as the session applied it.
+        let _ = act(
+            &mut shell,
+            &[(124.0, 171.0, press()), (124.0, 231.0, release())],
+        );
+        let line = shell.hint().expect("a hint");
+        assert!(line.rest.starts_with("-6.0 dB"), "{}", line.rest);
+        // Onto its light, then off the strips: the hint line names the light, then nothing.
+        let _ = act(&mut shell, &[(130.0, 82.0, None)]);
+        assert_eq!(shell.hovered, Some(Over::Strip(Hit::Light(2))));
+        assert_eq!(
+            shell.hint().unwrap().rest,
+            "Heard · click to mute or unmute"
+        );
+        let (wide, high) = shell.layout.size();
+        let mut ui = Simulator::with_size(settings(), Size::new(wide, high), shell.strips());
+        let at = Point::new(130.0, 82.0);
+        ui.point_at(at);
+        let _ = ui.simulate([
+            Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            Event::Mouse(mouse::Event::CursorLeft),
+        ]);
+        for message in ui.into_messages().collect::<Vec<_>>() {
+            let _ = shell.update(message);
+        }
+        assert_eq!(shell.hovered, None);
+        assert_eq!(shell.hint(), None);
+    }
+
+    #[test]
+    fn the_hint_line_shows_the_keymaps_shortcut_and_the_keys_do_what_it_says() {
+        let mut shell = Shell::new();
+        let size = window_size(shell.layout.size().1);
+        // The pointer on Play, in the bar under the hint row.
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        let at = Point::new(30.0, MENU + BAR / 2.0);
+        ui.point_at(at);
+        let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: at })]);
+        let sent: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(sent, [Message::Hover(Over::Bar(Button::Play))]);
+        let _ = shell.update(sent[0]);
+        let line = shell.hint().expect("a hint");
+        assert_eq!(
+            (line.name.as_str(), line.rest.as_str()),
+            ("Play", "Stopped")
+        );
+        assert_eq!(line.shortcut.as_deref(), Some("Space"));
+        // The window as it looks with the hint showing, for the record.
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        let shot = ui.snapshot(&theme()).expect("the window is drawn");
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/shots");
+        let _ = shot.matches_image(folder.join("iced-hint-play"));
+        drop(ui);
+        // Space, which the hint names, plays; Ctrl+Z is Undo's.
+        let space = Chord::parse("Space").unwrap();
+        assert_eq!(
+            Shell::act(shell.keys.target(space).unwrap()),
+            Some(Message::Toggle)
+        );
+        let _ = shell.update(Message::Key(space));
+        let undo = Chord::parse("Ctrl+Z").unwrap();
+        assert_eq!(
+            Shell::act(shell.keys.target(undo).unwrap()),
+            Some(Message::Undo)
+        );
+        // Rebound, the key that works and the key the hint line names move together.
+        shell.keys = Keys::from_bindings([("Enter", action::TRANSPORT_TOGGLE)]).unwrap();
+        assert_eq!(shell.keys.target(space), None);
+        assert_eq!(shell.hint().unwrap().shortcut.as_deref(), Some("Enter"));
+        // A key with nothing bound does nothing.
+        let _ = shell.update(Message::Key(Chord::parse("Q").unwrap()));
+    }
+
+    #[test]
+    fn the_playlist_names_the_bar_a_press_would_land_on() {
+        use xyn_shell_core::playlist::{BAR_WIDTH, HEAD, RULER};
+        let mut shell = Shell::new();
+        let size = Size::new(1200.0, 600.0);
+        let mut ui = Simulator::with_size(settings(), size, shell.playlist());
+        let at = Point::new(HEAD + 2.5 * BAR_WIDTH, RULER / 2.0);
+        ui.point_at(at);
+        let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: at })]);
+        for message in ui.into_messages().collect::<Vec<_>>() {
+            let _ = shell.update(message);
+        }
+        let line = shell.hint().expect("a hint");
+        assert_eq!(line.name, "Song position");
+        assert!(line.rest.starts_with("3."), "{}", line.rest);
     }
 
     #[test]

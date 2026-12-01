@@ -1,7 +1,7 @@
 # The XynOS look on a booted guest (modules/look, docs/design/13-os-look.md): the boot splash plays from the first
 # boot image, the login screen is XynOS's, logging in reaches a Plasma desktop in Xyn Dark with the XynOS wallpaper
 # and splash, and the shell window opens on the control service and shows a track made with `xyn`.
-# Screenshots of each step are left in the result: boot-*.png, login.png, desktop.png, shell-track.png.
+# Screenshots of each step are left in the result: boot-*.png, login.png, desktop.png, shell-track.png, playlist.png, playing.png, hint.png.
 #
 # Run: nix build .#checks.x86_64-linux.look-vm -L -o look-vm
 # Needs KVM: a whole Plasma session under TCG takes very long.
@@ -147,6 +147,16 @@ pkgs.testers.runNixOSTest {
         machine.screenshot("playing")
         machine.send_key("spc")
         wait_for_mode("stopped")
+        machine.succeed("pgrep -u developer -f bin/xyn-shell")
+
+    with subtest("the hint line names what the pointer is over"):
+        # The tablet takes absolute places: a sweep across the middle of the screen, then a rest there, so that
+        # the window sees the pointer move onto whatever lies under it. The hint row names it, with its shortcut.
+        for x in range(300, 1000, 50):
+            machine.send_monitor_command(f"mouse_move {x} 400")
+            time.sleep(0.1)
+        time.sleep(1)
+        machine.screenshot("hint")
         machine.succeed("pgrep -u developer -f bin/xyn-shell")
   '';
 }
