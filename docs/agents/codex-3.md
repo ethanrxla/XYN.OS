@@ -536,8 +536,9 @@ The 29 scanner supervisor tests passed.
 
 Rust 1.99.1 under umask 022. `cargo fmt --all --check`,
 `cargo clippy --workspace --all-targets --locked -- -D warnings`, and
-`cargo test --workspace --locked` passed with 469 passed, 0 failed and six
-existing FFmpeg-dependent tests ignored. The existing Landlock test
+`cargo test --workspace --locked` passed with 468 passed, 0 failed and six
+existing FFmpeg-dependent tests ignored. The separately executed helper
+subprocess passed and is excluded from the workspace count. The existing Landlock test
 reported filesystem enforcement unavailable in Cloud. Nix was unavailable
 and `scripts/check` stopped at `nix: command not found`. Claude owns the
 target VM checks and draft PR. Architect review remains pending.
@@ -545,3 +546,32 @@ target VM checks and draft PR. Architect review remains pending.
 The only dependency change enables the existing `nix` 0.30.1 crate's
 `sched` feature (MIT). Cargo.lock is unchanged. Roll back by reverting
 `74f1657` and this handoff update, then carrying the revert forward.
+
+## Prompt 25 — done (Block T, S2)
+
+Implementation `8bb461c` on `codex/c3-seccomp-required`, stacked on
+`codex/c3-pid-namespace` at `ed45dd7`. Scanner and validator workers
+require the user and PID namespaces and successful installation of the
+network and process-group seccomp filter. I chose to refuse the scan when
+process isolation is unavailable as well. The report distinguishes
+`Stage::ProcessIsolation` from `Stage::Seccomp`. A refused setup becomes
+`Failure::SandboxStage` and queue `StartFailed`, with no plug-in
+quarantine or known-good snapshot entry.
+
+An inherited seccomp test policy denied filter installation in the actual
+launcher. The regression confirmed `Stage::Seccomp`, empty tool output,
+no worker exit status, and no persisted scan entry. The namespace denial
+regression also confirmed typed failure before tool execution. The real
+namespace lifecycle test and all 30 scanner supervisor tests passed.
+
+Rust 1.99.1 under umask 022. `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked` and `cargo build --workspace --locked`
+passed. The workspace had 469 passed, 0 failed and six existing
+FFmpeg-dependent tests ignored. The two passing filtered subprocess runs
+are excluded from that count. There were no further dependency or license
+changes. `scripts/check` and VM validation are pending because Cloud
+lacks Nix. Landlock enforcement also requires target verification. Claude
+owns the target checks and draft PRs. Architect review remains pending.
+
+Roll back by reverting `8bb461c` and this handoff from the stacked branch.
