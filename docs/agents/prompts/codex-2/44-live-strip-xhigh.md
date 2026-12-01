@@ -2,17 +2,19 @@ Effort: xhigh (block X, prompt 44)
 
 # 44: the mixer strip plays in the live engine
 
-Branch: `codex/c2-live-strip`, from 43's branch.
+Branch: `codex/c2-live-strip`, from 43's branch. **First merge `origin/main`, or `origin/claude/project-thread-i968zg` (PR #105) if it hasn't merged yet, into this branch:** #105 changes `adapter.rs` (`recover`, `rebuild`, `Live`, `transport()`: a timeout or stalled device now starts a fresh engine and rebuilds by itself). After that merge, #110's `engine_restart_recovers_a_stopped_engine` fails with `restarts == 2` until it also calls `fake.fail_on("restart", BackendError::Timeout("session path"))`; any test that injects a `Timeout` and expects `failed` needs the same.
+
+Read `44-maolan-strip-notes.md` next to this prompt before writing code. The adapter thread mapped pan, phase and FX off once already; its diff is `44-maolan-strip-reference.patch`, for reference only (it was cut before #105, so don't apply it blindly).
 
 This chain moves you into `engine/maolan/` (the Maolan adapter, its own Cargo workspace with its own `Cargo.lock`). Read `engine/maolan/README.md`, `docs/adr/004*` and `src/state.rs`, `src/adapter.rs`, `src/backend.rs`, `src/fake.rs` first. The adapter keeps a mirror of the project and turns each applied edit into Maolan requests; `fake.rs` is the test backend. Rules there: keep `refuse_*` checks before commit so a refused edit never half-applies, never block the audio thread, and every new behaviour gets a fake-backend test.
 
 Today `refuse_unplayed_strip_fields` in `state.rs` refuses every strip field that the engine can't play (solo, pan, input monitor, bus kind, main output, phase, swap, separation, FX off). Make the ones Maolan 0.4.29 can do actually play, and keep the rest refused with a clearer message:
 
-1. **Pan**: as the export renders it (`xyn-render`, the same pan law, so a centred track is the same level live and exported). Map onto Maolan's track balance; if its law differs, correct the gain so the live level matches the export within 0.1 dB at hard left, centre and hard right, and test those three points against `xyn-render`'s numbers.
-2. **Phase invert**: both channels inverted. If Maolan has no per-track polarity, refuse it as now and write that in your notes as an upstream item.
-3. **FX off**: holds every insert of the track without changing any insert's own bypass, and releasing it restores each insert exactly as it was.
+1. **Pan**: an exact match with the export. Maolan's balance is linear (left `1 − b`, right `1 + b`, clamped) and `TrackLevel` scales both, so with `L` and `R` as `xyn-render`'s channel gains: `level_db = gain_db + 20·log10(max(L, R))`, `b = 1 − L/R` if `R ≥ L`, else `R/L − 1`. Exports pan every audio track (`Track::audio` sets `Some(0)`), so an unset pan is centre, about 3 dB below today's live level; that is intended. Cross-check against `xyn_render` for several gain and pan pairs, including hard left, centre and hard right, and fix every test that expects the old plain level.
+2. **Phase invert**: Maolan has only `TrackTogglePhase`. Keep the held state in the mirror and toggle only on change. A fresh engine starts not inverted, so restore, undo, redo, `engine.restart` and the crash takeover toggle once per inverted track. Test each path.
+3. **FX off**: inserts are still refused in the adapter, so hold the flag in the mirror and replay it when inserts are wired; nothing audible changes yet. Say so in the contract.
 4. **Solo**: solo-in-place as the model defines it, `soloSafe` tracks never muted by someone else's solo, master never muted. Implement it in the adapter as computed mutes on top of the user's own mute, so unsoloing restores each track's own mute state.
-5. **Master pan** stays refused (as today).
+5. **Master**: gain and mute only. Refuse balance (pan) and phase on the master: Maolan's `hw:out` ignores `TrackTogglePhase`.
 6. **Swap L/R and stereo separation**: Maolan 0.4.29 has no such control. Keep them refused with "not in the live engine yet; exports apply it" (check what `xyn-render` does and say the truth). Don't patch `maolan-engine` in this prompt.
 7. **Input monitor, bus kind, main output other than master**: stay refused (buses and recording are later chains).
 
