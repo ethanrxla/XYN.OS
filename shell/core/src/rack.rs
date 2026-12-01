@@ -360,6 +360,15 @@ impl Rack {
     }
 }
 
+/// Which editor the shell shows over the mixer, as FL Studio's F5, F6 and F7 do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pane {
+    #[default]
+    Playlist,
+    Rack,
+    Roll,
+}
+
 /// What a point in the rack is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Spot {
@@ -400,7 +409,7 @@ impl Rack {
             return (x >= swing - 4.0 && x <= swing + SWING_W + 4.0).then_some(Spot::Swing);
         }
         if y >= view.height - FOOT {
-            return (x >= NAME_X && x <= NAME_X + NAME_W).then_some(Spot::Add);
+            return (NAME_X..=NAME_X + NAME_W).contains(&x).then_some(Spot::Add);
         }
         let (x, y) = (x + view.left, y + view.top);
         let line = (0..self.lines.len()).find(|&line| {

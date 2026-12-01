@@ -27,7 +27,7 @@ pub const KEY_H: f32 = 12.0;
 /// One beat (a quarter note).
 pub const BEAT: f32 = 80.0;
 /// The velocity lane under the grid, with its own label line.
-pub const LANE: f32 = 96.0;
+pub const LANE: f32 = 76.0;
 const LANE_LABEL: f32 = 18.0;
 /// Where a press counts as on a note's right edge, which resizes it.
 const EDGE: f32 = 6.0;
@@ -240,7 +240,7 @@ impl Sheet {
                 }
                 left += wide + 6.0;
             }
-            return (x >= SNAP_X && x < SNAP_X + SNAP_W).then_some(Spot::Snap);
+            return (SNAP_X..SNAP_X + SNAP_W).contains(&x).then_some(Spot::Snap);
         }
         if x < KEYS || y < TOOLBAR + RULER {
             return None;
@@ -353,9 +353,9 @@ impl Sheet {
         while tick <= last.min(self.ticks()) {
             let x = self.x_of(view, tick as f32);
             if x >= KEYS {
-                let colour = if tick % self.bar == 0 {
+                let colour = if tick.is_multiple_of(self.bar) {
                     ink.grid_bar
-                } else if tick % TICKS_PER_BEAT == 0 {
+                } else if tick.is_multiple_of(TICKS_PER_BEAT) {
                     ink.grid_beat
                 } else {
                     ink.grid_sub
@@ -717,13 +717,19 @@ impl Sheet {
         );
         text(
             &mut out,
-            &format!("{} ▾", SNAPS[roll.snap].0),
+            SNAPS[roll.snap].0,
             Face::Label600,
             12.0,
             design.text,
-            (SNAP_X + SNAP_W / 2.0, TOOLBAR / 2.0),
+            (SNAP_X + SNAP_W / 2.0 - 5.0, TOOLBAR / 2.0),
             Anchor::Middle,
         );
+        // The chip opens on the next snap: a small arrow, drawn, since the label font has no arrow.
+        let (ax, ay) = (SNAP_X + SNAP_W - 12.0, TOOLBAR / 2.0 - 2.0);
+        out.push(Shape::Triangle {
+            points: [(ax - 3.5, ay), (ax + 3.5, ay), (ax, ay + 4.0)],
+            colour: design.text_secondary,
+        });
         let help = match (roll.tool, self.pattern.is_some()) {
             (Tool::Draw, true) => {
                 "Click to add a note, drag to move, drag its right edge to resize, right-click deletes"
