@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       vm_test:
-        description: "Also run the audio-smoke VM test"
+        description: "Also run the audio-smoke and control-preview VM tests"
         type: boolean
         default: false
 
@@ -49,3 +49,5 @@ jobs:
           extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
       - name: Audio smoke test
         run: nix build --no-link -L .#checks.x86_64-linux.audio-smoke
+      - name: Control preview test
+        run: nix build --no-link -L .#checks.x86_64-linux.control-preview

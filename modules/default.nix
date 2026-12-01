@@ -5,5 +5,6 @@
     ./audio
     ./desktop
     ./security
+    ./apps
   ];
 }
