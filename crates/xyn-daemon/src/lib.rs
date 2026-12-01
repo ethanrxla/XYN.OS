@@ -1,5 +1,8 @@
 //! Per-user daemon. Only the control thread owns the session and engine.
 mod null;
+mod signals;
+mod storage;
+mod systemd;
 pub use null::NullEngine;
 
 use std::{
@@ -19,7 +22,9 @@ use xyn_control::{
     storage::RootedProjectStore,
     unix::{ClientDispatch, ClientReply, LocalListener, serve_client_via},
 };
-use xyn_protocol::{Capabilities, ErrorCode, Request};
+use xyn_protocol::{Capabilities, Error, ErrorCode, Request};
+
+use crate::{signals::Signals, storage::Lifecycle, systemd::Notify};
 
 const QUEUE_CAPACITY: usize = 16;
 const CLIENT_LIMIT: usize = 64;
@@ -76,13 +81,29 @@ impl DaemonConfig {
 #[derive(Debug)]
 pub enum DaemonError {
     Config(String),
+    AlreadyRunning(String),
+    Project(Error),
     Io(io::Error),
+}
+
+impl DaemonError {
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Config(_) => 2,
+            Self::AlreadyRunning(_) => 3,
+            Self::Io(_) | Self::Project(_) => 1,
+        }
+    }
 }
 
 impl fmt::Display for DaemonError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Config(message) => f.write_str(message),
+            Self::AlreadyRunning(detail) => write!(f, "already running: {detail}"),
+            Self::Project(error) => {
+                write!(f, "project lifecycle: {:?}: {}", error.code, error.message)
+            }
             Self::Io(error) => error.fmt(f),
         }
     }
@@ -92,7 +113,7 @@ impl std::error::Error for DaemonError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
-            Self::Config(_) => None,
+            _ => None,
         }
     }
 }
@@ -149,27 +170,35 @@ pub fn run<E: EngineControl + Send + 'static>(
     engine: E,
     config: DaemonConfig,
 ) -> Result<(), DaemonError> {
-    let keep_running = || true;
-    run_until(engine, config, keep_running)
+    let signals = Signals::register()?;
+    run_until(engine, config, || signals.running())
 }
 
 fn run_until<E: EngineControl>(
     engine: E,
     config: DaemonConfig,
-    keep_running: impl Fn() -> bool,
+    keep_running: impl Fn() -> bool + Sync,
 ) -> Result<(), DaemonError> {
     config.validate()?;
     fs::create_dir_all(&config.projects_root)?;
+    let mut lifecycle = Lifecycle::start(&config)?;
+    let mut notify = Notify::from_environment()?;
     let mut session =
         Session::new(engine).with_project_store(RootedProjectStore::new(&config.projects_root)?);
-    let listener = LocalListener::bind(&config.runtime_dir)?;
+    lifecycle.restore(&mut session)?;
+    if !keep_running() {
+        return lifecycle.save(&mut session);
+    }
+    let listener = storage::bind(&config.runtime_dir)?;
     listener.set_nonblocking(true)?;
     let (queue, pending) = mpsc::sync_channel::<Dispatch>(QUEUE_CAPACITY);
     let revision = Arc::new(AtomicU64::new(session.revision()));
+    notify.ready()?;
 
-    let accepting = Arc::new(AtomicBool::new(true));
+    let accepting = AtomicBool::new(true);
     thread::scope(|scope| -> Result<(), DaemonError> {
-        let live = accepting.clone();
+        let live = &accepting;
+        let is_running = &keep_running;
         let reader_revision = revision.clone();
         let acceptor = thread::Builder::new()
             .name("xynd-accept".into())
@@ -180,20 +209,31 @@ fn run_until<E: EngineControl>(
                     config.capabilities,
                     queue,
                     reader_revision,
-                    &live,
+                    || live.load(Ordering::Acquire) && is_running(),
                 )
             })?;
         while keep_running() && !acceptor.is_finished() {
+            notify.ping_if_due();
             if let Ok(Dispatch {
                 request,
                 capabilities,
                 reply,
-            }) = pending.recv_timeout(POLL_INTERVAL)
+            }) = pending.recv_timeout(notify.wait(POLL_INTERVAL))
             {
                 if !keep_running() {
                     break;
                 }
-                let response = session.dispatch_request(request, &capabilities);
+                let changes_attachment = matches!(
+                    request.command.as_str(),
+                    "project.new" | "project.open" | "project.save" | "project.snapshot.restore"
+                );
+                let mut response = session.dispatch_request(request, &capabilities);
+                if changes_attachment && let Err(err) = lifecycle.remember(&session) {
+                    let warning =
+                        format!("project attached but restart selection could not be saved: {err}");
+                    eprintln!("xynd: {warning}");
+                    response.add_journal_warning(&warning);
+                }
                 revision.store(session.revision(), Ordering::Release);
                 let _ = reply.send(response);
             }
@@ -201,9 +241,14 @@ fn run_until<E: EngineControl>(
         accepting.store(false, Ordering::Release);
         let stopped = acceptor.join();
         drop(pending);
+        let stopping = notify.stopping();
+        let saved = lifecycle.save(&mut session);
+        session.shutdown_events();
         drop(session);
         // Scoped readers leave on EOF, the frame deadline or publisher shutdown.
         stopped.map_err(|_| io::Error::other("daemon acceptor panicked"))??;
+        saved?;
+        stopping?;
         Ok(())
     })
 }
@@ -214,13 +259,13 @@ fn accept_clients<'scope>(
     capabilities: Capabilities,
     queue: SyncSender<Dispatch>,
     revision: Arc<AtomicU64>,
-    accepting: &AtomicBool,
+    keep_accepting: impl Fn() -> bool,
 ) -> io::Result<()> {
     let mut clients: Vec<thread::ScopedJoinHandle<'_, ()>> = Vec::new();
-    while accepting.load(Ordering::Acquire) {
+    while keep_accepting() {
         clients.retain(|client| !client.is_finished());
         for _ in 0..CLIENT_LIMIT {
-            if !accepting.load(Ordering::Acquire) || clients.len() == CLIENT_LIMIT {
+            if !keep_accepting() || clients.len() == CLIENT_LIMIT {
                 break;
             }
             let stream = match listener.accept() {

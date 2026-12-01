@@ -186,6 +186,51 @@ impl<E: EngineControl> Session<E> {
         self.revision
     }
 
+    /// The attached checkpoint and its access mode, if the project has a file.
+    pub fn attached_project(&self) -> Option<(&str, bool)> {
+        self.active_file
+            .as_ref()
+            .map(|active| (active.path.as_str(), active.read_only))
+    }
+
+    /// O(checkpoint and journal bytes + validation and replay). Recover into a
+    /// fresh daemon session without advancing the durable project revision.
+    /// The daemon holds its journal lock. A live project writer still wins.
+    pub fn recover_attached_project(
+        &mut self,
+        path: &str,
+        read_only: bool,
+    ) -> Result<Option<Value>, Error> {
+        if self.revision != 0 || self.active_file.is_some() {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "daemon recovery requires a fresh session",
+            ));
+        }
+        self.open_project(
+            &ProjectOpen {
+                path: path.into(),
+                read_only,
+                take_over_stale_lock: !read_only,
+            },
+            0,
+        )
+    }
+
+    /// O(model and checkpoint bytes + storage sync). Keep the current revision.
+    pub fn save_attached_project(&mut self) -> Result<Option<Value>, Error> {
+        let Some((path, false)) = self.attached_project() else {
+            return Ok(None);
+        };
+        let path = path.to_owned();
+        self.with_project_file(&path, false, false, ErrorCode::IoError, Self::save_project)
+    }
+
+    /// O(subscribers). Deliver a terminal event and close the feeds.
+    pub fn shutdown_events(&mut self) {
+        self.events.shutdown(self.revision);
+    }
+
     pub fn dispatch(&mut self, request: Request) -> Response {
         if request.api_version != API_VERSION {
             return self.failed(

@@ -129,6 +129,27 @@ impl ClientReply {
         }
     }
 
+    /// Report a daemon durability warning without changing an applied status.
+    pub fn add_journal_warning(&mut self, warning: &str) {
+        if self.response.status != Status::Applied || self.subscription.is_some() {
+            return;
+        }
+        let result = self
+            .response
+            .result
+            .get_or_insert_with(|| serde_json::json!({}));
+        if let Some(fields) = result.as_object_mut() {
+            let message = fields
+                .get("journalWarning")
+                .and_then(serde_json::Value::as_str)
+                .map_or_else(
+                    || warning.to_owned(),
+                    |previous| format!("{previous}; {warning}"),
+                );
+            fields.insert("journalWarning".into(), message.into());
+        }
+    }
+
     /// Reject an unqueued request without executing it or recording its receipt.
     pub fn failed(
         request_id: String,
