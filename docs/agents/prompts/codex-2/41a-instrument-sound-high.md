@@ -1,4 +1,4 @@
-Effort: high (block W2, prompt 41a)
+Effort: high (block W, prompt 41a)
 
 # 41a: an instrument track's sound lives in the project
 
@@ -31,4 +31,4 @@ Why: step 1 of `plans/pattern-playback-plan.md` (the founder's project files; su
 
 Don't edit `engine/`, `modules/` or `hosts/`; Claude wires the definition into the Maolan adapter (steps 2 to 5 of the plan) once this lands, so keep the field names stable and say them in your done entry. Never name a Maolan type in `xyn-control` or `xyn-daemon`. Run the full workspace checks from the README before pushing.
 
-Then stop: this is the end of block W2. 42 (block X, medium) is cut from this branch.
+Then carry straight on to 43 (same block, same effort), cut from this branch.

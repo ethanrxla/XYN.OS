@@ -1,4 +1,4 @@
-Effort: high (block W, prompts 39 to 41)
+Effort: high (block W, prompts 39 to 43)
 
 # 39: review fixes on the daemon chain (36b, 37a, 38a)
 

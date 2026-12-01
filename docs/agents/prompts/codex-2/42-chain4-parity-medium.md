@@ -1,4 +1,4 @@
-Effort: medium (block X, prompt 42)
+Superseded (2026-12-01): folded into 47. Do not run this prompt.
 
 # 42: parity and contracts for 39 to 41
 
