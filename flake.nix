@@ -106,6 +106,10 @@
           inherit pkgs sharedModules;
           fixtures = self.packages.${system}.fixtures;
         };
+        # Boots a headless guest and drives the silent preview control service with `xyn`.
+        control-preview = import ./tests/nixos/control-preview.nix {
+          inherit pkgs sharedModules;
+        };
       };
 
       devShells.${system}.default = pkgs.mkShell {
