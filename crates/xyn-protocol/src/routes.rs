@@ -100,6 +100,7 @@ routes! {
     TrackRemove(TrackRemove) => "track.remove": Edit,
     FxAdd(FxAdd) => "fx.add": Edit,
     FxMove(FxMove) => "fx.move": Edit,
+    FxSetMix(FxSetMix) => "fx.setMix": Edit,
     FxBypass(FxBypass) => "fx.bypass": Edit,
     FxRemove(PluginInstance) => "fx.remove": Edit,
     FxSetParam(FxSetParam) => "fx.setParam": Edit,
@@ -172,6 +173,7 @@ impl Command {
                 | Self::FxAdd(_)
                 | Self::FxMove(_)
                 | Self::FxBypass(_)
+                | Self::FxSetMix(_)
                 | Self::FxRemove(_)
                 | Self::FxSetParam(_)
                 | Self::RouteConnect(_)
@@ -263,6 +265,10 @@ pub enum SourceTrackKind {
 pub struct BusCreate {
     pub track_id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "crate::BusKind::is_default")]
+    pub kind: crate::BusKind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solo_safe: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,7 +303,7 @@ pub struct SendRemove {
     pub send_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrackSet {
     pub track_id: String,
@@ -306,6 +312,57 @@ pub struct TrackSet {
     pub muted: Option<bool>,
     pub gain_db: Option<f32>,
     pub gesture_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub solo: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub solo_safe: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pan: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_monitor: Option<crate::InputMonitor>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::mixer::nullable_field"
+    )]
+    pub colour: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_order: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_height: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bus_kind: Option<crate::BusKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase_invert: Option<bool>,
+    #[serde(rename = "swapLR", skip_serializing_if = "Option::is_none")]
+    pub swap_lr: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stereo_separation: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fx_off: Option<bool>,
+}
+
+impl TrackSet {
+    pub fn has_mixer_fields(&self) -> bool {
+        self.solo.is_some()
+            || self.solo_safe.is_some()
+            || self.pan.is_some()
+            || self.input_monitor.is_some()
+            || self.colour.is_some()
+            || self.display_order.is_some()
+            || self.row_height.is_some()
+            || self.folded.is_some()
+            || self.bus_kind.is_some()
+            || self.main_output.is_some()
+            || self.phase_invert.is_some()
+            || self.swap_lr.is_some()
+            || self.stereo_separation.is_some()
+            || self.fx_off.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -317,6 +374,16 @@ pub struct FxAdd {
     /// Zero-based insertion slot. Omit to append.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mix: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FxSetMix {
+    pub track_id: String,
+    pub instance_id: String,
+    pub mix: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

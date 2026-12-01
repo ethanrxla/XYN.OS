@@ -1,0 +1,36 @@
+use serde::{Deserialize, Deserializer, Serialize};
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BusKind {
+    #[default]
+    Bus,
+    Return,
+}
+
+impl BusKind {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Bus
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InputMonitor {
+    #[default]
+    Off,
+    Auto,
+    On,
+}
+
+impl InputMonitor {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
+pub(crate) fn nullable_field<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(deserializer).map(Some)
+}

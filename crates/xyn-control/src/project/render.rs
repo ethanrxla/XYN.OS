@@ -110,14 +110,34 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
         ));
     }
     let mut tracks = BTreeMap::new();
+    let solo_engaged = project.tracks.values().any(|track| track.solo);
     for (id, model) in &project.tracks {
         let mut track = if matches!(model.kind, TrackKind::Audio | TrackKind::Instrument) {
             Track::audio(id)
         } else {
             Track::bus(id)
         };
+        let unsupported_field = if model.solo_safe && solo_engaged {
+            Some("soloSafe")
+        } else if model.input_monitor != xyn_protocol::InputMonitor::Off {
+            Some("inputMonitor")
+        } else if model.phase_invert {
+            Some("phaseInvert")
+        } else if model.swap_lr {
+            Some("swapLR")
+        } else if model.stereo_separation != 0.0 {
+            Some("stereoSeparation")
+        } else {
+            None
+        };
+        if let Some(feature) = unsupported_field {
+            return Err(unsupported(id, feature));
+        }
         track.gain = gain(model.gain_db);
         track.mute = model.muted;
+        track.solo = model.solo;
+        track.pan = model.pan.or(track.pan);
+        track.output = project.main_target(model, master).map(str::to_owned);
         tracks.insert(id.as_str(), track);
     }
     for send in project.sends.values() {

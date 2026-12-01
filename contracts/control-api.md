@@ -803,3 +803,43 @@ through output staging. Once the final publication begins, cancellation
 returns `BUSY`. Jobs leave the live revision unchanged. Inputs share
 a 512 MiB encoded-byte budget and mix and stems share a 115,200,000-frame
 output budget.
+
+#### Mixer fields
+
+`track.set` accepts `solo`, `soloSafe`, `pan` (−1 to 1),
+`inputMonitor` (`off`, `auto`, `on`), `colour` (`#RRGGBB` or
+null), `displayOrder`, `rowHeight` (20–512, default 36), `folded`,
+`busKind`, and `mainOutput`. Monitor applies to audio and instrument
+tracks. Fold and solo-safe apply to buses and returns. The master
+cannot be soloed. `bus.create` accepts `kind` (`bus` or `return`) and
+`soloSafe`. Omitted display order is zero, with track ID as a stable
+tie-breaker. `mainOutput` is `"master"` or a bus ID. It is a separate
+edge from channel routes and participates in graph cycle validation.
+Projects without an explicit choice keep their existing routing.
+
+`track.set` also takes `phaseInvert`, `swapLR`, `stereoSeparation`
+(−1 to 1) and `fxOff`. For stereo, the reference order is input selection,
+phase inversion on both channels, channel swap, separation using
+`side *= 1 - amount`, then the insert chain, pre-fader send tap,
+fader and pan, and post-fader sends and main output. `fx.add` accepts
+initial `mix`, and `fx.setMix` updates one insert by track and instance
+ID. Wet mix is in [0, 1] and defaults to 1. At an active insert the
+reference blend is dry × (1 − mix) + wet × mix. `fxOff` holds every
+insert and preserves individual bypass settings and sends.
+
+The control mock exposes the effective graph through `mixer.latency`.
+It reports zero insert latency for held, bypassed, or zero-mix inserts.
+In solo mode, `soloAudible` lists tracks on the open paths. A soloed
+bus opens its contributing paths. A solo-safe bus keeps its downstream
+path open without opening unrelated upstream sources. Muted tracks
+stay closed. The offline renderer supports the main output, pan and
+ordinary solo. It runs inserts before the pre-fader tap and the fader
+and pan before the post-fader tap. The plan adapter refuses active
+monitoring, solo-safe during solo, phase, swap and separation with the
+affected track ID. Offline plug-in bypass still requires an explicit
+opt-in.
+
+Schema 13 stores the non-default settings. Schema 12 opens with the
+prior signal and routing defaults, wet mix at one, and neutral strip
+controls. These settings use the ordinary transaction, journal, history
+and model-event paths. Gain gestures remain gain-only.

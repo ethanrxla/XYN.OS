@@ -330,3 +330,191 @@ fn engine_health_events_gate_edits_and_restart_restores_the_same_revision() {
     assert_eq!(refused.error.unwrap().code, ErrorCode::EngineUnavailable);
     assert_eq!(refused.revision, created.revision);
 }
+
+#[derive(Default)]
+struct MixerMock {
+    settings: Arc<std::sync::Mutex<Vec<Command>>>,
+}
+
+impl EngineControl for MixerMock {
+    fn apply(&mut self, command: &Command) -> Result<(), Error> {
+        self.settings.lock().unwrap().push(command.clone());
+        Ok(())
+    }
+
+    fn apply_transaction(&mut self, commands: &[Command]) -> Result<(), (Option<usize>, Error)> {
+        self.settings.lock().unwrap().extend_from_slice(commands);
+        Ok(())
+    }
+
+    fn restore_project(&mut self, _: &Value) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn has_plugin_descriptor(&self, _: &str) -> bool {
+        true
+    }
+
+    fn plugin_latency_samples(&mut self, _: &xyn_protocol::PluginInstance) -> u32 {
+        128
+    }
+}
+
+#[test]
+fn mixer_fields_survive_transaction_history_checkpoint_and_events() {
+    const BUS: &str = "00000000-0000-4000-8000-000000000003";
+    const RETURN: &str = "00000000-0000-4000-8000-000000000004";
+    const FX: &str = "00000000-0000-4000-8000-000000000005";
+    const MASTER: &str = "00000000-0000-0000-0000-000000000000";
+    let engine = MixerMock::default();
+    let acknowledged = engine.settings.clone();
+    let server = Server::start(engine, Capabilities::full());
+    let socket = &server.socket;
+    let apply = |id, route, args| {
+        let response = request(socket, id, route, args);
+        assert_eq!(response.status, Status::Applied, "{response:?}");
+        response
+    };
+    apply(
+        "track",
+        "track.create",
+        json!({"trackId":TRACK,"name":"Drums"}),
+    );
+    apply(
+        "other",
+        "track.create",
+        json!({"trackId":OTHER,"name":"Other"}),
+    );
+    apply("bus", "bus.create", json!({"trackId":BUS,"name":"Group"}));
+    apply(
+        "return",
+        "bus.create",
+        json!({"trackId":RETURN,"name":"Return","kind":"return","soloSafe":true}),
+    );
+    apply(
+        "fx",
+        "fx.add",
+        json!({"trackId":TRACK,"instanceId":FX,"pluginId":"fixture:effect","mix":0.75}),
+    );
+    let saved = apply("before", "project.save", json!({"path":"Song.json"}));
+    let (_, events) = subscribe(
+        socket,
+        &tool_request(
+            "model-events".into(),
+            "events.subscribe".into(),
+            json!({"kinds":["model"]}),
+            None,
+        ),
+    )
+    .unwrap();
+    let mut events = events.unwrap();
+    let mut change = tool_request(
+        "mix".into(),
+        "project.transaction".into(),
+        json!({
+            "commands":[
+                {"command":"track.set","args":{"trackId":TRACK,"pan":-0.25,"inputMonitor":"auto",
+                    "colour":"#FF0033","displayOrder":4,"rowHeight":96,"mainOutput":BUS,
+                    "phaseInvert":true,"swapLR":true,"stereoSeparation":-0.5,"fxOff":true}},
+                {"command":"track.set","args":{"trackId":BUS,"solo":true,"folded":true}},
+                {"command":"track.set","args":{"trackId":RETURN,"busKind":"return","soloSafe":true}},
+                {"command":"fx.setMix","args":{"trackId":TRACK,"instanceId":FX,"mix":0.25}}
+            ]
+        }),
+        Some(saved.revision),
+    );
+    change.transaction_id = Some("mixer-transaction".into());
+    let applied = call(socket, &change).unwrap();
+    assert_eq!(applied.status, Status::Applied, "{applied:?}");
+    let model_event = events.read_event().unwrap().unwrap();
+    assert_eq!(model_event.kind, EventKind::Model);
+    assert_eq!(model_event.revision, applied.revision);
+    assert_eq!(
+        model_event.payload["commands"][0]["args"]["stereoSeparation"],
+        -0.5
+    );
+    assert_eq!(model_event.payload["commands"][3]["args"]["mix"], 0.25);
+    assert!(
+        acknowledged
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|cmd| matches!(cmd, Command::TrackSet(args) if args.swap_lr == Some(true)))
+    );
+    let state = apply("after", "project.get", json!({})).result.unwrap();
+    assert_eq!(state["tracks"][TRACK]["mainOutput"], BUS);
+    assert_eq!(state["tracks"][TRACK]["effects"][FX]["mix"], 0.25);
+    assert_eq!(state["tracks"][TRACK]["effects"][FX]["bypass"], false);
+    assert_eq!(state["tracks"][RETURN]["busKind"], "return");
+    let latency = apply("held", "mixer.latency", json!({})).result.unwrap();
+    assert_eq!(latency["pluginLatencySamples"][FX], 0);
+    assert_eq!(latency["soloAudible"], json!([MASTER, TRACK, BUS, RETURN]));
+
+    let cycle = request(
+        socket,
+        "cycle",
+        "route.connect",
+        json!({
+            "routeId":"00000000-0000-4000-8000-000000000006",
+            "source":{"kind":"track","trackId":BUS,"channel":0},
+            "destination":{"kind":"track","trackId":TRACK,"channel":0}
+        }),
+    );
+    assert_eq!(cycle.error.unwrap().cycle_path, [BUS, TRACK, BUS]);
+    apply("undo", "project.undo", json!({}));
+    assert_eq!(
+        apply("undone", "mixer.latency", json!({})).result.unwrap()["pluginLatencySamples"][FX],
+        128
+    );
+    apply("redo", "project.redo", json!({}));
+    let restored = apply("redone", "project.get", json!({})).result.unwrap();
+    assert_eq!(restored["tracks"], state["tracks"]);
+    apply("checkpoint", "project.save", json!({"path":"Song.json"}));
+    apply("open", "project.open", json!({"path":"Song.json"}));
+    let reopened = apply("opened", "project.get", json!({})).result.unwrap();
+    assert_eq!(reopened["tracks"], state["tracks"]);
+    apply(
+        "re-enable",
+        "track.set",
+        json!({"trackId":TRACK,"fxOff":false,"colour":null}),
+    );
+    let unheld = apply("unheld", "project.get", json!({})).result.unwrap();
+    assert!(unheld["tracks"][TRACK].get("colour").is_none());
+    assert_eq!(unheld["tracks"][TRACK]["effects"][FX]["bypass"], false);
+}
+
+#[test]
+fn schema_twelve_projects_keep_neutral_mixer_defaults() {
+    let server = Server::start(MixerMock::default(), Capabilities::full());
+    let socket = &server.socket;
+    let create = request(
+        socket,
+        "track",
+        "track.create",
+        json!({"trackId":TRACK,"name":"Legacy"}),
+    );
+    assert_eq!(create.status, Status::Applied);
+    let saved = request(socket, "save", "project.save", json!({"path":"New.json"}));
+    assert_eq!(saved.status, Status::Applied);
+    let root = server.root.join("projects");
+    let mut v12: Value = serde_json::from_slice(&fs::read(root.join("New.json")).unwrap()).unwrap();
+    v12["schemaVersion"] = 12.into();
+    fs::write(root.join("Legacy.json"), serde_json::to_vec(&v12).unwrap()).unwrap();
+    let opened = request(
+        socket,
+        "open-legacy",
+        "project.open",
+        json!({"path":"Legacy.json"}),
+    );
+    assert_eq!(opened.status, Status::Applied, "{opened:?}");
+    let upgraded = request(
+        socket,
+        "upgrade",
+        "project.save",
+        json!({"path":"Legacy.json"}),
+    );
+    assert_eq!(upgraded.status, Status::Applied);
+    let v13: Value = serde_json::from_slice(&fs::read(root.join("Legacy.json")).unwrap()).unwrap();
+    assert_eq!(v13["schemaVersion"], 13);
+    assert_eq!(v13["project"], v12["project"]);
+}

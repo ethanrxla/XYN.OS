@@ -4,6 +4,8 @@ pub(crate) use bundle::rooted_asset_path;
 mod automation;
 mod markers;
 mod mixer;
+mod mixer_fields;
+use mixer_fields::*;
 pub(crate) mod render;
 mod scenes;
 mod timeline;
@@ -15,8 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use xyn_model::GainDb;
 use xyn_protocol::{
-    Command, Error, ErrorCode, FxAdd, FxSetParam, InputPort, OutputPort, PluginInstance,
-    RouteConnect, SendAdd, SourceTrackKind, TrackClone, TrackSet,
+    BusKind, Command, Error, ErrorCode, FxAdd, FxSetParam, InputMonitor, InputPort, OutputPort,
+    PluginInstance, RouteConnect, SendAdd, SourceTrackKind, TrackClone, TrackSet,
 };
 
 pub(crate) use xyn_protocol::MAX_LABEL_CHARS;
@@ -55,6 +57,34 @@ struct Track {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     muted: bool,
     gain_db: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    solo: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    solo_safe: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pan: Option<f32>,
+    #[serde(default, skip_serializing_if = "InputMonitor::is_default")]
+    input_monitor: InputMonitor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    colour: Option<String>,
+    #[serde(default, skip_serializing_if = "automatic_order")]
+    display_order: i32,
+    #[serde(default = "default_row_height", skip_serializing_if = "default_height")]
+    row_height: u16,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    folded: bool,
+    #[serde(default, skip_serializing_if = "BusKind::is_default")]
+    bus_kind: BusKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    main_output: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    phase_invert: bool,
+    #[serde(default, rename = "swapLR", skip_serializing_if = "std::ops::Not::not")]
+    swap_lr: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    stereo_separation: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fx_off: bool,
     effects: BTreeMap<String, Effect>,
     effect_chain: Vec<String>,
 }
@@ -105,6 +135,8 @@ impl From<SourceTrackKind> for TrackKind {
 struct Effect {
     plugin_id: String,
     bypass: bool,
+    #[serde(default = "unity_mix", skip_serializing_if = "is_unity_mix")]
+    mix: f32,
     #[serde(skip)]
     missing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,7 +250,10 @@ impl Project {
                 self.add_track(&args.track_id, &args.name, args.kind.into())?;
             }
             Command::BusCreate(args) => {
-                self.add_track(&args.track_id, &args.name, TrackKind::Bus)?
+                self.add_track(&args.track_id, &args.name, TrackKind::Bus)?;
+                let bus = self.track_mut(&args.track_id)?;
+                bus.bus_kind = args.kind;
+                bus.solo_safe = args.solo_safe;
             }
             Command::SendAdd(args) => self.add_send(args)?,
             Command::SendSet(args) => self.set_send(args)?,
@@ -244,6 +279,15 @@ impl Project {
                 {
                     return Err(invalid("disconnect incoming and outgoing routes before removing the track"));
                 }
+                if self
+                    .tracks
+                    .values()
+                    .any(|track| track.main_output.as_deref() == Some(&args.track_id))
+                {
+                    return Err(invalid(
+                        "route tracks away from this main output before removal",
+                    ));
+                }
                 self.remove_session_track(&args.track_id)?;
                 self.tracks.remove(&args.track_id);
                 self.remove_track_lanes(&args.track_id);
@@ -254,14 +298,22 @@ impl Project {
             Command::TrackSet(args) => {
                 if let Some(gesture) = &args.gesture_id {
                     validate_label(gesture)?;
-                    if args.arm.is_some() || args.muted.is_some() {
-                        return Err(invalid("gain gestures cannot change arm or mute state"));
+                    if args.arm.is_some() || args.muted.is_some() || args.has_mixer_fields() {
+                        return Err(invalid("gain gestures can only change gainDb"));
                     }
                 }
-                let track = self.track_mut(&args.track_id)?;
-                if args.arm.is_none() && args.gain_db.is_none() && args.muted.is_none() {
-                    return Err(invalid("supply arm, muted or gainDb"));
+                if args.arm.is_none()
+                    && args.gain_db.is_none()
+                    && args.muted.is_none()
+                    && !args.has_mixer_fields()
+                {
+                    return Err(invalid("supply at least one track field"));
                 }
+                if let Some(output) = &args.main_output {
+                    self.set_main_output(&args.track_id, output)?;
+                }
+                let track = self.track_mut(&args.track_id)?;
+                track.apply_mixer_fields(args)?;
                 if let Some(gain) = args.gain_db {
                     track.gain_db = GainDb::new(gain)
                         .map_err(|err| invalid(&err.to_string()))?
@@ -287,6 +339,7 @@ impl Project {
                 {
                     return Err(invalid("plugin instance ID already exists"));
                 }
+                let mix = check_mix(args.mix.unwrap_or_else(unity_mix))?;
                 let track = self.track_mut(&args.track_id)?;
                 require_space(track.effects.len(), MAX_EFFECTS_PER_TRACK)?;
                 let slot = args.slot.map_or(track.effect_chain.len(), usize::from);
@@ -301,6 +354,7 @@ impl Project {
                         missing: false,
                         state_ref: None,
                         bypass: false,
+                        mix,
                         parameters: BTreeMap::new(),
                     },
                 );
@@ -319,6 +373,13 @@ impl Project {
                 }
                 let instance = chain.remove(previous);
                 chain.insert(slot, instance);
+            }
+            Command::FxSetMix(args) => {
+                self.require_available_plugin(&args.track_id, &args.instance_id)?;
+                let mix = check_mix(args.mix)?;
+                self.track_mut(&args.track_id)?
+                    .effect_mut(&args.instance_id)?
+                    .mix = mix;
             }
             Command::FxBypass(args) => {
                 if !args.bypass {
@@ -502,8 +563,11 @@ impl Project {
             return Err(invalid("supply new route IDs only for outgoing routes"));
         }
 
-        let gain = source.gain_db;
-        let muted = source.muted;
+        let settings = TrackSet {
+            arm: None,
+            ..source.mixer_edit(args.new_track_id.clone())
+        };
+        let main = source.main_output.clone();
         let name = args.name.as_ref().unwrap_or(&source.name).clone();
         self.add_track(&args.new_track_id, &name, kind)?;
         for (id, effect) in effects {
@@ -512,12 +576,14 @@ impl Project {
                 instance_id: id.clone(),
                 plugin_id: effect.plugin_id.clone(),
                 slot: None,
+                mix: Some(effect.mix),
             }))?;
             *self.track_mut(&args.new_track_id)?.effect_mut(&id)? = effect;
         }
-        let output = self.track_mut(&args.new_track_id)?;
-        output.gain_db = gain;
-        output.muted = muted;
+        self.apply(&Command::TrackSet(settings))?;
+        if let Some(target) = main {
+            self.set_main_output(&args.new_track_id, &target)?;
+        }
         self.copy_automation(
             &args.source_track_id,
             &args.new_track_id,
@@ -543,15 +609,13 @@ impl Project {
         }
         let mut checked = Self::default();
         checked.tracks.clear();
+        let mut main_outputs = Vec::new();
         for (track_id, track) in self.tracks {
             checked.add_track(&track_id, &track.name, track.kind)?;
-            checked.apply(&Command::TrackSet(TrackSet {
-                track_id: track_id.clone(),
-                arm: Some(track.armed),
-                muted: Some(track.muted),
-                gain_db: Some(track.gain_db),
-                gesture_id: None,
-            }))?;
+            checked.apply(&Command::TrackSet(track.mixer_edit(track_id.clone())))?;
+            if let Some(target) = track.main_output {
+                main_outputs.push((track_id.clone(), target));
+            }
             let mut effects = track.effects;
             for instance_id in track.effect_chain {
                 let effect = effects.remove(&instance_id).ok_or_else(|| {
@@ -562,6 +626,7 @@ impl Project {
                     instance_id: instance_id.clone(),
                     plugin_id: effect.plugin_id,
                     slot: None,
+                    mix: Some(effect.mix),
                 }))?;
                 for (parameter_id, value) in effect.parameters {
                     checked.apply(&Command::FxSetParam(FxSetParam {
@@ -579,6 +644,9 @@ impl Project {
             if !effects.is_empty() {
                 return Err(invalid("effect is missing from the checkpoint chain"));
             }
+        }
+        for (track, target) in main_outputs {
+            checked.set_main_output(&track, &target)?;
         }
         for (key, route) in self.routes {
             if key != route.route_id {
@@ -668,6 +736,20 @@ impl Track {
             armed: false,
             muted: false,
             gain_db: GainDb::UNITY.db(),
+            solo: false,
+            solo_safe: false,
+            pan: None,
+            input_monitor: InputMonitor::Off,
+            colour: None,
+            display_order: 0,
+            row_height: DEFAULT_ROW_HEIGHT,
+            folded: false,
+            bus_kind: BusKind::Bus,
+            main_output: None,
+            phase_invert: false,
+            swap_lr: false,
+            stereo_separation: 0.0,
+            fx_off: false,
             effects: BTreeMap::new(),
             effect_chain: Vec::new(),
         }

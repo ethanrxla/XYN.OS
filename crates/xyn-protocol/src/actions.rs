@@ -409,8 +409,9 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             json!(["sourceTrackId", "newTrackId"]),
         ),
         "bus.create" => (
-            "Create a mixer bus",
-            json!({"trackId": id, "name": label}),
+            "Create a mixer bus or return",
+            json!({"trackId": id, "name": label,"kind":{"enum":["bus","return"]},
+                "soloSafe":{"type":"boolean"}}),
             json!(["trackId", "name"]),
         ),
         "send.add" => (
@@ -436,19 +437,33 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             json!(["trackId", "name"]),
         ),
         "track.set" => (
-            "Set recording arm, mute or track gain",
-            json!({"trackId": id, "arm": {"type": "boolean"}, "muted": {"type":"boolean"}, "gainDb": {"type": "number", "minimum": -144, "maximum": 24}, "gestureId": label}),
+            "Update track mixer controls and display settings",
+            json!({"trackId":id,"arm":{"type":"boolean"},"muted":{"type":"boolean"},
+                "gainDb":{"type":"number","minimum":-144,"maximum":24},"gestureId":label,
+                "solo":{"type":"boolean"},"soloSafe":{"type":"boolean"},
+                "pan":{"type":"number","minimum":-1,"maximum":1},"inputMonitor":{"enum":["off","auto","on"]},
+                "colour":{"type":["string","null"],"pattern":"^#[0-9a-fA-F]{6}$"},
+                "displayOrder":{"type":"integer","minimum":i32::MIN,"maximum":i32::MAX},
+                "rowHeight":{"type":"integer","minimum":20,"maximum":512},"folded":{"type":"boolean"},
+                "busKind":{"enum":["bus","return"]},"mainOutput":{"anyOf":[id,{"const":"master"}]},
+                "phaseInvert":{"type":"boolean"},"swapLR":{"type":"boolean"},
+                "stereoSeparation":{"type":"number","minimum":-1,"maximum":1},"fxOff":{"type":"boolean"}}),
             json!(["trackId"]),
         ),
         "fx.add" => (
             "Create a track-owned plugin instance",
-            json!({"trackId": id, "instanceId": id, "pluginId": label, "slot": slot}),
+            json!({"trackId": id, "instanceId": id, "pluginId": label, "slot": slot,"mix":{"type":"number","minimum":0,"maximum":1}}),
             json!(["trackId", "instanceId", "pluginId"]),
         ),
         "fx.move" => (
             "Move an effect to a zero-based slot in its track's chain",
             json!({"trackId": id, "instanceId": id, "slot": slot}),
             json!(["trackId", "instanceId", "slot"]),
+        ),
+        "fx.setMix" => (
+            "Set an insert's wet mix",
+            json!({"trackId":id,"instanceId":id,"mix":{"type":"number","minimum":0,"maximum":1}}),
+            json!(["trackId", "instanceId", "mix"]),
         ),
         "fx.bypass" => (
             "Set whether one effect is bypassed",
