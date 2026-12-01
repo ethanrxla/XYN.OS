@@ -82,4 +82,11 @@ jobs:
       - name: Control preview test
         run: nix build --no-link -L .#checks.x86_64-linux.control-preview
       - name: DAOS smoke test (a tone through the Control API, Maolan and PipeWire)
-        run: nix build --no-link -L .#checks.x86_64-linux.daos-smoke
+        run: nix build -L --out-link daos-smoke .#checks.x86_64-linux.daos-smoke
+      # The audio takes and the PipeWire recordings (monitor stream, pw-top, profiler) for Trace.
+      - name: Keep the DAOS smoke evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: daos-smoke-evidence
+          path: daos-smoke/evidence.tgz
+          retention-days: 14

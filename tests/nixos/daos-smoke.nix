@@ -10,6 +10,11 @@
 # also checks that the audio thread runs real-time, and that a restarted service recovers the
 # saved project into a fresh engine that plays it again.
 #
+# Along the way it records the real PipeWire graph for the Trace tool's replay tests (wiring plan,
+# task C6): the `pw-dump --monitor` stream of the whole run (the engine's stream, five recordings
+# coming and going, the service restart), and `pw-top -b` and `pw-profiler -J` while the tone
+# plays. They go into the evidence tarball, which CI keeps as the `daos-smoke-evidence` artifact.
+#
 # Functional evidence only. Under QEMU the levels are exact but timings are not native ones
 # (AGENTS.md). Needs KVM to be quick; CI runs it in the manual `vm-test` job.
 #
@@ -89,8 +94,10 @@ pkgs.testers.runNixOSTest {
         assert response["status"] == "applied", f"{route} was not applied: {response}"
         return response
 
-    def capture(name):
-        """Record the sink monitor while the project plays from the start; return sox stats."""
+    def capture(name, alongside=None):
+        """Record the sink monitor while the project plays from the start; return sox stats.
+
+        `alongside` is a command started in the background once the project plays."""
         wav = f"/tmp/{name}.wav"
         as_dev(
             "pw-record --target xyn-test-sink -P stream.capture.sink=true "
@@ -99,6 +106,8 @@ pkgs.testers.runNixOSTest {
         machine.sleep(timedelta(seconds=2))
         xyn("transport.seek", {"tick": 0})
         xyn("transport.play", {})
+        if alongside:
+            as_dev(alongside)
         machine.sleep(timedelta(seconds=6))
         state = xyn("transport.stop", {})["result"]
         as_dev("kill -INT $(cat /tmp/rec.pid)")
@@ -127,6 +136,8 @@ pkgs.testers.runNixOSTest {
     )
     sink = as_dev("pw-dump | jq -r '.[] | select(.info.props[\"node.name\"] == \"xyn-test-sink\") | .id'").strip()
     as_dev(f"wpctl set-default {sink} && wpctl set-volume {sink} 1.0 && wpctl status")
+    # The live graph for Trace: the initial dump, then every change until the end of the test.
+    as_dev("pw-dump --monitor --no-colors > /tmp/pw-monitor.json 2> /tmp/pw-monitor.log & echo $! > /tmp/monitor.pid")
 
     with subtest("a tone file in the project folder"):
         as_dev(f"mkdir -p {PROJECTS} && cp {FIX} {PROJECTS}/tone.wav && chmod 644 {PROJECTS}/tone.wav")
@@ -166,7 +177,12 @@ pkgs.testers.runNixOSTest {
         xyn("project.save", {"path": "smoke.xyn"})
 
     with subtest("the tone plays through the engine and PipeWire"):
-        full = capture("tone")
+        full = capture(
+            "tone",
+            alongside="pw-top -b -n 4 > /tmp/pw-top.txt 2>&1 & "
+            + "timeout -s INT 5 pw-profiler -J -n 1000 -o /tmp/pw-profiler.json-stream"
+            + " > /tmp/pw-profiler.log 2>&1 &",
+        )
         assert full["rms"] > 0.01, f"captured audio is silent: {full}"
         assert 900 <= full["freq"] <= 1100, f"not the 1 kHz tone: {full}"
         # -18 dBFS peak is 0.126; leave room for a pan law, but not for a missing or doubled signal.
@@ -228,8 +244,15 @@ pkgs.testers.runNixOSTest {
         assert abs(again["peak"] - trimmed["peak"]) <= 0.02, f"{again} vs {trimmed}"
 
     print(as_dev("journalctl --user -u xynd --no-pager"))
+    as_dev("kill -INT $(cat /tmp/monitor.pid)")
+    machine.wait_until_fails("kill -0 $(cat /tmp/monitor.pid)", timeout=timedelta(seconds=30))
+    machine.succeed("pkill -INT -x pw-top; pkill -INT -x pw-profiler; true")
+    print(machine.succeed("cd /tmp && ls -l pw-* && cat pw-monitor.log pw-profiler.log"))
+    # The recordings are a by-product for Trace; only an empty monitor stream fails the test.
+    machine.succeed("grep -q 'PipeWire:Interface:Node' /tmp/pw-monitor.json")
     machine.succeed(
-        "cd /tmp && tar czf /tmp/evidence.tgz tone.wav quiet.wav muted.wav trimmed.wav recovered.wav *.log"
+        "cd /tmp && tar czf /tmp/evidence.tgz tone.wav quiet.wav muted.wav trimmed.wav recovered.wav"
+        + " *.log pw-*.json* pw-top.txt"
     )
     machine.copy_from_machine("/tmp/evidence.tgz")
   '';
