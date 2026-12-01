@@ -55,6 +55,12 @@ const SCROLL: f32 = 10.0;
 fn window_size(wide: f32, high: f32) -> Size {
     Size::new(wide.clamp(NARROWEST, WIDEST), high + BAR + SCROLL)
 }
+
+/// The smallest the window may be made: as tall as the strips, so that no arm key or fader is cut off (they are
+/// placed at fixed heights), and no narrower than the narrowest window. Wider projects scroll sideways instead.
+fn least_size(high: f32) -> Size {
+    Size::new(NARROWEST, high + BAR + SCROLL)
+}
 const FRAME: Duration = Duration::from_micros(16_667);
 /// How often a shell wired to a control service reads the project again.
 const POLL: Duration = Duration::from_millis(250);
@@ -282,7 +288,12 @@ impl Shell {
         self.layout = Layout::of(&self.mixer);
         self.relayer();
         let (wide, high) = self.layout.size();
-        window::latest().and_then(move |id| window::resize(id, window_size(wide, high)))
+        window::latest().and_then(move |id| {
+            Task::batch([
+                window::set_min_size(id, Some(least_size(high))),
+                window::resize(id, window_size(wide, high)),
+            ])
+        })
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -733,8 +744,12 @@ fn main() -> iced::Result {
         .title("XynOS")
         .theme(|_: &Shell| theme())
         .subscription(Shell::subscription)
-        .window_size(window_size(wide, high))
-        .resizable(true);
+        .window(window::Settings {
+            size: window_size(wide, high),
+            min_size: Some(least_size(high)),
+            resizable: true,
+            ..window::Settings::default()
+        });
     for file in fonts() {
         app = app.font(file);
     }
@@ -858,6 +873,17 @@ mod tests {
             let _ = shell.update(*message);
         }
         sent
+    }
+
+    #[test]
+    fn the_window_cannot_be_made_shorter_than_its_strips() {
+        for (wide, high) in [(300.0, 400.0), (900.0, 520.0), (4000.0, 520.0)] {
+            let opened = window_size(wide, high);
+            let least = least_size(high);
+            assert_eq!(least.height, opened.height, "{wide} x {high}");
+            assert!(least.height >= high + BAR, "the strips fit under the bar");
+            assert!(least.width <= opened.width, "{wide} x {high}");
+        }
     }
 
     #[test]
