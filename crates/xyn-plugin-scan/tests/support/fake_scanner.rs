@@ -36,7 +36,10 @@ fn main() {
         let mut host_pid = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut host_pid).unwrap();
         assert!(child.try_wait().unwrap().is_none());
-        println!("{} {visible}", host_pid.trim());
+        let status = fs::read_to_string("/proc/self/status").unwrap();
+        let group = status.lines().find_map(|line| line.strip_prefix("NSpgid:")).unwrap();
+        let group = group.split_whitespace().last().unwrap();
+        println!("{} {visible} {}", host_pid.trim(), group == process::id().to_string());
         return;
     }
     let mode = fs::read_to_string(&path).expect("fixture mode");

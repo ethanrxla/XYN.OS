@@ -31,9 +31,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Failure, discovery::open_directory, valid_path};
 
-pub(crate) const PREFIX: &[u8] = b"xyn-sandbox-v2 ";
+pub(crate) const PREFIX: &[u8] = b"xyn-sandbox-v3 ";
 pub(crate) const MAX_REPORT_BYTES: usize = 768;
-const LAUNCH: &str = "--xyn-sandbox-v2";
+const LAUNCH: &str = "--xyn-sandbox-v3";
 const EXEC_ERROR: u8 = b'E';
 const WORKER_STATUS: u8 = b'S';
 pub use process_isolation::ProcessIsolation;
@@ -51,24 +51,58 @@ pub(crate) fn spawn(mut command: Command) -> Result<(Child, UnixStream), Failure
     Ok((child, reader))
 }
 
-// Only the launcher and reaper can write to this channel. Read after both exit.
-pub(crate) fn worker_status(mut reader: &UnixStream) -> Result<ExitStatus, Failure> {
-    let mut record = [0; 5];
-    loop {
-        match reader.read(&mut record[..1]) {
-            Ok(0) => return Err(Failure::SandboxSetup),
-            Ok(_) => break,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(Failure::ProcessIo(error.kind())),
+// O(1). Authorize the same launcher only after it announces this protocol.
+pub(crate) fn authorize(mut channel: &UnixStream) -> Result<bool, Failure> {
+    let mut version = [0];
+    match channel.read(&mut version) {
+        Ok(1) if version == [3] => {
+            channel
+                .write_all(&[3])
+                .map_err(|e| Failure::ProcessIo(e.kind()))?;
+            Ok(true)
         }
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(false)
+        }
+        _ => Err(Failure::SandboxSetup),
     }
-    reader
-        .read_exact(&mut record[1..])
-        .map_err(|error| Failure::ProcessIo(error.kind()))?;
-    let value = i32::from_ne_bytes(record[1..].try_into().unwrap());
-    match record[0] {
-        EXEC_ERROR => Err(Failure::Exec { errno: value }),
-        WORKER_STATUS => Ok(ExitStatus::from_raw(value)),
+}
+
+fn handshake() -> io::Result<()> {
+    let mut channel = File::from(rustix::io::fcntl_dupfd_cloexec(io::stdin(), 3)?);
+    channel.write_all(&[3])?;
+    let mut version = [0];
+    channel.read_exact(&mut version)?;
+    if version != [3] {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+// O(1). Only the launcher and reaper can write here. An exec errno precedes
+// the reaper's wait status, which is available even if exec failed.
+pub(crate) fn worker_status(mut reader: &UnixStream) -> Result<(ExitStatus, Option<i32>), Failure> {
+    let mut read = || {
+        let mut record = [0; 5];
+        reader
+            .read_exact(&mut record)
+            .map_err(|_| Failure::SandboxSetup)?;
+        Ok((
+            record[0],
+            i32::from_ne_bytes(record[1..].try_into().unwrap()),
+        ))
+    };
+    match read()? {
+        (WORKER_STATUS, raw) => Ok((ExitStatus::from_raw(raw), None)),
+        (EXEC_ERROR, errno) => match read()? {
+            (WORKER_STATUS, raw) => Ok((ExitStatus::from_raw(raw), Some(errno))),
+            _ => Err(Failure::SandboxSetup),
+        },
         _ => Err(Failure::SandboxSetup),
     }
 }
@@ -198,6 +232,7 @@ pub enum Stage {
     Filesystem,
     ProcessIsolation,
     Seccomp,
+    Protocol,
 }
 
 /// Applied soft/hard limits, in the units of ResourceLimits. Earlier platform hard
@@ -561,6 +596,9 @@ pub fn launcher_main() -> ExitCode {
     report.descriptors_closed = true;
     if is_worker {
         return launch_worker(launch, report);
+    }
+    if handshake().is_err() {
+        return setup_failed(report, Stage::Protocol);
     }
     match process_isolation::start(&args) {
         Ok(exit) => exit,

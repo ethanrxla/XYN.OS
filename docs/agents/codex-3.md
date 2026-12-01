@@ -575,3 +575,7 @@ lacks Nix. Landlock enforcement also requires target verification. Claude
 owns the target checks and draft PRs. Architect review remains pending.
 
 Roll back by reverting `8bb461c` and this handoff from the stacked branch.
+
+## Prompt 25a — done
+
+The version 3 launcher and supervisor exchange a private authorization byte before launching the worker. Version 2 refuses the new invocation token. The namespace worker has its own process group, separate from the trusted launcher and reaper group. Exec failures retain both the errno and the worker's actual wait status. All 32 scanner supervisor tests passed. No dependencies changed. Revert the 25a commit and deploy its matching launcher to roll back.

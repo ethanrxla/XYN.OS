@@ -666,6 +666,7 @@ fn run_command(
     nonblocking(&stderr)?;
     let (mut out, mut err) = (0, 0);
     let mut header_len = None;
+    let mut authorized = false;
     let result = loop {
         let was_cancelled = cancelled.load(Ordering::Acquire);
         let timed_out = Instant::now() >= deadline;
@@ -702,6 +703,12 @@ fn run_command(
         if timed_out {
             break Err(Failure::Timeout);
         }
+        if !authorized {
+            match sandbox::authorize(&exec_channel) {
+                Ok(ready) => authorized = ready,
+                Err(error) => break Err(error),
+            }
+        }
         if let Some(stage) = execution.sandbox.setup_error {
             break Err(Failure::SandboxStage { stage });
         }
@@ -726,19 +733,22 @@ fn run_command(
             break Err(error);
         }
         if let Some(launcher_status) = launcher_status {
-            if header_len.is_none()
+            if !authorized
+                || header_len.is_none()
                 || execution.sandbox.process_isolation != sandbox::ProcessIsolation::Applied
                 || execution.sandbox.network != sandbox::Enforcement::Applied
                 || !launcher_status.success()
             {
                 break Err(Failure::SandboxSetup);
             }
-            let status = match sandbox::worker_status(&exec_channel) {
+            let (status, errno) = match sandbox::worker_status(&exec_channel) {
                 Ok(status) => status,
                 Err(error) => break Err(error),
             };
             execution.status = Some(status);
-            break if let Some(signal) = status.signal() {
+            break if let Some(errno) = errno {
+                Err(Failure::Exec { errno })
+            } else if let Some(signal) = status.signal() {
                 Err(Failure::Crash { signal })
             } else if let Some(code) = status.code().filter(|code| *code != 0) {
                 Err(Failure::BadExit { code })

@@ -1,6 +1,7 @@
 use std::{
     ffi::OsString,
     fs, io,
+    os::unix::process::CommandExt,
     process::{Command, ExitCode, Stdio},
 };
 
@@ -108,6 +109,9 @@ pub(super) fn reap(args: impl Iterator<Item = OsString>, report: Report) -> Exit
         set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
         let control = fcntl_dupfd_cloexec(io::stdin(), 3)?;
         let worker = Command::new(std::env::current_exe()?)
+            // Keep worker-originated group signals confined to the worker group.
+            // The supervisor still kills PID 1 via the launcher group.
+            .process_group(0)
             .arg(WORKER)
             .args(args)
             .stdin(Stdio::inherit())

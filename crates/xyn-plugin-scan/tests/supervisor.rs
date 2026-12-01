@@ -695,8 +695,14 @@ fn namespace_hides_the_supervisor_and_reaps_a_worker_descendant() {
     );
     assert_eq!(execution.failure, None, "{execution:?}");
     let output = std::str::from_utf8(&execution.stdout).unwrap();
-    let (descendant, visible) = output.trim().split_once(' ').unwrap();
-    assert_eq!(visible, "false");
+    let mut fields = output.split_whitespace();
+    let descendant = fields.next().unwrap();
+    assert_eq!(fields.next(), Some("false"));
+    assert_eq!(
+        fields.next(),
+        Some("true"),
+        "worker must own its process group"
+    );
     assert_reaped(descendant.parse().unwrap());
 }
 
@@ -1185,4 +1191,46 @@ fn oversized_vst3_does_not_hide_unrelated_candidates() {
     assert_eq!(report.candidates.len(), 1);
     assert_eq!(report.candidates[0].path, clap);
     assert_eq!(report.oversized_bundles, [bundle]);
+}
+
+#[test]
+fn older_launcher_is_refused_before_dispatch() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = Directory::new();
+    let old = directory.0.join("old-launcher");
+    let marker = directory.0.join("worker-ran");
+    fs::write(
+        &old,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --xyn-sandbox-v2 ]; then printf yes > '{}' ; fi\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o700)).unwrap();
+    let execution = run_sandboxed(
+        scanner(),
+        &Config::system(old),
+        Limits::default(),
+        &[],
+        None,
+    )
+    .unwrap();
+    assert_eq!(execution.failure, Some(Failure::SandboxSetup));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn exec_errno_retains_the_workers_exit_status() {
+    let directory = Directory::new();
+    let non_executable = directory.fixture("non-executable");
+    let execution =
+        run_sandboxed(&non_executable, &sandbox(), Limits::default(), &[], None).unwrap();
+    assert_eq!(
+        execution.failure,
+        Some(Failure::Exec {
+            errno: libc::EACCES
+        })
+    );
+    assert_eq!(execution.status.and_then(|status| status.code()), Some(126));
 }
