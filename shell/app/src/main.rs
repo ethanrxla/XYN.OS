@@ -182,10 +182,7 @@ impl Shell {
         let mut sprites = HashMap::new();
         for sheet in Sheet::ALL {
             let (wide, high) = sheet.size();
-            let side = match sheet {
-                Sheet::Lights | Sheet::Keys => high,
-                Sheet::FaderCap | Sheet::KnobBody => wide,
-            };
+            let side = sheet.cell();
             for left in (0..wide).step_by(side as usize) {
                 let from =
                     xyn_shell_core::paint::Rect::new(left as f32, 0.0, side as f32, high as f32);

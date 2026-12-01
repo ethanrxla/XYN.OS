@@ -643,6 +643,17 @@ impl Mixer {
         Ok(())
     }
 
+    /// Sends one edit of the channel rack or the piano roll (a pattern or note command). Like every change, it shows
+    /// only once the session has applied it, and a refusal goes to the bar.
+    pub fn edit(&mut self, command: &str, args: Value) -> Result<(), Refusal> {
+        self.act(command, args)
+    }
+
+    /// As [`Mixer::edit`], for edits the session applies all together, as one step for undo, or not at all.
+    pub fn edit_together(&mut self, label: &str, edits: &[(&str, Value)]) -> Result<(), Refusal> {
+        self.act_together(label, edits)
+    }
+
     /// Takes back the last step, as the session counts steps.
     pub fn undo(&mut self) -> Result<(), Refusal> {
         self.act("project.undo", json!({}))
