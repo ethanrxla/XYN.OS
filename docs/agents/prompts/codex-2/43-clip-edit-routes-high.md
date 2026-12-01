@@ -20,4 +20,4 @@ Parity in the same prompt: CLI (`xyn clip move|resize|remove`, `xyn audio-clip m
 
 Tests: model, journal, crash replay, schema (valid and invalid), undo and redo of each, the three-clip transaction, mock engine receives the change. Run the full checks.
 
-Then stop: this is the end of block W. Block X (xhigh, 44 to 46) is next.
+Then stop: this is the end of block W. Block W3 (high, 43a) is next.

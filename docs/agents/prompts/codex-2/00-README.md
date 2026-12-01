@@ -22,18 +22,20 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 | O | high | 33, 34, 35, 36 | done |
 | P | medium | 37, 38 | done |
 | W | high | 39, 40, 41, 41a, 43 | next |
+| W3 | high | 43a | not started |
 | X | xhigh | 44, 45, 46 | not started |
 | X2 | high | 47 (replaces 42) | not started |
 | (Ethan tests) | | | Claude turns what he finds into fix prompts |
 
-Chain 4, the wiring chain (added 2026-12-01, widened the same day at Ethan's ask so the controls work like a real DAOS), is blocks W, X and X2, run in file order, then Ethan tests. 39 is cut from `origin/codex/c2-daemon-parity` after a fetch (Claude pushed engine/maolan fixes there); each later prompt is cut from the one before.
+Chain 4, the wiring chain (added 2026-12-01, widened the same day at Ethan's ask so the controls work like a real DAOS), is blocks W, W3, X and X2, run in file order, then Ethan tests. 39 is cut from `origin/codex/c2-daemon-parity` after a fetch (Claude pushed engine/maolan fixes there); each later prompt is cut from the one before.
 
 - 39: Devin's findings on #100, #109 and #110.
 - 40: the engine gets the project's asset base and resolved plug-in locations; `audioClip.remove`.
 - 41: finished takes become clips through Codex 1's take import.
 - 41a: an instrument track's sound (sampler definition) lives in the project, `instrument.set`; export reads it.
 - 43: `clip.move`, `clip.resize`, `clip.remove`, `audioClip.move`.
-- 44: the mixer strip plays live in the Maolan adapter: pan, phase, FX off, solo; clip remove and move.
+- 43a (block W3): what the window needs: every strip field read back, colour and order at create, `track.reorder`, a track's input, effect display names.
+- 44: the mixer strip plays live in the Maolan adapter: pan, phase, FX off, solo, meters; clip remove and move.
 - 45: instrument tracks in the adapter: Xyn Sampler (CLAP) loaded and wired, state from 41a.
 - 46: pattern clips play live from the same note events as the export.
 - 47: parity, contracts, a daos-smoke VM test, and the list of what the window can use.

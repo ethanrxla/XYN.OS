@@ -159,7 +159,8 @@ Codex 1's chains 6 (blocks Q to S), Codex 2's chain 3 (N to P) and Codex 3's cha
 | Agent | Block | Effort | Prompts |
 |---|---|---|---|
 | Codex 2, chain 4 (on Ethan's PC) | W | high | 39 review fixes, 40 asset base, plug-in locations and `audioClip.remove`, 41 takes to clips, 41a instrument sound in the project, 43 clip move, resize and remove |
-| | X | xhigh | 44 strip plays live (pan, phase, FX off, solo), 45 instrument tracks with Xyn Sampler, 46 pattern clips play live (in `engine/maolan`) |
+| | W3 | high | 43a window fields: strip fields read back, colour and order at create, `track.reorder`, track input, effect display names |
+| | X | xhigh | 44 strip plays live (pan, phase, FX off, solo, meters), 45 instrument tracks with Xyn Sampler, 46 pattern clips play live (in `engine/maolan`) |
 | | X2 | high | 47 parity, contracts, daos-smoke VM test; then Ethan tests (42 folded in) |
 | Codex 3, chain 5 | Y | high | 32 review fixes (25c, 29a, 30a), 33 plug-in load plan and state checks |
 | | Z | medium | 34 recording inputs from the Trace graph, 35 contracts |

@@ -18,6 +18,8 @@ Today `refuse_unplayed_strip_fields` in `state.rs` refuses every strip field tha
 6. **Swap L/R and stereo separation**: Maolan 0.4.29 has no such control. Keep them refused with "not in the live engine yet; exports apply it" (check what `xyn-render` does and say the truth). Don't patch `maolan-engine` in this prompt.
 7. **Input monitor, bus kind, main output other than master**: stay refused (buses and recording are later chains).
 
+8. **Meters.** The control side streams meters (36: `EngineControl::meter_bus` and `meter_track`, `events.subscribe` with `kinds: ["meters"]`), but the adapter uses the default methods, so the window gets nothing. Feed the `MeterBus` from the live engine: per track and the master, sample peak, RMS, true peak and clip count for each channel at the track's `meterTap` (pre or post fader). Use Maolan's own track metering if 0.4.29 exposes it to the host; if it doesn't, measure in the adapter only if that can be done off the audio thread without copying audio, otherwise keep the default methods, write it in your notes as an upstream item, and say so in the contract. Clear slots on track remove, project switch and tap change as the contract says. Test with the fake backend.
+
 Also make the adapter play the routes 40 and 43 added: `audioClip.remove` and `audioClip.move` (same Maolan calls as place and remove), and refuse pattern clip edits with the same message as `clip.place` until 46.
 
 Restore, undo, redo and the engine restart path (`Adapter::restart`, the crash takeover that rebuilds the mirror) must replay the strip state. Add tests: each field through `track.set`, restore of a saved project with them set, restart keeps them, a refused field leaves the mirror untouched.
