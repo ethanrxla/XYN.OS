@@ -361,3 +361,21 @@ with the default window, hop and threshold settings, including FFT setup.
 
 - Branch `codex/c1-contracts-4`, implementation `567edea`, stacked on `codex/c1-benches-2` at `4d28398`. Added recording, sampler and click contracts, updated the renderer contract and media README, and linked the behaviors to named regression tests. Added seven targeted tests for start-time validation, cache failure, fractional interpolation, tail defaults, instrument routing and monitor-only bounce behavior. Existing tests additionally cover waveform page capacity, event backpressure, literal stem IDs and invalid instrument MIDI. No production behavior or dependencies changed in prompt 36.
 - Rust 1.99.1 formatting, workspace Clippy with warnings denied and 248 locked workspace tests passed. All six separate FFmpeg tests passed. Verified every named test in the new contract sections against the source. Pending: Claude runs `scripts/check`, opens the stacked draft PRs and hands off for architect review. Device behavior, native timing, real-drum tuning and power-loss validation remain pending. To roll back this prompt, drop its documentation/evidence branch from the stack. Block J and Chain 4 end here.
+
+### Chain 43 format decision
+
+The BSD-2-Clause maolan-plugin-host 0.1.3 crate from crates.io includes a CLAP scanner (src/scan.rs), CLAP runtime dispatch (src/cli.rs and src/host.rs), and Linux CLAP search paths (src/paths.rs). It also includes a Unix LV2 dependency and LV2 scan/run paths. CLAP is the first choice in prompt 43. Clack plugin, host and extensions 0.2.0 use MIT OR Apache-2.0. Use Clack without depending on the Maolan adapter.
+
+### Chain 43 done
+
+- Branch `codex/c1-plugin-boundary`, implementation `0a190ef` from `origin/main` at `7b962f8`. Stable CLAP ID `org.xynos.sampler`. Versioned zone map and hash-verified asset references load on the control thread. An active load requests host reactivation.
+- ABI audit: one Clack export macro in `src/ffi.rs:26` (240 lines in the module), zero handwritten production unsafe blocks. Two commented test loader calls in `src/ffi/tests.rs:191` and `:204` (206 lines in the test module). Crate-level unsafe denial is relaxed only for `ffi`. Clack and clap-sys are pinned in Cargo.lock.
+- Rust 1.99.1 on arm64 macOS: cargo fmt and strict Clippy for xyn-plugin-wrap, xyn-sampler and xyn-render passed. Locked tests for those crates passed 72/72. Clack loaded the built shared library, matched xyn-render at 1e-6, restored state in a fresh instance, and the linked ABI callback measured zero allocations or deallocations.
+- Linux and live Maolan loading are pending. Full workspace tests and Clippy on macOS stop in existing Linux-only landlock and seccompiler dependencies. Nix scripts/check and VM validation are pending.
+
+### Chain 44 done
+
+- Branch `codex/c1-meter-bus`, implementation `8fb7720`, stacked on prompt 43 at `1bf5f84`. MeterBus publishes stereo or mono block peak, RMS and streaming 4× true peak. A track removal clears FIR history and gives the adapter a sequence barrier for slot reuse. No new dependencies.
+- Rust 1.99.1 on arm64 macOS: fmt and strict Clippy for xyn-meter, xyn-plugin-wrap, xyn-sampler and xyn-render passed. Locked tests passed 83/83. Four MeterBus tests cover block metrics, invalid inputs, sequence barriers, no torn frames across 32,768 publications, and progress with a stalled consumer and zero producer allocations and deallocations.
+- Criterion group `cloud-only/meter-bus-stereo-48000` ran locally as a benchmark smoke check. Local arm64 macOS estimates were 10.161 µs at 64 frames, 19.957 µs at 128, and 159.35 µs at 1024. Cloud timing remains pending. Full-workspace Mac Clippy/tests stopped in existing Linux-only landlock and seccompiler. Nix and VM checks remain pending.
+- Block Q stops after 44.
