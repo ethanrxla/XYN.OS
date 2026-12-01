@@ -662,7 +662,14 @@ impl Mixer {
     }
 
     /// Takes in the session's answer to a change: the project read again, or the refusal for the bar.
+    /// A change the session applied but could not write to its journal comes with a warning, which takes the bar:
+    /// the change is live but would be lost if the service stopped before a save.
     fn take(&mut self, answer: Response) -> Result<(), Refusal> {
+        let warning = answer
+            .result
+            .as_ref()
+            .and_then(|result| result["journalWarning"].as_str())
+            .map(str::to_owned);
         match (answer.status, answer.error) {
             (Status::Applied, _) => {
                 self.refused = None;
@@ -671,7 +678,11 @@ impl Mixer {
                     self.refused = Some(error.message.clone());
                     return Err(error);
                 }
-                self.read()
+                self.read()?;
+                if let Some(warning) = warning {
+                    self.told = Some(format!("Applied, but not kept: {warning}"));
+                }
+                Ok(())
             }
             (_, Some(error)) => {
                 self.refused = Some(error.message.clone());
@@ -878,6 +889,27 @@ mod tests {
             (0, 0),
             "one undo takes both back"
         );
+    }
+
+    #[test]
+    fn a_change_applied_but_not_journalled_says_so() {
+        let mut mixer = Mixer::demo();
+        let answer = Response {
+            request_id: "r".into(),
+            status: Status::Applied,
+            revision: 0,
+            result: Some(
+                json!({"journalWarning": "edit applied but journal sync failed; save to keep the edit: disk full"}),
+            ),
+            error: None,
+        };
+        mixer.take(answer).unwrap();
+        assert_eq!(
+            mixer.status(),
+            "Applied, but not kept: edit applied but journal sync failed; save to keep the edit: disk full"
+        );
+        mixer.toggle_mute(2).unwrap();
+        assert_eq!(mixer.status(), "The session applied the last change");
     }
 
     #[test]
