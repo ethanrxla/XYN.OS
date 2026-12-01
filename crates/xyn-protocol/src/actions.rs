@@ -124,8 +124,8 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             "Subscribe to acknowledged session changes",
             json!({
                 "fromSequence":{"type":"integer","minimum":0},
-                "kinds":{"type":"array","uniqueItems":true,"maxItems":7,
-                         "items":{"enum":["model","transport","history","project","engine","render","meters"]}},
+                "kinds":{"type":"array","uniqueItems":true,"maxItems":9,
+                         "items":{"enum":["model","transport","history","project","engine","render","meters","record.take","record.warning"]}},
                 "metersHz":{"type":"integer","minimum":1,"maximum":60}
             }),
             json!([]),

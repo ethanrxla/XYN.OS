@@ -457,3 +457,17 @@ Branch codex/c2-engine-context stacks on prompt 39 and preserves Claude's Maolan
 - installed_registry_lookups_precede_engine_edits_and_restore_missing_placeholders checks known, unknown and quarantined descriptors and placeholder recovery. Claude can recheck the registered hash in resolve_plugin.
 - removing_audio_is_acknowledged_undoable_and_replayed_with_exact_clip_metadata covers removal, model history and the journal. audio_clip_remove_schema_and_wire_require_only_the_clip_id checks schema and decode.
 - Windows model and protocol tests passed all 15. Linux CI is pending. No dependency or licence changes. Revert the implementation to roll back, retaining checkpoint and journal backups together.
+
+## Prompt 41, recording take wiring
+
+Branch codex/c2-take-wiring is based on prompt 40 and merges the two
+published Codex 1 take-import commits from PR #95. The standalone
+Maolan packaging for the new dependency is pending under the Block W
+engine ownership rule.
+
+- stopped_recording_imports_and_undoes_one_asset_and_clip_transaction checks the actual WAV import, event and atomic undo.
+- truncated_recording_warns_and_keeps_the_original_without_placing_a_clip checks the typed warning and unchanged source.
+- two_recorded_tracks_are_placed_with_distinct_clip_ids checks independent take commits and identical asset reuse.
+- startup_salvages_a_torn_take_without_changing_the_original checks daemon startup recovery.
+- Prompt 39 commit 6c887cf passed the GitHub check and engine-maolan jobs in run 46735106012. Prompt 40 commit 488c98a passed all 15 native Windows model and protocol tests and all ten Linux bundle tests. Prompt 41 verification is pending.
+- The shared UUID helper uses the getrandom version already in the workspace. No third-party package or licence changes. Revert the implementation to roll back and keep recording sources and journals.

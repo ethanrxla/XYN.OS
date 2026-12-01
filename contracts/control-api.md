@@ -967,3 +967,27 @@ solo, pan, phase inversion, channel swap, stereo separation and FX-off.
 Edits use the current revision and displays refresh from acknowledged
 state. The peak readout follows the latest metering snapshot when
 available. Its meter feed is opt-in at 30 Hz.
+
+#### Recorded takes
+
+An engine that acknowledges recording returns closed files after its
+next successful stop, through EngineControl::recording_finished.
+FinishedTake supplies track ID, path, capture start, channels, expected
+sample rate, frame count and PCM encoding, plus optional measured
+capture offset. The hook defaults to an empty list, and adapters can
+continue to refuse recording.
+
+The control thread verifies each WAV with xyn-take and writes its
+waveform cache under the owner's project root. For each valid take,
+asset.register and audioClip.place commit together as one undoable
+transaction. An already registered and verified asset can be reused
+by the new clip. Each committed take emits a record.take event with
+trackId, clipId and lengthSamples. Import failures keep the source
+file and emit record.warning with trackId, code and reason. The
+transport stop result also reports those entries as takeWarnings.
+
+At startup with the daemon writer lock held, the service runs xyn-take
+external salvage in the project root's dedicated takes directory.
+Adapters should write recoverable recordings there. Recovery preserves
+the source and writes a separate repaired WAV for later inspection
+or import. Reported takes and salvage run off the audio callback.

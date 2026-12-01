@@ -3,6 +3,7 @@
 mod checkpoint;
 mod events;
 mod history;
+mod id;
 mod journal;
 pub mod libraries;
 mod manifests;
@@ -14,6 +15,7 @@ mod session;
 pub mod storage;
 pub mod unix;
 
+pub use id::fresh_id;
 pub use libraries::PluginLocation;
-pub use session::{EngineControl, MeterTrack, ProjectContext, Session};
+pub use session::{EngineControl, FinishedTake, MeterTrack, ProjectContext, Session, WaveEncoding};
 pub use xyn_plugin_scan::Format as PluginFormat;

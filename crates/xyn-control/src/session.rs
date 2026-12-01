@@ -4,6 +4,8 @@ mod launch;
 mod meters;
 pub use meters::MeterTrack;
 mod plugins;
+mod recording;
+pub use recording::{FinishedTake, WaveEncoding};
 mod render;
 
 use std::collections::VecDeque;
@@ -16,7 +18,7 @@ use xyn_protocol::{
     API_VERSION, Capabilities, Command, EngineStatus, Error, ErrorCode, EventKind,
     MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS, PluginInstance, PluginManifest, PluginParameter,
     ProjectOpen, Request, Response, Status, Transaction, TransactionCommand, TransportCommand,
-    TransportState, tool_request,
+    TransportMode, TransportState, tool_request,
 };
 
 use crate::events::{Events, Subscription, gain_gesture};
@@ -104,6 +106,12 @@ pub trait EngineControl {
             ErrorCode::Unsupported,
             "engine transport unavailable",
         ))
+    }
+
+    /// Return closed files from the recording that just stopped. Hand off
+    /// trusted frame counts and capture geometry from the recording operation.
+    fn recording_finished(&mut self) -> Vec<FinishedTake> {
+        Vec::new()
     }
 
     /// Atomically replace the project graph with a validated snapshot and keep
@@ -814,11 +822,18 @@ impl<E: EngineControl> Session<E> {
                     ));
                 }
             }
+            let ending_recording = action == TransportCommand::Stop
+                && self
+                    .transport
+                    .is_some_and(|state| state.mode == TransportMode::Recording);
             let acknowledged = self.call_engine(|engine| engine.transport(action))?;
             self.transport = Some(acknowledged);
             self.revision = next;
-            let state = serde_json::json!(acknowledged);
+            let mut state = serde_json::json!(acknowledged);
             self.publish_transport(next);
+            if ending_recording && acknowledged.mode == TransportMode::Stopped {
+                self.finish_recording(&mut state);
+            }
             return Ok(Some(state));
         }
         self.require_writer()?;
@@ -866,17 +881,7 @@ impl<E: EngineControl> Session<E> {
             return Ok(outcome);
         }
         if let Command::ProjectTransaction(transaction) = command {
-            let (staged, commands) = self.stage_transaction(request, transaction, None)?;
-            let (record, delta) = self.prepare_commands(next, &commands)?;
-            self.apply_engine_transaction(&commands)?;
-            let changed = staged.transport_metadata_changed(&self.project);
-            self.commit_edit(staged, None, &commands);
-            let outcome = self.finish_journal(next, record);
-            self.events.publish(next, EventKind::Model, delta, None);
-            if changed {
-                self.publish_transport(next);
-            }
-            return Ok(outcome);
+            return self.apply_transaction(request, transaction, next);
         }
         let command = &self
             .manifests
@@ -902,6 +907,25 @@ impl<E: EngineControl> Session<E> {
         let outcome = self.finish_journal(next, record);
         self.events
             .publish(next, EventKind::Model, delta, gain_gesture(command));
+        if changed {
+            self.publish_transport(next);
+        }
+        Ok(outcome)
+    }
+
+    fn apply_transaction(
+        &mut self,
+        request: &Request,
+        transaction: &Transaction,
+        next: u64,
+    ) -> Result<Option<Value>, Error> {
+        let (staged, commands) = self.stage_transaction(request, transaction, None)?;
+        let (record, delta) = self.prepare_commands(next, &commands)?;
+        self.apply_engine_transaction(&commands)?;
+        let changed = staged.transport_metadata_changed(&self.project);
+        self.commit_edit(staged, None, &commands);
+        let outcome = self.finish_journal(next, record);
+        self.events.publish(next, EventKind::Model, delta, None);
         if changed {
             self.publish_transport(next);
         }

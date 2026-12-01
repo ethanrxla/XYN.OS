@@ -11,6 +11,10 @@ pub enum EventKind {
     Engine,
     Render,
     Meters,
+    #[serde(rename = "record.take")]
+    RecordTake,
+    #[serde(rename = "record.warning")]
+    RecordWarning,
     Resync,
     Shutdown,
 }

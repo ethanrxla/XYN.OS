@@ -221,6 +221,7 @@ fn run_until<E: EngineControl>(
         }
     }
     lifecycle.restore(&mut session)?;
+    session.salvage_recordings();
     if let Some(warning) = session.record_initial_engine_health() {
         eprintln!("xynd: {warning}");
     }
