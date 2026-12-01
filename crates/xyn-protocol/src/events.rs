@@ -8,6 +8,7 @@ pub enum EventKind {
     Transport,
     History,
     Project,
+    Engine,
     Resync,
     Shutdown,
 }

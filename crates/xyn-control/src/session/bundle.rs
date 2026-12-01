@@ -103,7 +103,7 @@ impl<E: EngineControl> Session<E> {
         checkpoint::check_open_model_size(&saved.project)?;
         self.mark_missing(&mut saved.project);
         let payload = engine_payload(&saved.project)?;
-        self.engine.restore_open_project(&payload)?;
+        self.call_engine(|engine| engine.restore_open_project(&payload))?;
         self.project = saved.project;
         self.active_file = None;
         self.history = History::default();

@@ -746,3 +746,28 @@ and a `null` payload.
 Exit code `0` indicates a clean shutdown or `--help`, `2` indicates an
 argument or daemon configuration error, and `3` indicates a live writer
 or listener. Other startup, recovery and shutdown errors exit `1`.
+
+#### Engine health
+
+`engine.status` requires read scope. It returns `status` as `running`,
+`degraded` or `failed`. Degraded and failed states include `reason`.
+The adapter can provide `sampleRate`, `blockSize` and `deviceName`.
+The daemon polls `EngineControl::status(&mut self)` at up to 10 Hz on
+the control thread and polls immediately after a failed engine call.
+A changed status publishes an `engine` event with the same payload and
+the current project revision. Clients can request this event kind.
+
+A failed engine refuses edits, project switches, transport and other
+operations that require the engine with `ENGINE_UNAVAILABLE`. The model,
+revision and saves remain available. Live parameter discovery requires
+the engine. `mixer.latency` marks `engineUnavailable` and uses zero live
+insert latency in its result during a failure.
+
+`engine.restart` requires project scope. The control thread calls
+`EngineControl::restart(&mut self)`, which defaults to `UNSUPPORTED`,
+then restores the committed snapshot through `restore_open_project`.
+Restart clears runtime transport and session launches and preserves
+the checkpoint and revision. A failed restore keeps edits blocked until
+an explicit restart successfully restores the project, including when the
+adapter reports that the device is running again. Existing adapters can
+use the default running status.

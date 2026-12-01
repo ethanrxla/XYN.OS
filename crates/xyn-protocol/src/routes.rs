@@ -69,6 +69,8 @@ macro_rules! routes {
 }
 
 routes! {
+    EngineStatus(Empty) => "engine.status": Read,
+    EngineRestart(Empty) => "engine.restart": Project,
     ProjectGet(ProjectGet) => "project.get": Read,
     SessionRestrict(Restrict) => "session.restrict": Read,
     ProjectPreview(Transaction) => "project.preview": Read,

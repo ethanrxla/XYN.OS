@@ -1,15 +1,17 @@
 mod bundle;
+mod engine_health;
 mod launch;
 
 use std::collections::VecDeque;
 use std::io;
+use std::time::Instant;
 
 use serde_json::Value;
 use xyn_protocol::{
-    API_VERSION, Capabilities, Command, Error, ErrorCode, EventKind, MAX_MESSAGE_BYTES,
-    MAX_TRANSACTION_COMMANDS, PluginInstance, PluginManifest, PluginParameter, ProjectOpen,
-    Request, Response, Status, Transaction, TransactionCommand, TransportCommand, TransportState,
-    tool_request,
+    API_VERSION, Capabilities, Command, EngineStatus, Error, ErrorCode, EventKind,
+    MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS, PluginInstance, PluginManifest, PluginParameter,
+    ProjectOpen, Request, Response, Status, Transaction, TransactionCommand, TransportCommand,
+    TransportState, tool_request,
 };
 
 use crate::checkpoint;
@@ -32,6 +34,17 @@ const PAGE_STRING_BYTES: usize = 4096;
 
 /// Engine adapter called exclusively on the control thread.
 pub trait EngineControl {
+    /// Read runtime health. The daemon calls this on the control thread at
+    /// up to 10 Hz and after failed engine calls. Keep this call bounded.
+    fn status(&mut self) -> EngineStatus {
+        EngineStatus::default()
+    }
+
+    /// Start a clean engine so the session can restore the current project.
+    fn restart(&mut self) -> Result<(), Error> {
+        Err(error(ErrorCode::Unsupported, "engine restart unavailable"))
+    }
+
     /// Validate engine-specific capabilities (including plugin parameters and bus/channel counts)
     /// and apply the prepared command atomically. Return success only after actual application.
     /// An error guarantees that the command had no effect and cannot apply later. Use the
@@ -124,6 +137,9 @@ struct ActiveFile {
 #[derive(Debug)]
 pub struct Session<E> {
     engine: E,
+    engine_status: EngineStatus,
+    last_engine_poll: Instant,
+    restart_restore_error: Option<String>,
     project: Project,
     store: Option<Box<dyn ProjectStore>>,
     active_file: Option<ActiveFile>,
@@ -138,9 +154,13 @@ pub struct Session<E> {
 }
 
 impl<E: EngineControl> Session<E> {
-    pub fn new(engine: E) -> Self {
+    pub fn new(mut engine: E) -> Self {
+        let engine_status = engine_health::bounded_status(engine.status());
         Self {
             engine,
+            engine_status,
+            last_engine_poll: Instant::now(),
+            restart_restore_error: None,
             project: Project::default(),
             store: None,
             active_file: None,
@@ -232,6 +252,7 @@ impl<E: EngineControl> Session<E> {
     }
 
     pub fn dispatch(&mut self, request: Request) -> Response {
+        self.poll_engine();
         if request.api_version != API_VERSION {
             return self.failed(
                 request.request_id,
@@ -270,7 +291,8 @@ impl<E: EngineControl> Session<E> {
         }
         let is_query = matches!(
             command,
-            Command::ProjectGet(_)
+            Command::EngineStatus(_)
+                | Command::ProjectGet(_)
                 | Command::MixerLatency(_)
                 | Command::FxParameters(_)
                 | Command::ProjectSnapshotList(_)
@@ -428,6 +450,8 @@ impl<E: EngineControl> Session<E> {
             ));
         }
         match command {
+            Command::EngineStatus(_) => return Ok(Some(self.engine_status_payload())),
+            Command::EngineRestart(_) => return self.restart_engine().map(Some),
             Command::ProjectAudit(args) => {
                 if args.cursor.is_some() && request.expected_revision.is_none() {
                     return Err(error(
@@ -479,9 +503,17 @@ impl<E: EngineControl> Session<E> {
         }
 
         if matches!(command, Command::MixerLatency(_)) {
-            let latency = self
-                .project
-                .mixer_latency(|instance| self.engine.plugin_latency_samples(instance));
+            let available = self.require_engine().is_ok();
+            let mut latency = self.project.mixer_latency(|instance| {
+                if available {
+                    self.engine.plugin_latency_samples(instance)
+                } else {
+                    0
+                }
+            });
+            if !available {
+                latency["engineUnavailable"] = Value::Bool(true);
+            }
             return Ok(Some(latency));
         }
 
@@ -489,7 +521,7 @@ impl<E: EngineControl> Session<E> {
             self.project.require_instance(instance)?;
             self.project
                 .require_available_plugin(&instance.track_id, &instance.instance_id)?;
-            let parameters = self.engine.plugin_parameters(instance)?;
+            let parameters = self.call_engine(|engine| engine.plugin_parameters(instance))?;
             let payload = serde_json::to_value(parameters)
                 .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
             if serde_json::to_vec(&payload)
@@ -539,6 +571,7 @@ impl<E: EngineControl> Session<E> {
             return Ok(outcome);
         }
 
+        self.require_engine()?;
         let next = self.next_revision()?;
         if let Command::ProjectSnapshotRestore(args) = command {
             return self.snapshot_restore(&args.name, next);
@@ -548,8 +581,8 @@ impl<E: EngineControl> Session<E> {
         }
         if matches!(command, Command::ProjectNew(_)) {
             let project = Project::default();
-            self.engine
-                .restore_open_project(&project_payload(&project)?)?;
+            let payload = project_payload(&project)?;
+            self.call_engine(|engine| engine.restore_open_project(&payload))?;
             self.launches = launch::LaunchSchedule::default();
             self.project = project;
             self.active_file = None;
@@ -589,7 +622,7 @@ impl<E: EngineControl> Session<E> {
                     ));
                 }
             }
-            let acknowledged = self.engine.transport(action)?;
+            let acknowledged = self.call_engine(|engine| engine.transport(action))?;
             self.transport = Some(acknowledged);
             self.revision = next;
             let state = serde_json::json!(acknowledged);
@@ -618,7 +651,7 @@ impl<E: EngineControl> Session<E> {
             };
             let record = self.prepare_journal(next, edit)?;
             let changed = target.transport_metadata_changed(&self.project);
-            self.engine.restore_project(&payload)?;
+            self.call_engine(|engine| engine.restore_project(&payload))?;
             self.history.apply(undo, &mut self.project);
             self.launches.retain_tracks(&self.project);
             let outcome = self.finish_journal(next, record);
@@ -639,12 +672,7 @@ impl<E: EngineControl> Session<E> {
         if let Command::ProjectTransaction(transaction) = command {
             let (staged, commands) = self.stage_transaction(request, transaction, None)?;
             let (record, delta) = self.prepare_commands(next, &commands)?;
-            self.engine
-                .apply_transaction(&commands)
-                .map_err(|(index, err)| match index {
-                    Some(index) => indexed_error(index, err),
-                    None => err,
-                })?;
+            self.apply_engine_transaction(&commands)?;
             let changed = staged.transport_metadata_changed(&self.project);
             self.commit_edit(staged, None, &commands);
             let outcome = self.finish_journal(next, record);
@@ -662,7 +690,7 @@ impl<E: EngineControl> Session<E> {
         self.check_asset(command, None)?;
         checkpoint::check_history_size(&staged)?;
         let (record, delta) = self.prepare_commands(next, std::slice::from_ref(command))?;
-        self.engine.apply(command)?;
+        self.call_engine(|engine| engine.apply(command))?;
         let changed = staged.transport_metadata_changed(&self.project);
         self.commit_edit(
             staged,
@@ -724,9 +752,8 @@ impl<E: EngineControl> Session<E> {
                     saved.journal_coverage,
                 );
                 session.mark_missing(&mut recovered.project);
-                session
-                    .engine
-                    .restore_open_project(&bundle::engine_payload(&recovered.project)?)?;
+                let payload = bundle::engine_payload(&recovered.project)?;
+                session.call_engine(|engine| engine.restore_open_project(&payload))?;
                 session.bundle_origin = active.files.is_bundle().then(|| active.path.clone());
                 session.launches = launch::LaunchSchedule::default();
                 let mut journal = recovered.journal;

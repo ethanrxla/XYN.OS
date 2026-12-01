@@ -173,3 +173,160 @@ fn a_saturated_queue_replies_busy_while_engine_is_blocked() {
         assert!(rest.iter().any(|reply| reply.status == Status::Applied));
     });
 }
+
+struct HealthEngine {
+    health: Arc<AtomicU64>,
+    restored: SyncSender<Value>,
+}
+
+impl EngineControl for HealthEngine {
+    fn status(&mut self) -> xyn_protocol::EngineStatus {
+        use xyn_protocol::{EngineHealth, EngineStatus};
+        let health = match self.health.load(Ordering::Acquire) {
+            1 => EngineHealth::Degraded {
+                reason: "device clock slipping".into(),
+            },
+            2 => EngineHealth::Failed {
+                reason: "device lost".into(),
+            },
+            _ => EngineHealth::Running,
+        };
+        EngineStatus {
+            health,
+            sample_rate: Some(48_000),
+            block_size: Some(256),
+            device_name: Some("Fixture".into()),
+        }
+    }
+
+    fn apply(&mut self, command: &Command) -> Result<(), Error> {
+        if matches!(command, Command::TrackSet(_)) {
+            self.health.store(2, Ordering::Release);
+            return Err(Error {
+                code: ErrorCode::IoError,
+                message: "device I/O".into(),
+                cycle_path: vec![],
+            });
+        }
+        Ok(())
+    }
+
+    fn restart(&mut self) -> Result<(), Error> {
+        // Keep the test's restore failure flag once set.
+        if self.health.load(Ordering::Acquire) != 3 {
+            self.health.store(0, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    fn restore_open_project(&mut self, snapshot: &Value) -> Result<(), Error> {
+        if self.health.load(Ordering::Acquire) == 3 {
+            return Err(Error {
+                code: ErrorCode::LoadFailed,
+                message: "graph refused".into(),
+                cycle_path: vec![],
+            });
+        }
+        self.restored.try_send(snapshot.clone()).unwrap();
+        Ok(())
+    }
+}
+
+#[test]
+fn engine_health_events_gate_edits_and_restart_restores_the_same_revision() {
+    let health = Arc::new(AtomicU64::new(0));
+    let (restored, snapshot) = mpsc::sync_channel(1);
+    let server = Server::start(
+        HealthEngine {
+            health: health.clone(),
+            restored,
+        },
+        Capabilities::full(),
+    );
+    let socket = &server.socket;
+    let status = request(socket, "status", "engine.status", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(
+        status,
+        json!({"status":"running","sampleRate":48000,"blockSize":256,"deviceName":"Fixture"})
+    );
+    let (_, stream) = subscribe(
+        socket,
+        &tool_request(
+            "watch".into(),
+            "events.subscribe".into(),
+            json!({"kinds":["engine"]}),
+            None,
+        ),
+    )
+    .unwrap();
+    let mut stream = stream.unwrap();
+    let created = request(
+        socket,
+        "add",
+        "track.create",
+        json!({"trackId":TRACK,"name":"Before error"}),
+    );
+    assert_eq!(created.status, Status::Applied);
+    health.store(1, Ordering::Release);
+    let degraded = stream.read_event().unwrap().unwrap();
+    assert_eq!(degraded.kind, EventKind::Engine);
+    assert_eq!(degraded.payload["status"], "degraded");
+
+    let failed = request(
+        socket,
+        "fail",
+        "track.set",
+        json!({"trackId":TRACK,"gainDb":-7}),
+    );
+    assert_eq!(failed.error.unwrap().code, ErrorCode::EngineUnavailable);
+    let event = stream.read_event().unwrap().unwrap();
+    assert_eq!(event.revision, created.revision);
+    assert_eq!(event.payload["reason"], "device lost");
+    let blocked = request(
+        socket,
+        "blocked",
+        "track.create",
+        json!({"trackId":OTHER,"name":"Blocked"}),
+    );
+    assert_eq!(blocked.error.unwrap().code, ErrorCode::EngineUnavailable);
+    assert_eq!(blocked.revision, created.revision);
+    let read = request(socket, "get", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(read["tracks"][TRACK]["name"], "Before error");
+    assert!(read["tracks"].get(OTHER).is_none());
+    assert_eq!(
+        request(socket, "save", "project.save", json!({"path":"Song.json"})).status,
+        Status::Applied
+    );
+
+    let reloaded = request(socket, "restart", "engine.restart", json!({}));
+    assert_eq!(reloaded.status, Status::Applied);
+    assert_eq!(reloaded.revision, created.revision);
+    assert_eq!(
+        snapshot.try_recv().unwrap()["tracks"][TRACK]["name"],
+        "Before error"
+    );
+    assert_eq!(
+        stream.read_event().unwrap().unwrap().payload["status"],
+        "running"
+    );
+
+    health.store(3, Ordering::Release);
+    let refused = request(socket, "bad-restart", "engine.restart", json!({}));
+    assert_eq!(refused.error.unwrap().code, ErrorCode::LoadFailed);
+    let event = stream.read_event().unwrap().unwrap();
+    assert_eq!(event.payload["status"], "failed");
+    assert!(
+        event.payload["reason"]
+            .as_str()
+            .unwrap()
+            .contains("graph refused")
+    );
+    thread::sleep(Duration::from_millis(150));
+    let refused = request(socket, "still-blocked", "transport.play", json!({}));
+    assert_eq!(refused.error.unwrap().code, ErrorCode::EngineUnavailable);
+    assert_eq!(refused.revision, created.revision);
+}

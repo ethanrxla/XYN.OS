@@ -178,7 +178,9 @@ impl Project {
     /// O((tracks + routes) log tracks) time and O(tracks + routes) temporary space.
     pub(crate) fn apply(&mut self, command: &Command) -> Result<(), Error> {
         match command {
-            Command::ProjectGet(_)
+            Command::EngineStatus(_)
+            | Command::EngineRestart(_)
+            | Command::ProjectGet(_)
             | Command::EventsSubscribe(_)
             | Command::SessionRestrict(_)
             | Command::LaunchSlot(_)

@@ -9,6 +9,8 @@ mod arrangement;
 pub use arrangement::*;
 mod automation;
 pub use automation::*;
+mod engine;
+pub use engine::*;
 mod events;
 pub use events::*;
 mod json_limits;
@@ -70,6 +72,7 @@ pub enum ErrorCode {
     Unsupported,
     PermissionDenied,
     RtBusy,
+    EngineUnavailable,
     Busy,
     LoadFailed,
     ProjectLocked,

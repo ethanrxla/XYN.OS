@@ -251,7 +251,7 @@ impl Events {
     /// on the same single publisher, so live events cannot overtake the replay.
     pub fn subscribe(&mut self, args: Subscribe, revision: u64) -> Result<Subscription, Error> {
         if args.kinds.as_ref().is_some_and(|kinds| {
-            kinds.len() > 4
+            kinds.len() > 5
                 || kinds.iter().enumerate().any(|(idx, kind)| {
                     matches!(kind, EventKind::Resync | EventKind::Shutdown)
                         || kinds[..idx].contains(kind)
@@ -259,7 +259,7 @@ impl Events {
         }) {
             return Err(error(
                 ErrorCode::InvalidArgument,
-                "expected unique model, transport, history or project kinds",
+                "expected unique model, transport, history, project or engine kinds",
             ));
         }
         self.subscribers

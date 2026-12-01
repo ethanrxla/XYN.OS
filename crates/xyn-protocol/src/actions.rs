@@ -61,12 +61,18 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             json!({"tick":tick,"numerator":{"type":"integer","minimum":1,"maximum":32},"denominator":{"enum":[1,2,4,8,16,32]}}),
             json!(["tick", "numerator", "denominator"]),
         ),
+        "engine.status" => ("Read engine health", json!({}), json!([])),
+        "engine.restart" => (
+            "Restart the engine and restore the project",
+            json!({}),
+            json!([]),
+        ),
         "events.subscribe" => (
             "Subscribe to acknowledged session changes",
             json!({
                 "fromSequence":{"type":"integer","minimum":0},
-                "kinds":{"type":"array","uniqueItems":true,"maxItems":4,
-                         "items":{"enum":["model","transport","history","project"]}}
+                "kinds":{"type":"array","uniqueItems":true,"maxItems":5,
+                         "items":{"enum":["model","transport","history","project","engine"]}}
             }),
             json!([]),
         ),
