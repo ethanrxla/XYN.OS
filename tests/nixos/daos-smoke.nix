@@ -246,7 +246,8 @@ pkgs.testers.runNixOSTest {
     print(as_dev("journalctl --user -u xynd --no-pager"))
     as_dev("kill -INT $(cat /tmp/monitor.pid)")
     machine.wait_until_fails("kill -0 $(cat /tmp/monitor.pid)", timeout=timedelta(seconds=30))
-    machine.succeed("pkill -INT -x pw-top; pkill -INT -x pw-profiler; true")
+    # Both should have exited on their own; the driver runs commands with `set -e`.
+    machine.succeed("pkill -INT -x pw-top || true; pkill -INT -x pw-profiler || true")
     print(machine.succeed("cd /tmp && ls -l pw-* && cat pw-monitor.log pw-profiler.log"))
     # The recordings are a by-product for Trace; only an empty monitor stream fails the test.
     machine.succeed("grep -q 'PipeWire:Interface:Node' /tmp/pw-monitor.json")
