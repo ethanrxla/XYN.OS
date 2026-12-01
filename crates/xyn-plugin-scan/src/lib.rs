@@ -9,7 +9,9 @@
 //! apply independently to stdout and stderr. Quarantine is in-memory and keyed by path.
 
 pub mod discovery;
+pub mod paths;
 pub mod queue;
+pub mod registry;
 pub mod sandbox;
 pub mod state;
 
