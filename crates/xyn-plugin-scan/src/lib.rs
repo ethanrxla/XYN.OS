@@ -104,6 +104,7 @@ pub enum Failure {
     BadManifest,
     Exec { errno: i32 },
     SandboxSetup,
+    SandboxStage { stage: sandbox::Stage },
     Changed,
     StagingLimit,
     StagingInvalid,
@@ -391,7 +392,11 @@ fn publish(
             Err(Failure::Changed) => Status::Changed,
             Err(Failure::Exec { errno }) => Status::LaunchFailed { errno },
             Err(
-                failure @ (Failure::StagingLimit | Failure::StagingInvalid | Failure::StagingIo(_)),
+                failure @ (Failure::SandboxSetup
+                | Failure::SandboxStage { .. }
+                | Failure::StagingLimit
+                | Failure::StagingInvalid
+                | Failure::StagingIo(_)),
             ) => Status::PreparationFailed(failure),
             Err(failure) => {
                 state.quarantine.insert(path.clone(), failure.clone());
@@ -664,12 +669,14 @@ fn run_command(
     let result = loop {
         let was_cancelled = cancelled.load(Ordering::Acquire);
         let timed_out = Instant::now() >= deadline;
-        if !was_cancelled && !timed_out {
+        let launcher_status = if !was_cancelled && !timed_out {
             match child.poll_exit() {
-                Ok(status) => execution.status = status,
+                Ok(status) => status,
                 Err(error) => break Err(error),
             }
-        }
+        } else {
+            None
+        };
         let err_read = read_available(
             &mut stderr,
             Output::Stderr,
@@ -695,8 +702,8 @@ fn run_command(
         if timed_out {
             break Err(Failure::Timeout);
         }
-        if execution.sandbox.setup_error.is_some() {
-            break Err(Failure::SandboxSetup);
+        if let Some(stage) = execution.sandbox.setup_error {
+            break Err(Failure::SandboxStage { stage });
         }
         if header_len.is_some_and(|len| err - len > limits.output_bytes)
             || matches!(err_read, Err(Failure::OutputOverflow { .. }))
@@ -718,17 +725,16 @@ fn run_command(
         ) {
             break Err(error);
         }
-        if let Some(launcher_status) = execution.status {
-            if header_len.is_none() {
+        if let Some(launcher_status) = launcher_status {
+            if header_len.is_none()
+                || execution.sandbox.process_isolation != sandbox::ProcessIsolation::Applied
+                || execution.sandbox.network != sandbox::Enforcement::Applied
+                || !launcher_status.success()
+            {
                 break Err(Failure::SandboxSetup);
             }
-            let isolated =
-                execution.sandbox.process_isolation == sandbox::ProcessIsolation::Applied;
-            if isolated && !launcher_status.success() {
-                break Err(Failure::SandboxSetup);
-            }
-            let status = match sandbox::worker_status(&exec_channel, isolated) {
-                Ok(worker_status) => worker_status.unwrap_or(launcher_status),
+            let status = match sandbox::worker_status(&exec_channel) {
+                Ok(status) => status,
                 Err(error) => break Err(error),
             };
             execution.status = Some(status);

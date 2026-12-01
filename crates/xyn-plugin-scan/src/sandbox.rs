@@ -52,15 +52,11 @@ pub(crate) fn spawn(mut command: Command) -> Result<(Child, UnixStream), Failure
 }
 
 // Only the launcher and reaper can write to this channel. Read after both exit.
-pub(crate) fn worker_status(
-    mut reader: &UnixStream,
-    isolated: bool,
-) -> Result<Option<ExitStatus>, Failure> {
+pub(crate) fn worker_status(mut reader: &UnixStream) -> Result<ExitStatus, Failure> {
     let mut record = [0; 5];
     loop {
         match reader.read(&mut record[..1]) {
-            Ok(0) if isolated => return Err(Failure::SandboxSetup),
-            Ok(0) => return Ok(None),
+            Ok(0) => return Err(Failure::SandboxSetup),
             Ok(_) => break,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(Failure::ProcessIo(error.kind())),
@@ -72,7 +68,7 @@ pub(crate) fn worker_status(
     let value = i32::from_ne_bytes(record[1..].try_into().unwrap());
     match record[0] {
         EXEC_ERROR => Err(Failure::Exec { errno: value }),
-        WORKER_STATUS if isolated => Ok(Some(ExitStatus::from_raw(value))),
+        WORKER_STATUS => Ok(ExitStatus::from_raw(value)),
         _ => Err(Failure::SandboxSetup),
     }
 }
@@ -201,6 +197,7 @@ pub enum Stage {
     Resources,
     Filesystem,
     ProcessIsolation,
+    Seccomp,
 }
 
 /// Applied soft/hard limits, in the units of ResourceLimits. Earlier platform hard
@@ -305,7 +302,9 @@ impl Launch {
 
         // Pin paths and prepare kernel policies before lowering descriptor and
         // address-space limits. The loaded scanner inherits all resulting limits.
-        report.network = block_sockets();
+        report.network = Enforcement::Unavailable;
+        install_seccomp()?;
+        report.network = Enforcement::Applied;
         (report.filesystem, report.landlock_abi) =
             filesystem(self).map_err(|_| Stage::Filesystem)?;
         let caps = self.resources;
@@ -365,11 +364,11 @@ fn close_inherited() -> io::Result<()> {
     Ok(())
 }
 
-fn block_sockets() -> Enforcement {
+fn install_seccomp() -> Result<(), Stage> {
     use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
-    let Ok(arch) = std::env::consts::ARCH.try_into() else {
-        return Enforcement::Unavailable;
-    };
+    let arch = std::env::consts::ARCH
+        .try_into()
+        .map_err(|_| Stage::Seccomp)?;
     let calls = [
         libc::SYS_socket,
         libc::SYS_socketpair,
@@ -390,22 +389,15 @@ fn block_sockets() -> Enforcement {
             .into_iter()
             .map(|number| (number | 0x40000000, Vec::new())),
     );
-    let Ok(filter) = SeccompFilter::new(
+    let filter = SeccompFilter::new(
         rules,
         SeccompAction::Allow,
         SeccompAction::Errno(libc::EPERM as u32),
         arch,
-    ) else {
-        return Enforcement::Unavailable;
-    };
-    let Ok(program): Result<BpfProgram, _> = filter.try_into() else {
-        return Enforcement::Unavailable;
-    };
-    if seccompiler::apply_filter(&program).is_ok() {
-        Enforcement::Applied
-    } else {
-        Enforcement::Unavailable
-    }
+    )
+    .map_err(|_| Stage::Seccomp)?;
+    let program: BpfProgram = filter.try_into().map_err(|_| Stage::Seccomp)?;
+    seccompiler::apply_filter(&program).map_err(|_| Stage::Seccomp)
 }
 
 fn plugin_rule(path: &Path) -> io::Result<(OwnedFd, bool)> {
@@ -570,9 +562,11 @@ pub fn launcher_main() -> ExitCode {
     if is_worker {
         return launch_worker(launch, report);
     }
-    match process_isolation::start(&args, &mut report) {
-        Ok(Some(exit)) => exit,
-        Ok(None) => launch_worker(launch, report),
-        Err(errno) => process_isolation::failed(report, errno),
+    match process_isolation::start(&args) {
+        Ok(exit) => exit,
+        Err(isolation) => {
+            report.process_isolation = isolation;
+            setup_failed(report, Stage::ProcessIsolation)
+        }
     }
 }

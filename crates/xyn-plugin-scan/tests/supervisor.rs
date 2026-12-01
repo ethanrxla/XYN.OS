@@ -12,7 +12,7 @@ use std::{
 
 use xyn_plugin_scan::{
     Completion, Failure, Format, Limits, Output, StartError, Status, Supervisor, run_sandboxed,
-    sandbox::{Config, Enforcement, ProcessIsolation, ResourceLimits},
+    sandbox::{Config, Enforcement, ProcessIsolation, ResourceLimits, Stage},
 };
 
 struct Directory(PathBuf);
@@ -576,17 +576,9 @@ fn sandbox_limits_environment_and_network_and_reports_all_caps() {
     assert_eq!(report.resources.open_files, Some(64));
     assert_eq!(report.resources.file_size_bytes, Some(32 << 20));
     assert_eq!(report.resources.processes, Some(32));
-    match report.network {
-        Enforcement::Applied => {
-            assert!(!values["udp_socket"]);
-            assert!(!values["unix_socket"]);
-            eprintln!("Network: UDP and Unix socket creation denied.");
-        }
-        Enforcement::Unavailable => {
-            eprintln!("Network socket-denial checks skipped: seccomp unavailable.")
-        }
-        state => panic!("unexpected network report: {state:?}"),
-    }
+    assert_eq!(report.network, Enforcement::Applied);
+    assert!(!values["udp_socket"]);
+    assert!(!values["unix_socket"]);
 }
 
 #[test]
@@ -737,9 +729,9 @@ fn with_denied_syscall(test: &str, syscall: libc::c_long) -> bool {
 }
 
 #[test]
-fn unavailable_namespace_is_reported_separately_from_seccomp() {
+fn unavailable_namespace_stops_the_scan_before_seccomp() {
     if !with_denied_syscall(
-        "unavailable_namespace_is_reported_separately_from_seccomp",
+        "unavailable_namespace_stops_the_scan_before_seccomp",
         libc::SYS_unshare,
     ) {
         return;
@@ -756,9 +748,68 @@ fn unavailable_namespace_is_reported_separately_from_seccomp() {
         execution.sandbox.process_isolation,
         ProcessIsolation::Unavailable { errno: libc::EPERM }
     );
-    assert_eq!(execution.sandbox.network, Enforcement::Applied);
-    assert_eq!(execution.failure, None, "{execution:?}");
-    assert_eq!(execution.stdout, b"fixture ran\n");
+    assert_eq!(execution.sandbox.network, Enforcement::Unverified);
+    assert_eq!(execution.sandbox.setup_error, Some(Stage::ProcessIsolation));
+    assert_eq!(
+        execution.failure,
+        Some(Failure::SandboxStage {
+            stage: Stage::ProcessIsolation
+        })
+    );
+    assert!(execution.status.is_none());
+    assert!(execution.stdout.is_empty());
+}
+
+#[test]
+fn seccomp_install_failure_keeps_the_plugin_unscanned() {
+    use xyn_plugin_scan::queue::{QueueStatus, Submit};
+
+    if !with_denied_syscall(
+        "seccomp_install_failure_keeps_the_plugin_unscanned",
+        libc::SYS_seccomp,
+    ) {
+        return;
+    }
+    let failure = Failure::SandboxStage {
+        stage: Stage::Seccomp,
+    };
+    let execution = run_sandboxed(
+        scanner(),
+        &sandbox(),
+        Limits::default(),
+        &["--sandbox-fixture-marker".into()],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        execution.sandbox.process_isolation,
+        ProcessIsolation::Applied
+    );
+    assert_eq!(execution.sandbox.network, Enforcement::Unavailable);
+    assert_eq!(execution.sandbox.setup_error, Some(Stage::Seccomp));
+    assert_eq!(execution.failure, Some(failure.clone()));
+    assert!(execution.status.is_none());
+    assert!(execution.stdout.is_empty());
+
+    let directory = Directory::new();
+    let path = directory.fixture("success");
+    let mut queue = review_queue();
+    assert_eq!(queue.submit(path.clone(), hash(&path)), Submit::Accepted);
+    let status = eventually(|| {
+        queue.poll(1);
+        match queue.status(&path) {
+            None | Some(QueueStatus::Waiting { .. } | QueueStatus::Running { .. }) => None,
+            status => status.cloned(),
+        }
+    });
+    assert_eq!(
+        status,
+        QueueStatus::StartFailed(StartError::Stage(failure.clone()))
+    );
+    let scan = queue.scan_result(&path).unwrap();
+    assert_eq!(scan.status, Status::PreparationFailed(failure));
+    assert_eq!(scan.sandbox.setup_error, Some(Stage::Seccomp));
+    assert!(queue.snapshot().entries.is_empty());
 }
 
 #[test]

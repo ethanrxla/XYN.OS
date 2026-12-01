@@ -56,13 +56,16 @@ fn map_caller(uid: u32, gid: u32) -> io::Result<()> {
 
 /// O(argument bytes). The outer launcher keeps the supervisor's host process
 /// group. Only its children enter the new PID namespace.
-pub(super) fn start(args: &[OsString], report: &mut Report) -> Result<Option<ExitCode>, i32> {
+pub(super) fn start(args: &[OsString]) -> Result<ExitCode, ProcessIsolation> {
+    let failed = |errno| ProcessIsolation::Failed { errno };
+    let failed_io = |error| failed(errno(error));
     let parent = getppid();
-    set_parent_process_death_signal(Some(Signal::KILL)).map_err(|error| error.raw_os_error())?;
+    set_parent_process_death_signal(Some(Signal::KILL))
+        .map_err(|error| failed(error.raw_os_error()))?;
     if parent.is_none() || getppid() != parent {
-        return Err(libc::ESRCH);
+        return Err(failed(libc::ESRCH));
     }
-    let launcher = std::env::current_exe().map_err(errno)?;
+    let launcher = std::env::current_exe().map_err(failed_io)?;
     let (uid, gid) = (geteuid().as_raw(), getegid().as_raw());
     match unshare(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWPID) {
         Ok(()) => {}
@@ -74,25 +77,24 @@ pub(super) fn start(args: &[OsString], report: &mut Report) -> Result<Option<Exi
             | Errno::ENOSPC
             | Errno::EUSERS),
         ) => {
-            report.process_isolation = ProcessIsolation::Unavailable {
+            return Err(ProcessIsolation::Unavailable {
                 errno: error as i32,
-            };
-            return Ok(None);
+            });
         }
-        Err(error) => return Err(error as i32),
+        Err(error) => return Err(failed(error as i32)),
     }
-    map_caller(uid, gid).map_err(errno)?;
+    map_caller(uid, gid).map_err(failed_io)?;
     let status = Command::new(launcher)
         .arg(INIT)
         .args(args)
         .stdin(Stdio::inherit())
         .status()
-        .map_err(errno)?;
-    Ok(Some(if status.success() {
+        .map_err(failed_io)?;
+    Ok(if status.success() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(125)
-    }))
+    })
 }
 
 /// O(argument bytes + observed child exits). Once the tracked worker exits,
