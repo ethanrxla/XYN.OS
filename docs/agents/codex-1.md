@@ -474,3 +474,24 @@ shell verification remain pending.
 - Daemon dispatch, the live registry and VM checks remain for the adapter
   owners. Prompt 47a was completed on the separate `codex/c1-click-fixes`
   branch at `9961fb5`.
+
+### Prompt 40a done
+
+- `codex/c1-input-fixes` implementation `562e611`, stacked on
+  `db7ffd2`. Since the pinned safe evdev API does not expose a held-key
+  query, shell key-up clears activation-time modifier seeds until the
+  selected reader reports a transition for that physical key.
+  `shell_only_ctrl_release_unblocks_the_first_raw_note` and
+  `ctrl_release_on_another_keyboard_clears_the_shell_seed`
+  verify C4 after shell-only releases.
+  `a_late_shell_release_cannot_undo_a_newer_raw_ctrl_press`
+  verifies that raw state wins when delivery order differs.
+- `reserved_desktop_keys_never_bind` now checks Selective Screenshot,
+  Media Repeat and Stop Record as both plain and modified keys.
+- Formatting and strict focused Clippy passed, with all 37 focused
+  input tests passing. The workspace checks on macOS still stop in
+  landlock/seccompiler and the preexisting `SocketFlags::NONBLOCK` and
+  `CLOEXEC` in `crates/xyn-daemon/src/storage.rs:195`.
+  The nine-test Click branch also passed strict focused Clippy
+  including the callback benchmark target. Nix and live VM checks remain
+  pending. Block L stops here.
