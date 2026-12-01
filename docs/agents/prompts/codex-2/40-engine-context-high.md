@@ -12,3 +12,9 @@ The Maolan adapter (Claude's, `engine/maolan`) gets the model as JSON in `restor
 Never name a Maolan type in `xyn-control` or `xyn-daemon`.
 
 Done when: both are tested with a mock engine, the contract in `contracts/control-api.md` describes them, and the notes file says what the adapter must do with each (Claude wires the Maolan side).
+
+## Also: `audioClip.remove` (added 2026-12-01)
+
+The playlist on design PR #114 deletes clips, and there is no route for it. Add `audioClip.remove { clipId }` (scope Edit) to the protocol, model, journal and schema, with undo restoring the clip exactly (same ID, position, trim, fades), a `NotFound` error for an unknown clip, and the engine told through `apply` like the other clip edits. Tests: model, journal replay, schema, undo/redo, and a mock engine that sees the removal. CLI, XynScript and MCP parity in 42.
+
+The mixer fields (pan, stereo separation, phase invert, swap L/R, FX off) already exist from your prompt 35 on `codex/c2-mixer-fields`; don't add them again. Make sure they're in `contracts/control-api.md` with their ranges and neutral values, since the Maolan adapter refuses non-neutral values until Claude maps them.
