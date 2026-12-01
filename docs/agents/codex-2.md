@@ -371,3 +371,22 @@ Stopped at the end of block E3, before block F.
 - Project schema 13. No dependency or licence changes. Nix and VM checks
   are pending with Claude. Revert the implementation and use a schema 12
   checkpoint with its sidecars to roll back to the previous build.
+
+### Chain 36 done
+
+- Branch `codex/c2-meter-stream`, implementation `9723c20`.
+- Imported Codex 1's MeterBus commit `8fb7720` from
+  `codex/c1-meter-bus`. The daemon drains one consumer on the control
+  thread and shares one replaceable snapshot with opt-in subscribers.
+  Per-client rate and socket readiness limit delivery, outside event
+  replay and the reliable queues. Track and bus taps persist in schema 14.
+- Formatting, Clippy with warnings denied, locked build and 486 locked
+  workspace tests passed, with seven ignored entries. The tests verify
+  10 Hz and 60 Hz clients, bounded latest-value delivery, concurrent
+  project queries, meter-slot contention, schema 13 migration and tap
+  persistence. The built CLI, TUI and render smoke tests passed.
+- Added direct uses of the workspace `xyn-meter` crate (AGPL-3.0-or-later).
+  No external versions or licences changed. Nix packaging, VM and live
+  adapter validation are pending with Claude. Revert the implementation
+  and keep a schema 13 checkpoint and matching sidecars for rollback.
+  Block O is complete. Stopped before Block P.
