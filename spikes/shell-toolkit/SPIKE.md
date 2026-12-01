@@ -1,5 +1,11 @@
 # D06 toolkit spike: the mixer in Iced and in egui
 
+**Moved on 2026-12-01.** The founder chose Iced, so the Iced slice, the shared core, the editor probe and its script
+now live in [`shell/`](../../shell) as the XynOS shell (crates `xyn-shell-core`, `xyn-shell`, `xyn-editor-probe`;
+variables `XYN_SHELL_*`), and the stand-in service gave way to `xyn-control-preview` and `xynd` from main. The egui
+slice was removed. This write-up, `tools/measure.py` and `tools/mockup.js` stay as the record: the names, paths and
+commands below are those of commit `856352a`, where both slices can still be built.
+
 The roadmap asks for the GUI toolkit, Iced or egui, to be chosen after editor tests (`phases/01-december.md`, D06;
 `docs/13-rust-tui.md`: "XynShell GUI | Rust / Iced or egui | native plugin window ownership tested"). This spike
 draws the same slice of the mixer with each toolkit, against a control session with a fake engine, and measures the
