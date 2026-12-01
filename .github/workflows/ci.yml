@@ -4,14 +4,14 @@ name: ci
 # The VM audio test is manual (workflow_dispatch) because it is the expensive job.
 on:
   pull_request:
-    paths: ["**.nix", "flake.lock", "statix.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/**", "scripts/**", "tests/**", ".github/workflows/**"]
+    paths: ["**.nix", "flake.lock", "statix.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/**", "engine/**", "scripts/**", "tests/**", ".github/workflows/**"]
   push:
     branches: [main]
-    paths: ["**.nix", "flake.lock", "statix.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/**", "scripts/**", "tests/**", ".github/workflows/**"]
+    paths: ["**.nix", "flake.lock", "statix.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/**", "engine/**", "scripts/**", "tests/**", ".github/workflows/**"]
   workflow_dispatch:
     inputs:
       vm_test:
-        description: "Also run the audio-smoke VM test"
+        description: "Also run the VM tests (audio-smoke, control-preview, daos-smoke)"
         type: boolean
         default: false
 
@@ -28,15 +28,39 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+      # Ubuntu runners block unprivileged user namespaces through AppArmor. The plug-in
+      # scanner's sandbox needs them (S1, S2) and refuses to scan without them, so allow
+      # them for this job and show the before and after state in the log.
+      - name: Allow unprivileged user namespaces
+        run: |
+          sysctl kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo "no AppArmor userns restriction on this runner"
+          unshare --user --map-root-user --pid --fork true && echo "userns+pidns before: ok" || echo "userns+pidns before: blocked"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
+          unshare --user --map-root-user --pid --fork true && echo "userns+pidns after: ok"
       - uses: cachix/install-nix-action@v31
       - name: Evaluate, Nix lint, Rust fmt/clippy/test, fixtures
         run: scripts/check
 
+  # The Maolan adapter is its own Cargo workspace (it needs ALSA and JACK headers), so it builds
+  # beside the main gate rather than inside scripts/check.
+  engine-maolan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - name: Maolan adapter build, tests on the ALSA null device, clippy, fmt
+        run: |
+          nix build --no-link -L \
+            .#checks.x86_64-linux.engine-maolan \
+            .#checks.x86_64-linux.engine-maolan-clippy \
+            .#checks.x86_64-linux.engine-maolan-fmt
+
   vm-test:
     if: github.event_name == 'workflow_dispatch' && inputs.vm_test
-    needs: check
+    needs: [check, engine-maolan]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
       - name: Enable KVM
@@ -44,8 +68,18 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      # The guests install the Xyn workspace, so this job builds and tests it too, and the plug-in
+      # scanner's sandboxed tests need unprivileged user namespaces (see the check job).
+      - name: Allow unprivileged user namespaces
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
+          unshare --user --map-root-user --pid --fork true && echo "userns+pidns: ok"
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
       - name: Audio smoke test
         run: nix build --no-link -L .#checks.x86_64-linux.audio-smoke
+      - name: Control preview test
+        run: nix build --no-link -L .#checks.x86_64-linux.control-preview
+      - name: DAOS smoke test (a tone through the Control API, Maolan and PipeWire)
+        run: nix build --no-link -L .#checks.x86_64-linux.daos-smoke

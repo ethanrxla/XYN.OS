@@ -1,0 +1,219 @@
+//! Keyboard mixer commands against the shared XynOS socket.
+
+mod editor;
+mod live;
+pub use editor::{Edit, Editor, Panel, Pattern};
+pub use live::{EventFeed, TransportBar};
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use xyn_cli::{Result, SocketClient, fresh_id};
+use xyn_model::GainDb;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub name: String,
+    pub kind: String,
+    pub gain_db: f32,
+    pub armed: bool,
+    #[serde(default)]
+    pub muted: bool,
+    effect_chain: Vec<String>,
+    effects: BTreeMap<String, Effect>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Effect {
+    pub plugin_id: String,
+    pub bypass: bool,
+}
+
+impl Track {
+    pub fn effects(&self) -> impl Iterator<Item = &Effect> {
+        self.effect_chain
+            .iter()
+            .filter_map(|id| self.effects.get(id))
+    }
+
+    /// Effect instance IDs in chain order.
+    pub fn effect_ids(&self) -> &[String] {
+        &self.effect_chain
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Action {
+    Gain(f32),
+    ToggleMute,
+    ToggleArm,
+    Insert(String),
+    /// Remove one effect, named by IDs captured when the user chose it.
+    Remove {
+        track_id: String,
+        instance_id: String,
+    },
+    Undo,
+    Redo,
+}
+
+#[derive(Debug)]
+pub struct Mixer {
+    client: SocketClient,
+    pub tracks: BTreeMap<String, Track>,
+    pub patterns: BTreeMap<String, Pattern>,
+    transport_snapshot: TransportBar,
+    pub selected: usize,
+    revision: u64,
+}
+
+impl Mixer {
+    pub fn connect(client: SocketClient) -> Result<Self> {
+        let mut mixer = Self {
+            client,
+            tracks: BTreeMap::new(),
+            patterns: BTreeMap::new(),
+            transport_snapshot: TransportBar::default(),
+            selected: 0,
+            revision: 0,
+        };
+        mixer.refresh()?;
+        Ok(mixer)
+    }
+
+    /// O(project size) to replace the view from one consistent snapshot.
+    pub fn refresh(&mut self) -> Result<()> {
+        let response = self.client.query("project.get")?;
+        let mut model = response
+            .result
+            .ok_or("control service omitted its snapshot")?;
+        let tracks = serde_json::from_value(model["tracks"].take())?;
+        let patterns = if model["patterns"].is_null() {
+            BTreeMap::new()
+        } else {
+            serde_json::from_value(model["patterns"].take())?
+        };
+        let transport = TransportBar::from_snapshot(&model, response.revision)?;
+        self.patterns = patterns;
+        self.transport_snapshot = transport;
+        let previous = self.tracks.keys().nth(self.selected).cloned();
+        self.tracks = tracks;
+        // Reconciliation uses a copied key so insertions don't change selection.
+        self.selected = previous
+            .and_then(|id| self.tracks.keys().position(|track| track == &id))
+            .unwrap_or_else(|| self.selected.min(self.tracks.len().saturating_sub(1)));
+        self.revision = response.revision;
+        Ok(())
+    }
+
+    pub fn take_transport_snapshot(&mut self) -> TransportBar {
+        std::mem::take(&mut self.transport_snapshot)
+    }
+
+    pub fn select(&mut self, delta: isize) {
+        self.selected = self
+            .selected
+            .saturating_add_signed(delta)
+            .min(self.tracks.len().saturating_sub(1));
+    }
+
+    /// Capture the effect shown at a one-based slot of the selected track.
+    /// The removal keeps that target even if live updates reorder the chain
+    /// or change the selection before it is applied.
+    pub fn removal(&self, slot: usize) -> Result<Action> {
+        let (id, track) = self
+            .tracks
+            .iter()
+            .nth(self.selected)
+            .ok_or("select a track first")?;
+        removal(id, &track.effect_chain, slot)
+    }
+
+    /// Send one revision-checked action, then display the service's current state.
+    pub fn apply(&mut self, action: Action) -> Result<()> {
+        let (route, args) = match action {
+            Action::Undo => ("project.undo", json!({})),
+            Action::Redo => ("project.redo", json!({})),
+            Action::Remove {
+                track_id,
+                instance_id,
+            } => {
+                if !self
+                    .tracks
+                    .get(&track_id)
+                    .is_some_and(|track| track.effect_chain.contains(&instance_id))
+                {
+                    return Err("that effect is no longer on the track; nothing was removed".into());
+                }
+                (
+                    "fx.remove",
+                    json!({"trackId":track_id,"instanceId":instance_id}),
+                )
+            }
+            action => {
+                let (id, track) = self
+                    .tracks
+                    .iter()
+                    .nth(self.selected)
+                    .ok_or("select a track first")?;
+                let Some(command) = edit(id, track, action)? else {
+                    return Ok(());
+                };
+                command
+            }
+        };
+        self.apply_command(route, args)
+    }
+
+    fn apply_command(&mut self, route: &str, args: Value) -> Result<()> {
+        let result = self.client.command(route, args, Some(self.revision));
+        // A stale revision or refusal also gets an authoritative refresh.
+        let refreshed = self.refresh();
+        let response = result?;
+        refreshed?;
+        if let Some(warning) = response
+            .result
+            .as_ref()
+            .and_then(|v| v["journalWarning"].as_str())
+        {
+            return Err(warning.to_owned().into());
+        }
+        Ok(())
+    }
+}
+
+fn edit(id: &str, track: &Track, action: Action) -> Result<Option<(&'static str, Value)>> {
+    Ok(Some(match action {
+        Action::Gain(delta) => {
+            let gain = GainDb::new((track.gain_db + delta).clamp(GainDb::MIN, GainDb::MAX))?;
+            if gain.db() == track.gain_db {
+                return Ok(None);
+            }
+            ("track.set", json!({"trackId":id,"gainDb":gain.db()}))
+        }
+        Action::ToggleMute => ("track.set", json!({"trackId":id,"muted":!track.muted})),
+        Action::ToggleArm => ("track.set", json!({"trackId":id,"arm":!track.armed})),
+        Action::Insert(plugin) => (
+            "fx.add",
+            json!({"trackId":id,"instanceId":fresh_id()?,"pluginId":plugin}),
+        ),
+        Action::Remove { .. } | Action::Undo | Action::Redo => {
+            unreachable!("handled before selection")
+        }
+    }))
+}
+
+/// Resolve a one-based slot in a captured effect chain to a removal.
+pub fn removal(track_id: &str, chain: &[String], slot: usize) -> Result<Action> {
+    let instance_id = slot
+        .checked_sub(1)
+        .and_then(|index| chain.get(index))
+        .ok_or("effect slot is out of range")?;
+    Ok(Action::Remove {
+        track_id: track_id.to_owned(),
+        instance_id: instance_id.clone(),
+    })
+}

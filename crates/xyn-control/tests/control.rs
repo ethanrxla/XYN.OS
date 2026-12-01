@@ -41,6 +41,10 @@ struct MockEngine {
 }
 
 impl EngineControl for MockEngine {
+    fn has_plugin_descriptor(&self, _: &str) -> bool {
+        true
+    }
+
     fn apply(&mut self, command: &Command) -> Result<(), Error> {
         if matches!(command, Command::FxSetParam(args) if args.parameter_id == "engine-busy") {
             return Err(Error {
@@ -467,7 +471,13 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         .collect::<Vec<_>>()
         .join("\n");
     let mut output = Vec::new();
-    mcp::serve(&socket, BufReader::new(Cursor::new(data)), &mut output).unwrap();
+    mcp::serve_scoped(
+        &socket,
+        &xyn_protocol::Capabilities::full(),
+        BufReader::new(Cursor::new(data)),
+        &mut output,
+    )
+    .unwrap();
     server.join().unwrap();
     let output = String::from_utf8(output).unwrap();
     let replies = output
@@ -483,7 +493,7 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(
         replies[1]["result"]["tools"].as_array().unwrap().len(),
-        ROUTES.len()
+        ROUTES.len() - 1
     );
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
     let track_create = tools
@@ -531,7 +541,7 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
     assert_eq!(schema["if"], json!({"required": ["gestureId"]}));
     assert_eq!(
         schema["then"],
-        json!({"required": ["gainDb"], "not": {"required": ["arm"]}})
+        json!({"required": ["gainDb"], "not": {"anyOf":[{"required": ["arm"]},{"required":["muted"]}]}})
     );
 }
 
@@ -1083,7 +1093,7 @@ fn project_checkpoint_roundtrips_model_and_clears_history_after_restore() {
         0o600
     );
     let document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(document["schemaVersion"], 6);
+    assert_eq!(document["schemaVersion"], 12);
     assert!(document["project"].get("undoDepth").is_none());
 
     applied(invoke(&mut session, "undo", "project.undo", json!({})), 8);
@@ -1160,7 +1170,7 @@ fn invalid_project_files_and_path_escapes_leave_the_session_untouched() {
     let bad_file = directory.0.join("invalid.json");
     for (case, bytes, code) in [
         ("malformed", b"{".as_slice(), ErrorCode::LoadFailed),
-        ("future", br#"{"schemaVersion":7,"project":{}}"#.as_slice(), ErrorCode::Unsupported),
+        ("future", br#"{"schemaVersion":4294967295,"project":{}}"#.as_slice(), ErrorCode::Unsupported),
         ("invalid-id", br#"{"schemaVersion":2,"project":{"tracks":{"invalid":{"name":"Track","gainDb":0,"armed":false,"effects":{},"effectChain":[]}},"routes":{},"patterns":{},"clips":{}}}"#.as_slice(), ErrorCode::LoadFailed),
     ] {
         fs::write(&bad_file, bytes).unwrap();
@@ -1305,7 +1315,7 @@ fn kick_pattern_and_clips_survive_undo_and_project_roundtrip() {
 }
 
 #[test]
-fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v6() {
+fn schema_v1_project_migrates_to_empty_timeline_and_saves_in_current_schema() {
     use xyn_control::storage::RootedProjectStore;
 
     let root = TestDirectory::new();
@@ -1346,7 +1356,7 @@ fn schema_v1_project_migrates_to_empty_timeline_and_saves_as_v6() {
         1,
     );
     let migrated: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(migrated["schemaVersion"], 6);
+    assert_eq!(migrated["schemaVersion"], 12);
     assert_eq!(migrated["project"]["clips"], json!({}));
     fs::remove_file(file).unwrap();
 }
@@ -2048,7 +2058,7 @@ fn mixer_schema_two_migration_preserves_ids_and_roundtrips_sends() {
     );
     let document: Value =
         serde_json::from_slice(&fs::read(directory.0.join("v3.json")).unwrap()).unwrap();
-    assert_eq!(document["schemaVersion"], 6);
+    assert_eq!(document["schemaVersion"], 12);
     applied(
         invoke(
             &mut session,
@@ -2219,7 +2229,14 @@ fn schema_four_migrates_to_an_empty_audio_arrangement_and_default_tempo() {
     );
     let mut document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     document["schemaVersion"] = 4.into();
-    for field in ["tempoMap", "assets", "audioClips", "automationLanes"] {
+    for field in [
+        "tempoMap",
+        "assets",
+        "audioClips",
+        "automationLanes",
+        "scenes",
+        "sceneOrder",
+    ] {
         document["project"].as_object_mut().unwrap().remove(field);
     }
     fs::write(&file, serde_json::to_vec(&document).unwrap()).unwrap();
@@ -2357,10 +2374,9 @@ fn schema_five_checkpoint_migrates_with_no_automation_lanes() {
     let on_disk = directory.0.join("legacy.json");
     let mut doc: Value = serde_json::from_slice(&fs::read(&on_disk).unwrap()).unwrap();
     doc["schemaVersion"] = 5.into();
-    doc["project"]
-        .as_object_mut()
-        .unwrap()
-        .remove("automationLanes");
+    for field in ["automationLanes", "scenes", "sceneOrder"] {
+        doc["project"].as_object_mut().unwrap().remove(field);
+    }
     fs::write(&on_disk, serde_json::to_vec(&doc).unwrap()).unwrap();
     applied(invoke(&mut session, "open", "project.open", file), 1);
     assert_eq!(
@@ -3420,7 +3436,15 @@ fn migrated_model_at_the_budget_can_shrink_restore_and_save() {
         Some(3),
     );
     transaction.transaction_id = Some("grow".into());
-    failed(session.dispatch(transaction), ErrorCode::ResourceLimit, 3);
+    let mut preview = transaction.clone();
+    preview.command = "project.preview".into();
+    let preview = session.dispatch(preview);
+    assert_eq!(preview.revision, 3);
+    let forecast = preview.result.unwrap();
+    assert_eq!(forecast["wouldApply"], false);
+    let refused = session.dispatch(transaction);
+    assert_eq!(forecast["error"], json!(refused.error));
+    failed(refused, ErrorCode::ResourceLimit, 3);
     assert_eq!(paged_model(&mut session), before);
     assert_eq!(fs::read(&journal).unwrap(), bytes);
     assert_eq!(edits.borrow().len(), 2);
@@ -3526,6 +3550,20 @@ fn full_journal_can_be_saved_at_the_model_limit() {
         ErrorCode::ResourceLimit,
         4097,
     );
+    let before = fs::read(&journal).unwrap();
+    let mut batch = tool_request(
+        "batch-full".into(),
+        "project.preview".into(),
+        json!({"commands":[{"command":"track.remove","args":heavy}]}),
+        Some(4097),
+    );
+    batch.transaction_id = Some("full".into());
+    let forecast = session.dispatch(batch.clone()).result.unwrap();
+    assert_eq!(forecast["wouldApply"], false);
+    batch.command = "project.transaction".into();
+    assert_eq!(forecast["error"], json!(session.dispatch(batch).error));
+    assert_eq!(forecast["error"]["code"], "RESOURCE_LIMIT");
+    assert_eq!(fs::read(&journal).unwrap(), before);
     applied(
         invoke(&mut session, "save", "project.save", path.clone()),
         4097,
@@ -3537,4 +3575,168 @@ fn full_journal_can_be_saved_at_the_model_limit() {
     applied(invoke(&mut session, "reopen", "project.open", path), 4097);
     assert_eq!(paged_model(&mut session), original);
     applied(invoke(&mut session, "resume", "track.remove", heavy), 4098);
+}
+
+#[test]
+fn preview_matches_generated_transactions_and_leaves_session_untouched() {
+    use proptest::{
+        collection::vec,
+        test_runner::{Config, RngSeed, TestRunner},
+    };
+    use xyn_control::storage::RootedProjectStore;
+    let directory = TestDirectory::new();
+    fs::create_dir(&directory.0).unwrap();
+    let engine = MockEngine::default();
+    let calls = engine.applied.clone();
+    let restores = engine.restored.clone();
+    let mut session =
+        Session::new(engine).with_project_store(RootedProjectStore::new(&directory.0).unwrap());
+    applied(
+        invoke(
+            &mut session,
+            "seed",
+            "track.create",
+            json!({"trackId":DRUMS,"name":"Kick"}),
+        ),
+        1,
+    );
+    applied(
+        invoke(
+            &mut session,
+            "save",
+            "project.save",
+            json!({"path":"preview.json"}),
+        ),
+        1,
+    );
+    let checkpoint = directory.0.join("preview.json");
+    let original_checkpoint = fs::read(&checkpoint).unwrap();
+    let journal = directory.0.join(".xyn-journals/preview.json");
+    applied(
+        invoke(
+            &mut session,
+            "journal-seed",
+            "track.set",
+            json!({"trackId":DRUMS,"gainDb":-1}),
+        ),
+        2,
+    );
+    let mut count = 0;
+    let mut runner = TestRunner::new(Config {
+        cases: 24,
+        rng_seed: RngSeed::Fixed(0x5859_4e23),
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let state = RefCell::new((&mut session, &mut count));
+    runner
+        .run(&vec(-144i16..=24, 1..8), |gains| {
+            let mut state = state.borrow_mut();
+            let (session, count) = &mut *state;
+            let before = invoke(session, "before", "project.get", json!({}));
+            let old = before.result.as_ref().unwrap();
+            let gain = f64::from(*gains.last().unwrap());
+            let mut edit = tool_request(
+                format!("generated-{count}"),
+                "project.transaction".into(),
+                json!({"commands":gains.iter().map(|gain|
+                json!({"command":"track.set","args":{"trackId":DRUMS,"gainDb":gain}})
+            ).collect::<Vec<_>>()}),
+                Some(before.revision),
+            );
+            edit.transaction_id = Some("generated".into());
+            let mut preview = edit.clone();
+            preview.command = "project.preview".into();
+            let existing = fs::read(&journal).unwrap();
+            let call_count = calls.borrow().len();
+            let reply = session.dispatch(preview);
+            assert_eq!(reply.status, Status::Applied, "{reply:?}");
+            assert_eq!(reply.revision, before.revision);
+            let forecast = reply.result.unwrap();
+            assert_eq!(forecast["wouldApply"], true);
+            assert_eq!(forecast["revision"], before.revision + 1);
+            let changed = if old["tracks"][DRUMS]["gainDb"] == gain {
+                json!([])
+            } else {
+                json!([{"collection":"tracks","id":DRUMS,"fields":["gainDb"]}])
+            };
+            assert_eq!(forecast["diff"]["changed"], changed);
+            assert_eq!(forecast["diff"]["added"], json!([]));
+            assert_eq!(forecast["diff"]["removed"], json!([]));
+            assert_eq!(invoke(session, "before", "project.get", json!({})), before);
+            assert_eq!(fs::read(&journal).unwrap(), existing);
+            assert_eq!(fs::read(&checkpoint).unwrap(), original_checkpoint);
+            assert_eq!(calls.borrow().len(), call_count);
+            assert!(restores.borrow().is_empty());
+
+            applied(session.dispatch(edit), before.revision + 1);
+            let after = paged_model(session);
+            assert_eq!(after["tracks"][DRUMS]["gainDb"], gain);
+            assert_eq!(calls.borrow().len(), call_count + gains.len());
+            **count += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(count, 24);
+
+    let mut stale = tool_request(
+        "stale".into(),
+        "project.preview".into(),
+        json!({"commands":[{"command":"track.set","args":{"trackId":DRUMS,"gainDb":-9}}]}),
+        Some(0),
+    );
+    stale.transaction_id = Some("stale".into());
+    let reply = session.dispatch(stale.clone());
+    assert_eq!(reply.result.as_ref().unwrap()["wouldApply"], false);
+    stale.command = "project.transaction".into();
+    let refusal = session.dispatch(stale);
+    assert_eq!(reply.result.unwrap()["error"], json!(refusal.error));
+}
+
+#[test]
+fn preview_without_commands_returns_a_typed_forecast() {
+    let mut session = Session::new(MockEngine::default());
+    let mut request = tool_request(
+        "empty-preview".into(),
+        "project.preview".into(),
+        json!({}),
+        None,
+    );
+    request.transaction_id = Some("preview".into());
+    let reply = session.dispatch(request);
+    assert_eq!(reply.status, Status::Applied);
+    let forecast = reply.result.unwrap();
+    assert_eq!(forecast["wouldApply"], false);
+    assert_eq!(forecast["error"]["code"], "INVALID_ARGUMENT");
+    assert_eq!(forecast["diff"]["total"], 0);
+}
+
+#[test]
+fn preview_rejects_asset_verification_beyond_its_request_budget() {
+    use sha2::{Digest, Sha256};
+    use xyn_control::storage::RootedProjectStore;
+    let directory = TestDirectory::new();
+    fs::create_dir(&directory.0).unwrap();
+    let bytes = vec![0u8; 16 * 1024 * 1024 + 1];
+    fs::write(directory.0.join("large.wav"), &bytes).unwrap();
+    let sha = format!("{:x}", Sha256::digest(&bytes));
+    let mut session = Session::new(MockEngine::default())
+        .with_project_store(RootedProjectStore::new(&directory.0).unwrap());
+    let mut request = tool_request(
+        "asset-preview".into(),
+        "project.preview".into(),
+        json!({
+            "commands":[{"command":"asset.register","args":{"sha256":sha,
+                "path":"large.wav","frames":1000,"sampleRate":48000}}]
+        }),
+        None,
+    );
+    request.transaction_id = Some("asset".into());
+    let reply = session.dispatch(request.clone());
+    let forecast = reply.result.unwrap();
+    assert_eq!(forecast["wouldApply"], false, "{forecast}");
+    assert_eq!(forecast["error"]["code"], "RESOURCE_LIMIT");
+    assert_eq!(reply.revision, 0);
+    request.command = "project.transaction".into();
+    applied(session.dispatch(request), 1);
 }

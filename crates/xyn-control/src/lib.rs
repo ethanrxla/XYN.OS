@@ -1,10 +1,12 @@
 //! Local control plane. Only the engine's preallocated queue endpoints belong on the audio thread.
 
 mod checkpoint;
+mod events;
 mod history;
 mod journal;
 mod manifests;
 pub mod mcp;
+mod preview;
 mod project;
 pub mod rt;
 mod session;
