@@ -4,6 +4,7 @@ pub(crate) use bundle::rooted_asset_path;
 mod automation;
 mod markers;
 mod mixer;
+pub(crate) mod render;
 mod scenes;
 mod timeline;
 pub(crate) use scenes::LaunchedSource;
@@ -180,6 +181,9 @@ impl Project {
         match command {
             Command::EngineStatus(_)
             | Command::EngineRestart(_)
+            | Command::RenderExport(_)
+            | Command::RenderStems(_)
+            | Command::RenderCancel(_)
             | Command::ProjectGet(_)
             | Command::EventsSubscribe(_)
             | Command::SessionRestrict(_)

@@ -215,6 +215,7 @@ fn run_until<E: EngineControl>(
         while keep_running() && !acceptor.is_finished() {
             notify.ping_if_due();
             session.poll_engine();
+            session.poll_render();
             if let Ok(Dispatch {
                 request,
                 capabilities,

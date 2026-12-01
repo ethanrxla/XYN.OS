@@ -9,6 +9,7 @@ pub enum EventKind {
     History,
     Project,
     Engine,
+    Render,
     Resync,
     Shutdown,
 }

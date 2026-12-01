@@ -1309,8 +1309,11 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "xyn-model",
  "xyn-protocol",
+ "xyn-render",
+ "xyn-sampler",
 ]
 
 [[package]]

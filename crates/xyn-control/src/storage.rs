@@ -1,6 +1,7 @@
 //! Control-thread project storage with descriptor-relative, symlink-free lookup.
 
 mod bundle;
+mod render;
 pub(crate) use bundle::valid_hash;
 pub use bundle::{AssetStatus, BundleAsset, SnapshotInfo};
 
@@ -43,6 +44,14 @@ pub(crate) const MAX_JOURNAL_BYTES: usize = 32 * MAX_MESSAGE_BYTES;
 pub trait ProjectStore: std::fmt::Debug + Send {
     fn read(&mut self, path: &str) -> io::Result<Vec<u8>>;
     fn write_atomic(&mut self, path: &str, bytes: &[u8]) -> io::Result<()>;
+
+    /// Clone an anchored project root for a background export worker.
+    fn render_store(&self) -> io::Result<RootedProjectStore> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "project storage does not support offline export",
+        ))
+    }
 
     /// Check a registered asset from the configured root.
     fn verify_asset(&self, _path: &str, _sha256: &str) -> io::Result<()> {
@@ -174,6 +183,12 @@ impl RootedProjectStore {
 }
 
 impl ProjectStore for RootedProjectStore {
+    fn render_store(&self) -> io::Result<RootedProjectStore> {
+        Ok(Self {
+            root: self.root.try_clone()?,
+        })
+    }
+
     /// O(path length + file size) with the checkpoint file limit.
     fn read(&mut self, path: &str) -> io::Result<Vec<u8>> {
         bundle::checkpoint_path(path)?;

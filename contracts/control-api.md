@@ -771,3 +771,35 @@ the checkpoint and revision. A failed restore keeps edits blocked until
 an explicit restart successfully restores the project, including when the
 adapter reports that the device is running again. Existing adapters can
 use the default running status.
+
+#### Offline rendering
+
+`render.export` and `render.stems` require project scope. Pass a new
+relative output directory as `path`. The directory will contain
+`mix.wav` and its renderer report. Stems additionally takes 1–16 unique
+`trackIds` and adds one WAV and report per selected track or bus.
+The worker gives the pinned `xyn-render` binary a private, verified
+file plan and publishes the complete output directory by atomic rename.
+An existing destination is preserved. Hosts add `xyn-render` to
+`PATH` or set an absolute `XYN_RENDER_BIN`.
+
+Use `range: "song"` for the arrangement or `"loop"` for the enabled
+loop. `tailUntilSilent` uses the renderer's bounded tail. `sampleRate`
+defaults to 48000 and also accepts 44100 and 96000. Clips with a different
+source rate are refused. The plan preserves source ranges, matching fade
+anchors, gains, mute, bus sends and tempo. For an instrument track with
+pattern clips, give its registered sample hash in `samplerAssets`, keyed
+by track ID. This creates one gated zone at MIDI key 60. Step velocities
+trigger that key and note clips retain pitch, velocity and trimmed ticks.
+Offline rendering requires an explicit `bypassPlugins: true` if inserts
+exist. A missing mapping or unsupported audio behavior returns a typed
+error with the affected track. `allowClip` opts in to clipped output.
+
+There is one active job per session. The start response gives a `jobId`
+and `snapshotRevision`. Subsequent `render` events report job phases and
+the terminal `completed`, `failed` or `cancelled` result. Failures
+include a typed error. `render.cancel` takes the job ID and can cancel
+through output staging. Once the final publication begins, cancellation
+returns `BUSY`. Jobs leave the live revision unchanged. Inputs share
+a 512 MiB encoded-byte budget and mix and stems share a 115,200,000-frame
+output budget.

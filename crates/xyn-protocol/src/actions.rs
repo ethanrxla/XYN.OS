@@ -67,12 +67,30 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             json!({}),
             json!([]),
         ),
+        "render.export" | "render.stems" => (
+            "Start an offline render of the current revision",
+            json!({"path":{"type":"string","minLength":1},"sampleRate":{"enum":[44100,48000,96000]},
+                "range":{"enum":["song","loop"]},"tailUntilSilent":{"type":"boolean"},
+                "bypassPlugins":{"type":"boolean"},"allowClip":{"type":"boolean"},
+                "trackIds":{"type":"array","uniqueItems":true,"maxItems":16,"items":id},
+                "samplerAssets":{"type":"object","additionalProperties":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}),
+            if route == "render.stems" {
+                json!(["path", "trackIds"])
+            } else {
+                json!(["path"])
+            },
+        ),
+        "render.cancel" => (
+            "Cancel an offline render before publication",
+            json!({"jobId":{"type":"integer","minimum":1}}),
+            json!(["jobId"]),
+        ),
         "events.subscribe" => (
             "Subscribe to acknowledged session changes",
             json!({
                 "fromSequence":{"type":"integer","minimum":0},
-                "kinds":{"type":"array","uniqueItems":true,"maxItems":5,
-                         "items":{"enum":["model","transport","history","project","engine"]}}
+                "kinds":{"type":"array","uniqueItems":true,"maxItems":6,
+                         "items":{"enum":["model","transport","history","project","engine","render"]}}
             }),
             json!([]),
         ),

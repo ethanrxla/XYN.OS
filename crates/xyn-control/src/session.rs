@@ -1,6 +1,7 @@
 mod bundle;
 mod engine_health;
 mod launch;
+mod render;
 
 use std::collections::VecDeque;
 use std::io;
@@ -150,6 +151,7 @@ pub struct Session<E> {
     receipts: VecDeque<(Request, Response)>,
     events: Events,
     launches: launch::LaunchSchedule,
+    render_jobs: render::RenderJobs,
     bundle_origin: Option<String>,
 }
 
@@ -171,6 +173,7 @@ impl<E: EngineControl> Session<E> {
             receipts: VecDeque::new(),
             events: Events::default(),
             launches: launch::LaunchSchedule::default(),
+            render_jobs: Default::default(),
             bundle_origin: None,
         }
     }
@@ -452,6 +455,9 @@ impl<E: EngineControl> Session<E> {
         match command {
             Command::EngineStatus(_) => return Ok(Some(self.engine_status_payload())),
             Command::EngineRestart(_) => return self.restart_engine().map(Some),
+            Command::RenderExport(args) => return self.start_render(args, false).map(Some),
+            Command::RenderStems(args) => return self.start_render(args, true).map(Some),
+            Command::RenderCancel(args) => return self.cancel_render(args.job_id).map(Some),
             Command::ProjectAudit(args) => {
                 if args.cursor.is_some() && request.expected_revision.is_none() {
                     return Err(error(

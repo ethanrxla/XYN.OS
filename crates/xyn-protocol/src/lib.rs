@@ -19,6 +19,8 @@ mod notes;
 pub use notes::*;
 mod manifest;
 pub use manifest::*;
+mod render;
+pub use render::*;
 mod routes;
 pub use routes::*;
 mod scope;

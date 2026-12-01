@@ -1,7 +1,7 @@
 use crate::{
     AssetRegister, AudioClipFade, AudioClipPlace, AudioClipSplit, AudioClipTrim, AutomationClear,
-    AutomationSetPoints, Capability, Error, ErrorCode, Request, Restrict, Subscribe, TempoMapSet,
-    TransportCommand, TransportSeek, TransportSetTempo,
+    AutomationSetPoints, Capability, Error, ErrorCode, RenderCancel, RenderRequest, Request,
+    Restrict, Subscribe, TempoMapSet, TransportCommand, TransportSeek, TransportSetTempo,
 };
 use crate::{
     BackToArrangement, LaunchScene, LaunchSlot, SceneCreate, SceneRemove, SceneRename,
@@ -71,6 +71,9 @@ macro_rules! routes {
 routes! {
     EngineStatus(Empty) => "engine.status": Read,
     EngineRestart(Empty) => "engine.restart": Project,
+    RenderExport(RenderRequest) => "render.export": Project,
+    RenderStems(RenderRequest) => "render.stems": Project,
+    RenderCancel(RenderCancel) => "render.cancel": Project,
     ProjectGet(ProjectGet) => "project.get": Read,
     SessionRestrict(Restrict) => "session.restrict": Read,
     ProjectPreview(Transaction) => "project.preview": Read,
