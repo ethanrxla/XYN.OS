@@ -279,9 +279,11 @@ impl Mirror {
                     length_samples: args.at_sample,
                     ..clip
                 };
+                // Through `insert_clip`, so a source changed since placement is refused here and
+                // not on the undo that would bring the whole clip back.
                 self.clips.remove(&args.clip_id);
-                self.clips.insert(args.left_clip_id.clone(), left);
-                self.clips.insert(args.right_clip_id.clone(), right);
+                self.insert_clip(args.left_clip_id.clone(), left, cx)?;
+                self.insert_clip(args.right_clip_id.clone(), right, cx)?;
             }
             Command::TempoMapSet(args) => self.tempo_map = args.points.clone(),
             // Inaudible here: audio clips sit at sample positions, and a meter change does not
@@ -466,6 +468,9 @@ fn check_playable(sha256: &str, asset: &AssetState, cx: &Context<'_>) -> Result<
                 ErrorCode::NotFound,
                 format!("asset file missing: {}", asset.path.display()),
             ));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => {
+            return Err(error(ErrorCode::InvalidArgument, err.to_string()));
         }
         Err(err) => {
             return Err(error(

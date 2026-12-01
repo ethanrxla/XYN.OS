@@ -30,6 +30,10 @@ serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sha2 = "0.10"
+# Already in Maolan's tree (same locked versions): a non-blocking open for source files, and a
+# playback-rate probe with the ALSA bindings Maolan itself uses.
+libc = "0.2"
+alsa = "0.12"
 
 [dev-dependencies]
 hound = "3.5"

@@ -652,9 +652,22 @@ fn a_source_replaced_at_its_path_is_not_played_as_the_original() {
     );
     assert!(rig.calls().is_empty());
     // The registered bytes back in place play again.
-    std::fs::write(&take, original).unwrap();
+    std::fs::write(&take, &original).unwrap();
     rig.ok("project.redo", json!({}));
     assert_eq!(rig.fake.borrow().tracks[&format!("xyn-{A}")].clips.len(), 1);
+
+    // A split after the file changed is refused too, so the clip stays whole and an undo
+    // would have nothing to bring back that the engine cannot load.
+    write_sine(&other, 48_000, 4_800, 440.0);
+    std::fs::rename(&other, &take).unwrap();
+    rig.calls();
+    let err = rig.refused(
+        "audioClip.split",
+        json!({"clipId": CLIP, "atSample": 2_400, "leftClipId": LEFT, "rightClipId": RIGHT}),
+    );
+    assert_eq!(err.code, ErrorCode::LoadFailed, "{err:?}");
+    assert!(rig.calls().is_empty());
+    assert!(rig.model()["audioClips"][CLIP].is_object());
 }
 
 #[test]

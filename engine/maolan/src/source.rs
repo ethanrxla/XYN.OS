@@ -20,9 +20,9 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
-    fs::{File, Metadata},
+    fs::{File, Metadata, OpenOptions},
     io::{self, Read, Seek, SeekFrom},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -81,23 +81,28 @@ pub(crate) struct Sources {
 impl Sources {
     /// Hash and parse `path`, or reuse the last result if the file is unchanged. O(1) for an
     /// unchanged file, otherwise O(file size).
+    /// Only regular files are read: a FIFO or a device at a source path is refused without
+    /// blocking the control thread.
     pub(crate) fn inspect(&self, path: &Path) -> io::Result<Inspected> {
-        let before = Stamp::of(&std::fs::metadata(path)?);
+        let mut file = open_regular(path)?;
+        let before = Stamp::of(&file.metadata()?);
         if let Some((stamp, inspected)) = self.seen.borrow().get(path)
             && *stamp == before
         {
             return Ok(inspected.clone());
         }
-        let inspected = Inspected {
-            sha256: sha256(path)?,
-            layout: wav_layout(path)?,
-        };
-        if Stamp::of(&std::fs::metadata(path)?) != before {
+        let sha256 = sha256(&mut file)?;
+        file.seek(SeekFrom::Start(0))?;
+        let layout = wav_layout(&mut file, before.len)?;
+        // Written to meanwhile, or the path now names another file.
+        if Stamp::of(&file.metadata()?) != before || Stamp::of(&std::fs::metadata(path)?) != before
+        {
             return Err(io::Error::other(format!(
                 "{} changed while it was being read",
                 path.display()
             )));
         }
+        let inspected = Inspected { sha256, layout };
         self.seen
             .borrow_mut()
             .insert(path.to_path_buf(), (before, inspected.clone()));
@@ -105,8 +110,23 @@ impl Sources {
     }
 }
 
-fn sha256(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
+/// Open without blocking (a FIFO with no writer would block a plain open) and keep only a
+/// regular file, judged on the opened handle.
+fn open_regular(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    Ok(file)
+}
+
+fn sha256(file: &mut File) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 1 << 16];
     loop {
@@ -122,10 +142,8 @@ fn sha256(path: &Path) -> io::Result<String> {
 /// only what its exact-seek path decodes: integer PCM at 8, 16, 24 or 32 bits, or 32-bit float.
 /// The outer `io::Result` is for I/O failures; a file that is not a usable WAV is a
 /// [`WavProblem`].
-fn wav_layout(path: &Path) -> io::Result<Result<WavLayout, WavProblem>> {
+fn wav_layout(file: &mut File, len: u64) -> io::Result<Result<WavLayout, WavProblem>> {
     let unreadable = |why: &str| Ok(Err(WavProblem::Unreadable(why.into())));
-    let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
     let mut riff = [0u8; 12];
     if file.read_exact(&mut riff).is_err() || &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
         return unreadable("not a RIFF/WAVE file");
@@ -192,6 +210,12 @@ fn wav_layout(path: &Path) -> io::Result<Result<WavLayout, WavProblem>> {
 mod tests {
     use super::*;
 
+    fn layout(path: &Path) -> Result<WavLayout, WavProblem> {
+        let mut file = File::open(path).unwrap();
+        let len = file.metadata().unwrap().len();
+        wav_layout(&mut file, len).unwrap()
+    }
+
     fn wav(dir: &Path, name: &str, spec: hound::WavSpec, frames: u32) -> PathBuf {
         let path = dir.join(name);
         let mut writer = hound::WavWriter::create(&path, spec).unwrap();
@@ -229,7 +253,7 @@ mod tests {
                 100,
             );
             assert_eq!(
-                wav_layout(&path).unwrap(),
+                layout(&path),
                 Ok(WavLayout {
                     channels: 2,
                     sample_rate: 48_000,
@@ -240,16 +264,13 @@ mod tests {
         }
         let flac = dir.join("song.flac");
         std::fs::write(&flac, b"fLaC\0\0\0\x22 not really").unwrap();
-        assert!(matches!(
-            wav_layout(&flac).unwrap(),
-            Err(WavProblem::Unreadable(_))
-        ));
+        assert!(matches!(layout(&flac), Err(WavProblem::Unreadable(_))));
         let good = wav(&dir, "cut.wav", spec(1, 16, false), 1000);
         let bytes = std::fs::read(&good).unwrap();
         let cut = dir.join("cut-short.wav");
         std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
         assert_eq!(
-            wav_layout(&cut).unwrap(),
+            layout(&cut),
             Err(WavProblem::Unreadable(
                 "truncated: the data chunk runs past the end of the file".into()
             ))
@@ -259,7 +280,7 @@ mod tests {
         let alaw_path = dir.join("alaw.wav");
         std::fs::write(&alaw_path, alaw).unwrap();
         assert_eq!(
-            wav_layout(&alaw_path).unwrap(),
+            layout(&alaw_path),
             Err(WavProblem::Encoding("WAV codec 0x0006".into()))
         );
     }
@@ -276,5 +297,21 @@ mod tests {
         let second = sources.inspect(&path).unwrap();
         assert_ne!(second.sha256, first.sha256);
         assert_eq!(second.layout.unwrap().frames, 20);
+    }
+
+    #[test]
+    fn a_pipe_or_device_is_refused_without_blocking() {
+        let dir = crate::tests::scratch();
+        let fifo = dir.join("take.wav");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let sources = Sources::default();
+        for path in [fifo.as_path(), Path::new("/dev/null")] {
+            let err = sources.inspect(path).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{path:?}: {err}");
+        }
     }
 }

@@ -36,12 +36,15 @@ stereo `.wav`, integer PCM (8 to 32 bits) or 32-bit float, at the device rate, w
 hash to the registered SHA-256 and whose header matches the registered rate and length
 (`source.rs`). That is what Maolan 0.4.29 streams with exact seeks; its other decoder (FLAC, MP3,
 Ogg, resampled WAV) starts at the top of the file whatever the clip's offset, and it accepts a file
-it cannot decode and then plays silence. Hashes are cached per file identity, so undo and redo
-cost one `stat` per source.
+it cannot decode and then plays silence. Only regular files are read (a FIFO at a source path is
+refused, not waited on). Hashes are cached per file identity, so undo and redo cost one `stat`
+per source.
 
 Maolan's ALSA backend always opens a capture device. Recording is not wired, so `xynd-maolan`
 captures from ALSA's silent `null` PCM unless `--input-device` names one: starting the service
-never opens a microphone, and playback-only outputs work.
+never opens a microphone, and playback-only outputs work. Maolan takes its clock from the capture
+PCM, so the backend first asks the playback device for the requested rate and refuses to start
+if it would play at another one.
 
 ## How it works
 

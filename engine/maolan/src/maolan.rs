@@ -139,6 +139,17 @@ impl MaolanBackend {
 
     fn open_device(&mut self) -> BackendResult<DeviceInfo> {
         let config = &self.config;
+        // Maolan 0.4.29 reports the rate its *capture* PCM negotiated, and the silent `null`
+        // capture accepts any rate. Ask the playback PCM first, the way Maolan's ALSA driver
+        // does (nearest rate), so the engine never runs one clock while the output plays another.
+        let playback = playback_rate(&config.device, config.sample_rate_hz)?;
+        if playback != config.sample_rate_hz {
+            return Err(BackendError::Rejected(format!(
+                "the output device {} cannot play at {} Hz (nearest: {playback} Hz); \
+                 start the engine at that rate",
+                config.device, config.sample_rate_hz
+            )));
+        }
         let action = Action::OpenAudioDevice {
             device: config.device.clone(),
             input_device: config.input_device.clone(),
@@ -172,6 +183,12 @@ impl MaolanBackend {
         };
         let sample_rate_hz = u32::try_from(sample_rate_hz)
             .map_err(|_| BackendError::Rejected("device reported a negative rate".into()))?;
+        if sample_rate_hz != playback {
+            return Err(BackendError::Rejected(format!(
+                "the engine clock runs at {sample_rate_hz} Hz but the output device plays at \
+                 {playback} Hz"
+            )));
+        }
         Ok(DeviceInfo {
             sample_rate_hz,
             period_frames: actual_period_frames,
@@ -462,4 +479,21 @@ impl Backend for MaolanBackend {
         self.counters.xruns.store(0, Ordering::Relaxed);
         self.prepare()
     }
+}
+
+/// The rate the playback PCM `device` would run at when asked for `wanted`, negotiated as
+/// Maolan's ALSA driver does. The probe closes the device before Maolan opens it.
+fn playback_rate(device: &str, wanted: u32) -> BackendResult<u32> {
+    use alsa::{
+        Direction, ValueOr,
+        pcm::{HwParams, PCM},
+    };
+    let refused = |err: alsa::Error| {
+        BackendError::Rejected(format!("cannot open the output device {device}: {err}"))
+    };
+    let pcm = PCM::new(device, Direction::Playback, false).map_err(refused)?;
+    let params = HwParams::any(&pcm).map_err(refused)?;
+    params
+        .set_rate_near(wanted, ValueOr::Nearest)
+        .map_err(refused)
 }

@@ -1533,7 +1533,9 @@ dependencies = [
 name = "xyn-engine-maolan"
 version = "0.0.0"
 dependencies = [
+ "alsa",
  "hound",
+ "libc",
  "maolan-engine",
  "serde",
  "serde_json",
