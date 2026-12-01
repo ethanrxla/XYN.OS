@@ -582,7 +582,8 @@ impl Mixer {
     }
 
     /// Places a pattern on a track at a tick: the brush, the pattern last placed or made, or a new pattern one bar of
-    /// the opening meter long, with a hit on each beat, if the project has none yet. A new pattern and its clip go in one transaction,
+    /// the opening meter long, with a hit on each beat, if the project has none yet. The hits are steps (sixteenths):
+    /// in a meter of 32nds every step is hit, and the beats between steps are not. A new pattern and its clip go in one transaction,
     /// so a refused clip leaves no pattern behind and Undo takes both back.
     pub fn place(&mut self, index: usize, tick: u64) -> Result<(), Refusal> {
         let track = self.id(index)?.to_owned();
