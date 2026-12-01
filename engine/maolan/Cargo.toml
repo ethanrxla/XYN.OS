@@ -22,6 +22,7 @@ path = "src/bin/xynd-maolan.rs"
 # Pinned exactly; the crates.io checksum in Cargo.lock is the reproducible source pin (ADR 004).
 maolan-engine = { version = "=0.4.29", features = ["audio", "midi", "plugins"] }
 xyn-control = { path = "../../crates/xyn-control" }
+xyn-daemon = { path = "../../crates/xyn-daemon" }
 xyn-protocol = { path = "../../crates/xyn-protocol" }
 xyn-model = { path = "../../crates/xyn-model" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }

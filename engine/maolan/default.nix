@@ -18,13 +18,14 @@ let
   package = rustPlatform.buildRustPackage {
     pname = "xyn-engine-maolan";
     version = "0.0.0";
-    # Path dependencies on xyn-control, xyn-protocol and xyn-model inherit fields from the root
-    # manifest, so it comes along.
+    # Path dependencies on xyn-control, xyn-daemon, xyn-protocol and xyn-model inherit fields from
+    # the root manifest, so it comes along.
     src = lib.fileset.toSource {
       root = ../..;
       fileset = lib.fileset.unions [
         ../../Cargo.toml
         ../../crates/xyn-control
+        ../../crates/xyn-daemon
         ../../crates/xyn-protocol
         ../../crates/xyn-model
         (lib.fileset.difference ./. (
