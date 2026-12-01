@@ -276,7 +276,7 @@ fn run_worker(
             ));
         }
     }
-    let temp = tempfile::tempdir().map_err(render_io)?;
+    let temp = store.render_scratch().map_err(render_io)?;
     store
         .stage_render_assets(&plan.assets, temp.path(), || check_cancel(state))
         .map_err(render_io)?;
@@ -291,7 +291,7 @@ fn run_worker(
     } else {
         output.clone()
     };
-    let mut log = tempfile::tempfile().map_err(render_io)?;
+    let mut log = tempfile::tempfile_in(temp.path()).map_err(render_io)?;
     let mut command = Command::new(program);
     command
         .arg(plan_path)

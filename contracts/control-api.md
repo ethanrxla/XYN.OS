@@ -871,3 +871,12 @@ The audio producer stays in the adapter. An adapter using the default
 methods has no meter source. `track.set` accepts `meterTap: "preFader"`
 or `"postFader"`. Schema 14 persists it and older checkpoints default
 to post-fader.
+
+Daemon recovery can serve a recovered model with the engine offline.
+The initial `project.get` returns `journalWarning` for a degraded startup,
+and the engine event feed reports the reason. Engine mutations and preview
+remain gated until restart restores the graph. Restart publishes a
+transport event with `reset: true` before attempting that restore. A
+missing remembered checkpoint can start an empty session while its path
+remains remembered. `project.saveAs` exports a portable copy and does
+not change the active attachment in `active.json`.

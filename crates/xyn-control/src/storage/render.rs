@@ -1,9 +1,29 @@
 use super::*;
-use std::path::Path;
+use std::{
+    fs::Permissions,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::Path,
+};
 
 const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
 
 impl RootedProjectStore {
+    /// O(root path length). Only an owner-only random directory is exposed to the renderer.
+    pub(crate) fn render_scratch(&self) -> io::Result<tempfile::TempDir> {
+        let root = self.root.metadata()?;
+        let path = std::fs::symlink_metadata(&self.root_path)?;
+        if !path.is_dir() || (root.dev(), root.ino()) != (path.dev(), path.ino()) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "project root changed",
+            ));
+        }
+        tempfile::Builder::new()
+            .prefix(TEMP_PREFIX)
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir_in(&self.root_path)
+    }
+
     /// O(path bytes + encoded data). The export worker verifies the hashes in
     /// the renderer. Copies are checked for cancellation one chunk at a time.
     pub(crate) fn stage_render_assets(
@@ -87,5 +107,19 @@ fn copy(
             return Err(oversized());
         }
         output.write_all(&buffer[..count])?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_stage_is_inside_the_project_and_owner_only() {
+        let root = tempfile::tempdir().unwrap();
+        let projects = RootedProjectStore::new(root.path()).unwrap();
+        let temp = projects.render_scratch().unwrap();
+        assert_eq!(temp.path().parent(), Some(root.path()));
+        assert_eq!(temp.path().metadata().unwrap().mode() & 0o777, 0o700);
     }
 }

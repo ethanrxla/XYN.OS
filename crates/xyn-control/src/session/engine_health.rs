@@ -47,6 +47,14 @@ impl<E: EngineControl> Session<E> {
         }
     }
 
+    pub(super) fn warn_startup(&mut self, err: &Error) {
+        let mut reason = format!("project startup recovery: {}", err.message);
+        reason.truncate(reason.floor_char_boundary(MAX_ERROR_MESSAGE_BYTES / 2));
+        self.startup_warning = Some(reason.clone());
+        self.restart_restore_error = Some(reason);
+        self.refresh_engine();
+    }
+
     pub(super) fn engine_status_payload(&self) -> Value {
         serde_json::json!(self.engine_status)
     }
@@ -91,6 +99,13 @@ impl<E: EngineControl> Session<E> {
         }
         self.launches = Default::default();
         self.transport = None;
+        self.events.publish(
+            self.revision,
+            EventKind::Transport,
+            serde_json::json!({"reset":true,"loop":self.project.loop_region(),
+                "nextMarker":self.project.next_marker(self.session_tick())}),
+            None,
+        );
         self.refresh_meter_bus();
         let restored = self.engine.restore_open_project(&snapshot);
         self.restart_restore_error = restored.as_ref().err().map(|err| {

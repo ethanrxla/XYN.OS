@@ -521,10 +521,22 @@ pub fn action(route: &str) -> Option<Action<'_>> {
         schema["oneOf"] = json!([{"required":["tick"]}, {"required":["markerId"]}]);
     }
     if route == "track.set" {
-        schema["anyOf"] =
-            json!([{"required": ["arm"]}, {"required": ["muted"]}, {"required": ["gainDb"]}]);
+        let editable: Vec<_> = schema["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|name| {
+                !matches!(
+                    name.as_str(),
+                    "trackId" | "requestId" | "expectedRevision" | "gestureId"
+                )
+            })
+            .map(|name| json!({"required":[name]}))
+            .collect();
         schema["if"] = json!({"required": ["gestureId"]});
-        schema["then"] = json!({"required": ["gainDb"], "not": {"anyOf":[{"required": ["arm"]},{"required": ["muted"]}]}});
+        schema["then"] = json!({"required":["gainDb"],"not":{"anyOf":
+            editable.iter().filter(|field| field["required"][0] != "gainDb").collect::<Vec<_>>() }});
+        schema["anyOf"] = json!(editable);
     }
     if route == "pattern.notesInRange" {
         schema["dependentRequired"] = json!({"cursor":["expectedRevision"]});
@@ -799,5 +811,33 @@ mod tests {
             assert_eq!(entry.scope, required_capability(route).unwrap());
             assert_eq!(entry.arguments["type"], "object");
         }
+    }
+}
+
+#[cfg(test)]
+mod mixer_schema_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_accepts_all_mixer_only_fields_and_keeps_gestures_gain_only() {
+        let schema = action("track.set").unwrap().arguments;
+        for field in [
+            "pan",
+            "meterTap",
+            "soloSafe",
+            "phaseInvert",
+            "colour",
+            "mainOutput",
+        ] {
+            let required = json!({"required":[field]});
+            assert!(schema["anyOf"].as_array().unwrap().contains(&required));
+            assert!(
+                schema["then"]["not"]["anyOf"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&required)
+            );
+        }
+        assert_eq!(schema["then"]["required"], json!(["gainDb"]));
     }
 }

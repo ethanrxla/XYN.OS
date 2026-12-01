@@ -485,14 +485,16 @@ impl Solo {
         let enabled = downstream.contains(&true);
         let mut upstream = downstream.clone();
         for &node in order {
-            if downstream[node] {
+            if downstream[node] && !tracks[node].mute {
                 for &target in &outgoing[node] {
                     downstream[target] = true;
                 }
             }
         }
         for &node in order.iter().rev() {
-            upstream[node] |= outgoing[node].iter().any(|&target| upstream[target]);
+            upstream[node] |= outgoing[node]
+                .iter()
+                .any(|&target| upstream[target] && !tracks[target].mute);
         }
         Self {
             enabled,
@@ -507,5 +509,22 @@ impl Solo {
 
     fn route(&self, from: usize, to: usize) -> bool {
         !self.enabled || self.downstream[from] || self.upstream[to]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_muted_solo_bus_does_not_open_its_sources_for_stems() {
+        let source = Track::audio("source");
+        let mut bus = Track::bus("bus");
+        bus.solo = true;
+        bus.mute = true;
+        let tracks = [source, bus, Track::bus("master")];
+        let solo = Solo::new(&tracks, &[vec![1], vec![2], vec![]], &[0, 1, 2]);
+        assert!(!solo.local(0));
+        assert!(!solo.downstream[2]);
     }
 }

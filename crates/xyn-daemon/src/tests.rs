@@ -20,6 +20,14 @@ impl Server {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
         let root = env::temp_dir().join(format!("xynd-test-{}-{serial}", std::process::id()));
         fs::create_dir(&root).unwrap();
+        Self::start_in(engine, capabilities, root)
+    }
+
+    fn start_in(
+        engine: impl EngineControl + Send + 'static,
+        capabilities: Capabilities,
+        root: PathBuf,
+    ) -> Self {
         let mut config = DaemonConfig::new(root.join("run"), root.join("projects")).unwrap();
         config.capabilities = capabilities;
         let socket = config.runtime_dir.join("control.sock");
@@ -448,6 +456,8 @@ fn mixer_fields_survive_transaction_history_checkpoint_and_events() {
     assert_eq!(state["tracks"][RETURN]["busKind"], "return");
     let latency = apply("held", "mixer.latency", json!({})).result.unwrap();
     assert_eq!(latency["pluginLatencySamples"][FX], 0);
+    assert!(latency["tracks"][TRACK]["masterDelaySamples"].is_null());
+    assert_eq!(latency["tracks"][TRACK]["mainOutputDelaySamples"], 0);
     assert_eq!(latency["soloAudible"], json!([MASTER, TRACK, BUS, RETURN]));
 
     let cycle = request(
@@ -733,4 +743,110 @@ fn schema_thirteen_checkpoints_keep_the_post_fader_tap_by_default() {
         serde_json::from_slice(&fs::read(root.join("Legacy.json")).unwrap()).unwrap();
     assert_eq!(upgraded["schemaVersion"], 14);
     assert_eq!(upgraded["project"], legacy["project"]);
+}
+
+#[test]
+fn daemon_binding_survives_a_failed_engine_and_a_failed_restore() {
+    for initial in [2, 3] {
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = env::temp_dir().join(format!("xynd-test-{}-{serial}", std::process::id()));
+        let projects = root.join("projects");
+        let daemon_data = projects.join(".xyn-daemon");
+        use std::os::unix::fs::DirBuilderExt;
+        fs::create_dir_all(&projects).unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&daemon_data)
+            .unwrap();
+        fs::write(
+            daemon_data.join("active.json"),
+            br#"{"path":"Song.json","readOnly":false}"#,
+        )
+        .unwrap();
+        let mut session = Session::new(NullEngine::default())
+            .with_project_store(RootedProjectStore::new(&projects).unwrap());
+        for (route, args) in [
+            ("track.create", json!({"trackId":TRACK,"name":"Remembered"})),
+            ("project.save", json!({"path":"Song.json"})),
+        ] {
+            assert_eq!(
+                session
+                    .dispatch(tool_request(route.into(), route.into(), args, None))
+                    .status,
+                Status::Applied
+            );
+        }
+        drop(session);
+        let health = Arc::new(AtomicU64::new(initial));
+        let (restored, snapshot) = mpsc::sync_channel(2);
+        let server = Server::start_in(
+            HealthEngine {
+                health: health.clone(),
+                restored,
+            },
+            Capabilities::full(),
+            root,
+        );
+        let socket = &server.socket;
+        let first = request(socket, "get", "project.get", json!({}))
+            .result
+            .unwrap();
+        assert_eq!(first["tracks"][TRACK]["name"], "Remembered");
+        let reason = first["journalWarning"].as_str().unwrap();
+        assert!(reason.contains(if initial == 2 {
+            "device lost"
+        } else {
+            "graph refused"
+        }));
+        assert!(
+            request(socket, "get-again", "project.get", json!({}))
+                .result
+                .unwrap()
+                .get("journalWarning")
+                .is_none()
+        );
+        let preview = request(
+            socket,
+            "preview",
+            "project.preview",
+            json!({
+                "commands":[{"command":"track.set","args":{"trackId":TRACK,"gainDb":-4}}]
+            }),
+        )
+        .result
+        .unwrap();
+        assert_eq!(preview["error"]["code"], "ENGINE_UNAVAILABLE");
+        let (_, events) = subscribe(
+            socket,
+            &tool_request(
+                "watch".into(),
+                "events.subscribe".into(),
+                json!({"fromSequence":0,"kinds":["engine","transport"]}),
+                None,
+            ),
+        )
+        .unwrap();
+        let mut events = events.unwrap();
+        // The startup replay starts with its new-project boundary.
+        let event = loop {
+            let event = events.read_event().unwrap().unwrap();
+            if event.kind == EventKind::Engine {
+                break event;
+            }
+        };
+        assert_eq!(event.payload["reason"], reason);
+        health.store(3, Ordering::Release);
+        let failure = request(socket, "failed-restart", "engine.restart", json!({}));
+        assert_eq!(failure.error.unwrap().code, ErrorCode::LoadFailed);
+        let reset = events.read_event().unwrap().unwrap();
+        assert_eq!(reset.kind, EventKind::Transport);
+        assert_eq!(reset.payload["reset"], true);
+        health.store(0, Ordering::Release);
+        let recovered = request(socket, "restart", "engine.restart", json!({}));
+        assert_eq!(recovered.status, Status::Applied);
+        assert_eq!(
+            snapshot.recv_timeout(Duration::from_secs(1)).unwrap()["tracks"][TRACK]["name"],
+            "Remembered"
+        );
+    }
 }

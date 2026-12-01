@@ -157,6 +157,7 @@ pub struct Session<E> {
     engine_status: EngineStatus,
     last_engine_poll: Instant,
     restart_restore_error: Option<String>,
+    startup_warning: Option<String>,
     project: Project,
     store: Option<Box<dyn ProjectStore>>,
     active_file: Option<ActiveFile>,
@@ -181,6 +182,7 @@ impl<E: EngineControl> Session<E> {
             engine_status,
             last_engine_poll: Instant::now(),
             restart_restore_error: None,
+            startup_warning: None,
             project: Project::default(),
             store: None,
             active_file: None,
@@ -249,14 +251,36 @@ impl<E: EngineControl> Session<E> {
                 "daemon recovery requires a fresh session",
             ));
         }
-        self.open_project(
+        let result = self.open_project(
             &ProjectOpen {
                 path: path.into(),
                 read_only,
                 take_over_stale_lock: !read_only,
             },
             0,
-        )
+            true,
+        );
+        match result {
+            Err(err) if err.code == ErrorCode::NotFound => {
+                self.warn_startup(&err);
+                Ok(self
+                    .startup_warning
+                    .as_ref()
+                    .map(|reason| journal_warning(reason.clone())))
+            }
+            result => result,
+        }
+    }
+
+    /// Preserve startup health even when there is no remembered checkpoint.
+    pub fn record_initial_engine_health(&mut self) -> Option<&str> {
+        if self.startup_warning.is_none()
+            && let Err(err) = self.require_engine()
+        {
+            self.warn_startup(&err);
+            return self.startup_warning.as_deref();
+        }
+        None
     }
 
     /// O(model and checkpoint bytes + storage sync). Keep the current revision.
@@ -384,6 +408,7 @@ impl<E: EngineControl> Session<E> {
             check_mutation_size(&request, mutation_limit(&request))?;
             self.check_context(&request, true)?;
             let next = self.next_revision()?;
+            self.require_engine()?;
             self.require_writer()?;
             let (staged, commands) =
                 self.stage_transaction(&request, transaction, Some(MAX_PREVIEW_ASSET_BYTES))?;
@@ -519,12 +544,19 @@ impl<E: EngineControl> Session<E> {
             snapshot["transport"] = serde_json::json!(self.transport);
             let encoded = serde_json::to_string(&snapshot)
                 .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
-            if args.cursor.is_none()
+            let mut payload = if args.cursor.is_none()
                 && encoded.len() <= MAX_MESSAGE_BYTES - SNAPSHOT_ENVELOPE_RESERVE
             {
-                return Ok(Some(snapshot));
+                snapshot
+            } else {
+                snapshot_page(&encoded, args.cursor.unwrap_or_default())?
+            };
+            if args.cursor.is_none()
+                && let Some(warning) = self.startup_warning.take()
+            {
+                payload["journalWarning"] = warning.into();
             }
-            return snapshot_page(&encoded, args.cursor.unwrap_or_default()).map(Some);
+            return Ok(Some(payload));
         }
 
         if matches!(command, Command::MixerLatency(_)) {
@@ -602,7 +634,7 @@ impl<E: EngineControl> Session<E> {
             return self.snapshot_restore(&args.name, next);
         }
         if let Command::ProjectOpen(file) = command {
-            return self.open_project(file, next);
+            return self.open_project(file, next, false);
         }
         if matches!(command, Command::ProjectNew(_)) {
             let project = Project::default();
@@ -756,7 +788,12 @@ impl<E: EngineControl> Session<E> {
 
     /// O(checkpoint bytes + journal bytes), plus model validation and replay costs.
     /// Check the migrated model budget before recovery and restore the engine once.
-    fn open_project(&mut self, options: &ProjectOpen, next: u64) -> Result<Option<Value>, Error> {
+    fn open_project(
+        &mut self,
+        options: &ProjectOpen,
+        next: u64,
+        startup: bool,
+    ) -> Result<Option<Value>, Error> {
         if options.read_only && options.take_over_stale_lock {
             return Err(error(
                 ErrorCode::InvalidArgument,
@@ -779,7 +816,12 @@ impl<E: EngineControl> Session<E> {
                 );
                 session.mark_missing(&mut recovered.project);
                 let payload = bundle::engine_payload(&recovered.project)?;
-                session.call_engine(|engine| engine.restore_open_project(&payload))?;
+                let offline =
+                    match session.call_engine(|engine| engine.restore_open_project(&payload)) {
+                        Ok(()) => None,
+                        Err(err) if startup => Some(err),
+                        Err(err) => return Err(err),
+                    };
                 session.bundle_origin = active.files.is_bundle().then(|| active.path.clone());
                 session.launches = launch::LaunchSchedule::default();
                 let mut journal = recovered.journal;
@@ -801,6 +843,16 @@ impl<E: EngineControl> Session<E> {
                 session.events.opened(session.revision, serde_json::json!({
                     "command":"project.open", "readOnly":active.read_only, "recoveredEdits":count
                 }));
+
+                if let Some(err) = offline {
+                    session.warn_startup(&err);
+                }
+                if startup && let Some(reason) = &session.startup_warning {
+                    warning = Some(warning.map_or_else(
+                        || reason.clone(),
+                        |previous| format!("{previous}; {reason}"),
+                    ));
+                }
 
                 if count == 0 && warning.is_none() && !active.read_only {
                     return Ok(None);
@@ -1116,6 +1168,10 @@ impl ActiveFile {
 }
 
 fn mutation_limit(request: &Request) -> usize {
+    if matches!(request.command.as_str(), "render.export" | "render.stems") {
+        // 128 UUIDs and SHA-256 strings, 16 stem IDs and a rooted path.
+        return 32 * 1024;
+    }
     let note_route = |route: &str| route.starts_with("note.") || route == "pattern.setNotes";
     if note_route(&request.command)
         || (request.command == "project.transaction"
@@ -1562,5 +1618,33 @@ mod tests {
             largest_full_frame = size;
         }
         panic!("test data did not trigger native snapshot paging");
+    }
+}
+
+#[cfg(test)]
+mod render_request_limits {
+    use super::*;
+    #[test]
+    fn both_render_routes_fit_all_sampler_entries_with_a_bounded_receipt() {
+        let assets: serde_json::Map<_, _> = (0..128)
+            .map(|index| {
+                (
+                    format!("00000000-0000-4000-8000-{index:012}"),
+                    Value::String("a".repeat(64)),
+                )
+            })
+            .collect();
+        for route in ["render.export", "render.stems"] {
+            let mut request = tool_request(
+                "fixture".into(),
+                route.into(),
+                serde_json::json!({"path":"Mix","samplerAssets":assets}),
+                None,
+            );
+            assert!(check_mutation_size(&request, MAX_RECEIPT_BYTES).is_err());
+            assert!(check_mutation_size(&request, mutation_limit(&request)).is_ok());
+            request.args["path"] = Value::String("x".repeat(32 * 1024));
+            assert!(check_mutation_size(&request, mutation_limit(&request)).is_err());
+        }
     }
 }

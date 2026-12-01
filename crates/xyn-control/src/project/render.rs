@@ -248,16 +248,19 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
             .filter(|(_, velocity)| **velocity != 0)
             .map(|(index, &velocity)| {
                 let duration = xyn_protocol::TICKS_PER_BEAT / 4;
-                (index as u32 * duration, duration, 60, velocity)
+                (index as u32 * duration, duration, 0, 60, velocity)
             });
-        for (start, duration, key, velocity) in steps.chain(pattern.notes.iter().map(|note| {
-            (
-                note.start_tick,
-                note.length_ticks,
-                note.pitch,
-                note.velocity,
-            )
-        })) {
+        for (start, duration, channel, key, velocity) in
+            steps.chain(pattern.notes.iter().map(|note| {
+                (
+                    note.start_tick,
+                    note.length_ticks,
+                    1,
+                    note.pitch,
+                    note.velocity,
+                )
+            }))
+        {
             let first = start.max(clip.offset_ticks);
             let last = (start + duration).min(end);
             if first >= last {
@@ -274,14 +277,14 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
                 MidiEvent {
                     tick: u64::from(clip.start_tick + (first - clip.offset_ticks)),
                     message: Message::NoteOn {
-                        channel: 0,
+                        channel,
                         key,
                         velocity,
                     },
                 },
                 MidiEvent {
                     tick: u64::from(clip.start_tick + (last - clip.offset_ticks)),
-                    message: Message::NoteOff { channel: 0, key },
+                    message: Message::NoteOff { channel, key },
                 },
             ]);
         }
@@ -302,10 +305,13 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
             },
         })
         .collect();
-    if let Some(range) = range(project, request, rate)? {
+    let end = if let Some(range) = range(project, request, rate)? {
         plan.length_frames = plan.length_frames.max(range.end);
-    }
-    if plan.length_frames > rate as usize * MAX_RENDER_SECONDS {
+        range.end
+    } else {
+        plan.length_frames
+    };
+    if end > rate as usize * MAX_RENDER_SECONDS {
         return Err(error(ErrorCode::ResourceLimit, "render exceeds one hour"));
     }
     plan.master = tracks.remove(master).expect("validated master");
@@ -420,4 +426,73 @@ fn track_json(track: &Track) -> Value {
     })).collect::<Vec<_>>();
     json!({"id":track.id,"output":track.output,"gain":track.gain,"mute":track.mute,"pan":track.pan,
         "solo":track.solo,"clips":clips,"sends":sends})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xyn_protocol::{Command, tool_request};
+
+    #[test]
+    fn a_short_loop_ignores_the_song_limit_and_splits_sampler_channels() {
+        let mut project = Project::default();
+        let id = "00000000-0000-4000-8000-000000000001";
+        let pattern = "00000000-0000-4000-8000-000000000002";
+        let hash = "a".repeat(64);
+        for (route, args) in [
+            (
+                "track.create",
+                json!({"trackId":id,"name":"Sampler","kind":"instrument"}),
+            ),
+            (
+                "asset.register",
+                json!({"sha256":hash,"path":"sample.wav","frames":48000,"sampleRate":48000}),
+            ),
+            (
+                "pattern.create",
+                json!({"patternId":pattern,"name":"Pattern","lengthSteps":4}),
+            ),
+            (
+                "pattern.setSteps",
+                json!({"patternId":pattern,"steps":[100,0,0,0]}),
+            ),
+            (
+                "pattern.setNotes",
+                json!({"patternId":pattern,"notes":[{"startTick":0,"lengthTicks":480,"pitch":60,"velocity":100}]}),
+            ),
+            (
+                "clip.place",
+                json!({"patternId":pattern,"trackId":id,"clipId":"00000000-0000-4000-8000-000000000003","startTick":0}),
+            ),
+            (
+                "clip.place",
+                json!({"patternId":pattern,"trackId":id,"clipId":"00000000-0000-4000-8000-000000000004","startTick":8000000}),
+            ),
+            (
+                "loop.set",
+                json!({"startTick":0,"endTick":960,"enabled":true}),
+            ),
+        ] {
+            let cmd =
+                Command::decode(&tool_request(route.into(), route.into(), args, None)).unwrap();
+            project.apply(&cmd).unwrap();
+        }
+        let mut request: RenderRequest =
+            serde_json::from_value(json!({"path":"Mix","range":"loop","samplerAssets":{id:hash}}))
+                .unwrap();
+        let plan = render_plan(&project, &request).unwrap();
+        let channels: Vec<_> = plan.instruments[id].events[..4]
+            .iter()
+            .map(|event| match event.message {
+                Message::NoteOn { channel, .. } | Message::NoteOff { channel, .. } => channel,
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(channels, [0, 1, 0, 1]);
+        request.range = RenderRange::Song;
+        assert_eq!(
+            render_plan(&project, &request).unwrap_err().code,
+            ErrorCode::ResourceLimit
+        );
+    }
 }

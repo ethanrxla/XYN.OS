@@ -186,6 +186,9 @@ fn run_until<E: EngineControl>(
     let mut session =
         Session::new(engine).with_project_store(RootedProjectStore::new(&config.projects_root)?);
     lifecycle.restore(&mut session)?;
+    if let Some(warning) = session.record_initial_engine_health() {
+        eprintln!("xynd: {warning}");
+    }
     if !keep_running() {
         return lifecycle.save(&mut session);
     }

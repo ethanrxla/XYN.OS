@@ -34,6 +34,8 @@ struct TrackLatency {
     output_latency_samples: u64,
     input_delay_samples: u64,
     master_delay_samples: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    main_output_delay_samples: Option<u64>,
 }
 
 #[derive(Default)]
@@ -261,7 +263,12 @@ impl Project {
                     - tracks[edge.from].output_latency_samples;
                 match edge.kind {
                     EdgeKind::Main => {
-                        tracks.get_mut(edge.from).unwrap().master_delay_samples = Some(delay)
+                        let track = tracks.get_mut(edge.from).unwrap();
+                        if edge.to == master {
+                            track.master_delay_samples = Some(delay);
+                        } else {
+                            track.main_output_delay_samples = Some(delay);
+                        }
                     }
                     EdgeKind::Route(route) => {
                         route_delays.insert(route, delay);

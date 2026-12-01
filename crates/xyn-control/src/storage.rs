@@ -8,7 +8,7 @@ pub use bundle::{AssetStatus, BundleAsset, SnapshotInfo};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{
@@ -144,6 +144,7 @@ pub trait ProjectFileAccess: std::fmt::Debug + Send {
 #[derive(Debug)]
 pub struct RootedProjectStore {
     root: File,
+    root_path: PathBuf,
 }
 
 impl RootedProjectStore {
@@ -151,6 +152,7 @@ impl RootedProjectStore {
     pub fn new(root: &Path) -> io::Result<Self> {
         Ok(Self {
             root: open(root, DIRECTORY, Mode::empty())?.into(),
+            root_path: root.canonicalize()?,
         })
     }
 
@@ -186,6 +188,7 @@ impl ProjectStore for RootedProjectStore {
     fn render_store(&self) -> io::Result<RootedProjectStore> {
         Ok(Self {
             root: self.root.try_clone()?,
+            root_path: self.root_path.clone(),
         })
     }
 
