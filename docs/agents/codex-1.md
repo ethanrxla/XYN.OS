@@ -372,3 +372,10 @@ The BSD-2-Clause maolan-plugin-host 0.1.3 crate from crates.io includes a CLAP s
 - ABI audit: one Clack export macro in `src/ffi.rs:26` (240 lines in the module), zero handwritten production unsafe blocks. Two commented test loader calls in `src/ffi/tests.rs:191` and `:204` (206 lines in the test module). Crate-level unsafe denial is relaxed only for `ffi`. Clack and clap-sys are pinned in Cargo.lock.
 - Rust 1.99.1 on arm64 macOS: cargo fmt and strict Clippy for xyn-plugin-wrap, xyn-sampler and xyn-render passed. Locked tests for those crates passed 72/72. Clack loaded the built shared library, matched xyn-render at 1e-6, restored state in a fresh instance, and the linked ABI callback measured zero allocations or deallocations.
 - Linux and live Maolan loading are pending. Full workspace tests and Clippy on macOS stop in existing Linux-only landlock and seccompiler dependencies. Nix scripts/check and VM validation are pending.
+
+### Chain 44 done
+
+- Branch `codex/c1-meter-bus`, implementation `8fb7720`, stacked on prompt 43 at `1bf5f84`. MeterBus publishes stereo or mono block peak, RMS and streaming 4× true peak. A track removal clears FIR history and gives the adapter a sequence barrier for slot reuse. No new dependencies.
+- Rust 1.99.1 on arm64 macOS: fmt and strict Clippy for xyn-meter, xyn-plugin-wrap, xyn-sampler and xyn-render passed. Locked tests passed 83/83. Four MeterBus tests cover block metrics, invalid inputs, sequence barriers, no torn frames across 32,768 publications, and progress with a stalled consumer and zero producer allocations and deallocations.
+- Criterion group `cloud-only/meter-bus-stereo-48000` ran locally as a benchmark smoke check. Local arm64 macOS estimates were 10.161 µs at 64 frames, 19.957 µs at 128, and 159.35 µs at 1024. Cloud timing remains pending. Full-workspace Mac Clippy/tests stopped in existing Linux-only landlock and seccompiler. Nix and VM checks remain pending.
+- Block Q stops after 44.
