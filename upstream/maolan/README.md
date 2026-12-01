@@ -40,24 +40,33 @@ and F6). The texts say which claims were measured and which were found by readin
 
 ## Posting
 
-Contributions go in under the projects' own BSD-2-Clause licence. Each text ends with a line saying an AI coding
-assistant helped prepare it; keep it.
+The founder posts these from his own GitHub account (decided 1 Dec 2026). Contributions go in under the projects' own
+BSD-2-Clause licence. Each text ends with a line saying an AI coding assistant helped prepare it; keep it.
 
-Issues: open "New issue" on the repo and paste the text.
+Order: the six issues first, then the three pull requests. PR A says "I've opened a separate issue for that case":
+post issue H before it and put H's link at the end of that sentence.
 
-Pull requests, from your own GitHub account (fork the repo on github.com first):
+Issues: open "New issue" on the repo, paste the first heading as the title and the rest as the body.
+
+Pull requests: upstream `main` was still the base above (`ccf60d7` and `19da775`) on 1 Dec 2026 at 05:25 UTC, so the
+patches apply as they are and the checks above cover them. If `main` has moved, apply with `git apply --3way` and
+rerun the checks on Linux (the engine's audio features don't build on Windows).
+
+Easiest route: fork [maolan/engine](https://github.com/maolan/engine/fork) and
+[maolan/plugin-host](https://github.com/maolan/plugin-host/fork) on github.com, and Claude pushes the three branches
+to the forks. Each pull request is then "Compare & pull request" on the fork and a paste.
+
+By hand, from a Linux shell (the VM works), after forking:
 
 ```sh
 git clone https://github.com/<your-account>/engine maolan-engine
 cd maolan-engine
 git checkout -b offline-bounce-random-access
 git apply --3way ../XYN.OS/spikes/maolan/patches/maolan-engine-0.4.29-offline-random-access.patch
-cargo clippy --all-targets --fix --allow-dirty && cargo fmt
-cargo test --features audio,midi,plugins
 git commit -am "Offline bounce: read seekable clips at random access"
 git push -u origin offline-bounce-random-access
 ```
 
-Then open the pull request from the link `git push` prints and paste the PR text. B is the same with
-`maolan-engine-0.4.29-jack-add-track.patch`, and C the same on a fork of `plugin-host` with
+Then open the pull request from the link `git push` prints and paste the PR text. B is the same from a fresh branch off
+`main` with `maolan-engine-0.4.29-jack-add-track.patch`, and C the same on a fork of `plugin-host` with
 `maolan-plugin-host-0.1.3-linux-vst3.patch`.
