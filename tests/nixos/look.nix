@@ -48,6 +48,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     import json
+    import shlex
     import time
 
     TRACK = "00000000-0000-4000-8000-000000000001"
@@ -57,6 +58,23 @@ pkgs.testers.runNixOSTest {
             "runuser -u developer -- env XDG_RUNTIME_DIR=/run/user/1000 sh -c "
             + "'" + cmd + "'"
         )
+
+    def call(route, args):
+        """A command to the control service through `xyn`, as the developer; its answer."""
+        machine.succeed("echo " + shlex.quote(json.dumps(args)) + " > /tmp/xyn-args.json")
+        return json.loads(as_dev("xyn call " + route + " \"$(cat /tmp/xyn-args.json)\""))
+
+    def transport_mode():
+        # The session reports no transport until the engine has acknowledged one: stopped, as the shell reads it.
+        transport = call("project.get", {})["result"].get("transport")
+        return transport["mode"] if transport else "stopped"
+
+    def wait_for_mode(mode):
+        for _ in range(30):
+            if transport_mode() == mode:
+                return
+            time.sleep(0.5)
+        raise AssertionError("the transport did not become " + mode)
 
     with subtest("the boot splash plays while the guest boots"):
         machine.start()
@@ -99,13 +117,36 @@ pkgs.testers.runNixOSTest {
         machine.screenshot("desktop")
         # Still running: the shell gives up and exits when the service does not answer.
         machine.succeed("pgrep -u developer -f bin/xyn-shell")
-        created = json.loads(as_dev(
-            "xyn call track.create "
-            + "\"{\\\"trackId\\\":\\\"" + TRACK + "\\\",\\\"name\\\":\\\"Drums\\\"}\""
-        ))
+        created = call("track.create", {"trackId": TRACK, "name": "Drums", "kind": "instrument"})
         assert created["status"] == "applied", created
         time.sleep(3)
         machine.screenshot("shell-track")
+        machine.succeed("pgrep -u developer -f bin/xyn-shell")
+
+    with subtest("the playlist shows the clips, and Space plays and stops"):
+        pattern = "00000000-0000-4000-8000-0000000000a1"
+        made = call("pattern.create", {"patternId": pattern, "name": "Beat", "lengthSteps": 16})
+        assert made["status"] == "applied", made
+        made = call("pattern.setSteps", {"patternId": pattern, "steps": [100, 0, 0, 0] * 4})
+        assert made["status"] == "applied", made
+        for bar in range(4):
+            placed = call("clip.place", {
+                "clipId": "00000000-0000-4000-8000-0000000000c" + str(bar),
+                "trackId": TRACK,
+                "patternId": pattern,
+                "bar": bar,
+            })
+            assert placed["status"] == "applied", placed
+        time.sleep(3)
+        machine.screenshot("playlist")
+        # The window has the keyboard: Space plays, and Space again stops.
+        assert transport_mode() == "stopped"
+        machine.send_key("spc")
+        wait_for_mode("playing")
+        time.sleep(2)
+        machine.screenshot("playing")
+        machine.send_key("spc")
+        wait_for_mode("stopped")
         machine.succeed("pgrep -u developer -f bin/xyn-shell")
   '';
 }

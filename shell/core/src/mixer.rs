@@ -7,7 +7,7 @@
 //! the shell draws it from the mockup's demo project and nothing changes it.
 
 use serde_json::{Value, json};
-use xyn_protocol::{Error, ErrorCode, Status};
+use xyn_protocol::{Error, ErrorCode, MAX_PATTERN_STEPS, Response, Status, TICKS_PER_BEAT};
 
 use crate::desk::Desk;
 
@@ -50,6 +50,7 @@ pub struct Held {
     pub name: String,
     pub gain_db: f32,
     pub armed: bool,
+    pub muted: bool,
 }
 
 /// What the design draws on a strip and the control API has no word for yet.
@@ -64,7 +65,6 @@ pub struct Look {
     pub pan: f32,
     pub separation: f32,
     pub level: f32,
-    pub muted: bool,
     pub phase: bool,
     pub swapped: bool,
     pub effects_held: bool,
@@ -91,6 +91,12 @@ pub struct Mixer {
     seen: Option<u64>,
     /// How many times the strips were made anew; a shell keeps its layout while this stays the same.
     shape: u64,
+    /// The project as the session last reported it, for the playlist.
+    project: Value,
+    /// A word for the bar that is not the session's answer: what a press on a control with no engine call did.
+    told: Option<String>,
+    /// The pattern a press on an empty part of the playlist places: the last one placed or made.
+    brush: Option<String>,
 }
 
 /// What a refresh found.
@@ -311,6 +317,9 @@ pub fn seed(desk: &mut Desk) {
         if flags.contains('r') {
             set["arm"] = Value::Bool(true);
         }
+        if flags.contains('m') {
+            set["muted"] = Value::Bool(true);
+        }
         let answer = desk.send("track.set", set);
         assert_eq!(
             answer.status,
@@ -341,7 +350,6 @@ fn demo_look(&(number, name, kind, colour, group, _, level, separation, flags): 
         pan: 0.5 + ((name.len() * 7) % 5) as f32 * 0.07 - 0.14,
         separation,
         level,
-        muted: flags.contains('m'),
         phase: flags.contains('p'),
         swapped: flags.contains('w'),
         effects_held: flags.contains('b'),
@@ -365,7 +373,6 @@ fn plain_look(project: &Value, id: &str, count: usize) -> Look {
         pan: 0.5,
         separation: 0.0,
         level: 0.0,
-        muted: false,
         phase: false,
         swapped: false,
         effects_held: false,
@@ -401,6 +408,9 @@ impl Mixer {
             drags: 0,
             seen: None,
             shape: 0,
+            project: Value::Null,
+            told: None,
+            brush: None,
         };
         let project = mixer.desk.snapshot()?;
         mixer.apply(&project)?;
@@ -435,6 +445,8 @@ impl Mixer {
             self.refused = Some(error.message.clone());
         })?;
         if self.seen == Some(self.desk.revision()) {
+            // The transport may move without a new revision: the playhead follows it.
+            self.project = project;
             return Ok(Refresh::Same);
         }
         self.apply(&project)
@@ -465,12 +477,36 @@ impl Mixer {
         format!("Mixer · {} {}", chosen.look.number, chosen.held.name)
     }
 
-    /// The session's answer to the last change, in words for the bar.
+    /// The session's answer to the last change, in words for the bar, or what a press on a control the engine
+    /// has no call for yet did.
     pub fn status(&self) -> String {
+        if let Some(told) = &self.told {
+            return told.clone();
+        }
         self.refused.as_ref().map_or_else(
             || "The session applied the last change".to_owned(),
             |words| format!("The session refused: {words}"),
         )
+    }
+
+    /// Puts a word in the bar until the next change: for a control that has no engine call yet.
+    pub fn tell(&mut self, words: impl Into<String>) {
+        self.told = Some(words.into());
+    }
+
+    /// Whether the last refusal says the engine behind the service stopped answering, which only a restart of the
+    /// service mends.
+    pub fn engine_stopped(&self) -> bool {
+        self.told.is_none()
+            && self
+                .refused
+                .as_deref()
+                .is_some_and(|words| words.contains("stopped answering"))
+    }
+
+    /// The project as the session last reported it.
+    pub fn project(&self) -> &Value {
+        &self.project
     }
 
     /// Begins a drag. Every change made with the number it returns is one step for undo.
@@ -508,6 +544,105 @@ impl Mixer {
         self.change(args)
     }
 
+    pub fn toggle_mute(&mut self, index: usize) -> Result<(), Refusal> {
+        let muted = !self.strips.get(index).is_some_and(|strip| strip.held.muted);
+        let args = json!({"trackId": self.id(index)?, "muted": muted});
+        self.change(args)
+    }
+
+    /// Makes a new audio track, named after its place, and selects it. Audio, because it is the kind every engine
+    /// behind the service takes: Maolan has no instrument tracks yet.
+    pub fn add_track(&mut self) -> Result<(), Refusal> {
+        let id = new_id();
+        let count = self
+            .strips
+            .iter()
+            .filter(|strip| matches!(strip.look.kind, Kind::Instrument | Kind::Audio))
+            .count();
+        self.act(
+            "track.create",
+            json!({"trackId": id, "name": format!("Track {}", count + 1), "kind": "audio"}),
+        )?;
+        if let Some(index) = self.index_of(&id) {
+            self.selected = index;
+        }
+        Ok(())
+    }
+
+    pub fn play(&mut self) -> Result<(), Refusal> {
+        self.act("transport.play", json!({}))
+    }
+
+    pub fn stop(&mut self) -> Result<(), Refusal> {
+        self.act("transport.stop", json!({}))
+    }
+
+    pub fn seek(&mut self, tick: u64) -> Result<(), Refusal> {
+        self.act("transport.seek", json!({"tick": tick}))
+    }
+
+    /// Places a pattern on a track at a tick: the brush, the pattern last placed or made, or a new pattern one bar of
+    /// the opening meter long, with a hit on each beat, if the project has none yet. The hits are steps (sixteenths):
+    /// in a meter of 32nds every step is hit, and the beats between steps are not. A new pattern and its clip go in one transaction,
+    /// so a refused clip leaves no pattern behind and Undo takes both back.
+    pub fn place(&mut self, index: usize, tick: u64) -> Result<(), Refusal> {
+        let track = self.id(index)?.to_owned();
+        let patterns = self.project["patterns"].as_object();
+        let brush = self
+            .brush
+            .clone()
+            .filter(|id| patterns.is_some_and(|patterns| patterns.contains_key(id)))
+            .or_else(|| patterns.and_then(|patterns| patterns.keys().next_back().cloned()));
+        let clip = |pattern: &str| json!({"clipId": new_id(), "trackId": track, "patternId": pattern, "startTick": tick});
+        if let Some(pattern) = brush {
+            let args = clip(&pattern);
+            self.brush = Some(pattern);
+            return self.act("clip.place", args);
+        }
+        let pattern = new_id();
+        let count = patterns.map_or(0, serde_json::Map::len);
+        // One bar of the opening meter, so that the next bar is free for the next press: 16 steps in 4/4, 12 in
+        // 3/4 and 6/8. A bar that is not whole steps, or longer than a pattern can be, is cut by the clip's length.
+        let meter = &self.project["tempoMap"][0];
+        let beats = meter["numerator"].as_u64().map_or(4, |n| n.clamp(1, 32));
+        let beat_ticks = meter["denominator"]
+            .as_u64()
+            .filter(|unit| matches!(unit, 1 | 2 | 4 | 8 | 16 | 32))
+            .map_or(u64::from(TICKS_PER_BEAT), |unit| {
+                u64::from(TICKS_PER_BEAT) * 4 / unit
+            });
+        let bar = beats * beat_ticks;
+        let step = u64::from(TICKS_PER_BEAT / 4);
+        let steps = bar.div_ceil(step).clamp(1, u64::from(MAX_PATTERN_STEPS));
+        let hits: Vec<u8> = (0..steps)
+            .map(|index| {
+                if index * step % beat_ticks == 0 {
+                    100
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let mut placed = clip(&pattern);
+        if steps * step != bar {
+            placed["lengthTicks"] = json!(bar.min(steps * step));
+        }
+        let edits = [
+            (
+                "pattern.create",
+                json!({"patternId": pattern, "name": format!("Pattern {}", count + 1), "lengthSteps": steps}),
+            ),
+            (
+                "pattern.setSteps",
+                json!({"patternId": pattern, "steps": hits}),
+            ),
+            ("clip.place", placed),
+        ];
+        self.act_together("shell-place", &edits)?;
+        self.brush = Some(pattern);
+        Ok(())
+    }
+
     /// Takes back the last step, as the session counts steps.
     pub fn undo(&mut self) -> Result<(), Refusal> {
         self.act("project.undo", json!({}))
@@ -538,7 +673,27 @@ impl Mixer {
     }
 
     fn act(&mut self, command: &str, args: Value) -> Result<(), Refusal> {
+        self.told = None;
         let answer = self.desk.send(command, args);
+        self.take(answer)
+    }
+
+    /// As [`Mixer::act`], for edits the session applies all together or not at all.
+    fn act_together(&mut self, label: &str, edits: &[(&str, Value)]) -> Result<(), Refusal> {
+        self.told = None;
+        let answer = self.desk.send_together(label, edits);
+        self.take(answer)
+    }
+
+    /// Takes in the session's answer to a change: the project read again, or the refusal for the bar.
+    /// A change the session applied but could not write to its journal comes with a warning, which takes the bar:
+    /// the change is live but would be lost if the service stopped before a save.
+    fn take(&mut self, answer: Response) -> Result<(), Refusal> {
+        let warning = answer
+            .result
+            .as_ref()
+            .and_then(|result| result["journalWarning"].as_str())
+            .map(str::to_owned);
         match (answer.status, answer.error) {
             (Status::Applied, _) => {
                 self.refused = None;
@@ -547,7 +702,11 @@ impl Mixer {
                     self.refused = Some(error.message.clone());
                     return Err(error);
                 }
-                self.read()
+                self.read()?;
+                if let Some(warning) = warning {
+                    self.told = Some(format!("Applied, but not kept: {warning}"));
+                }
+                Ok(())
             }
             (_, Some(error)) => {
                 self.refused = Some(error.message.clone());
@@ -585,6 +744,7 @@ impl Mixer {
             self.rebuild(project)?;
             Refresh::Tracks
         };
+        self.project = project.clone();
         self.seen = Some(self.desk.revision());
         Ok(refresh)
     }
@@ -632,6 +792,31 @@ impl Mixer {
     }
 }
 
+/// A fresh id in the form the control API asks for (a version 4 UUID), from the clock, the process and a count:
+/// unique in a session without a random source.
+pub fn new_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let count = u128::from(COUNT.fetch_add(1, Ordering::Relaxed));
+    // Mixed so that ids made close together differ in more than their last digits.
+    let mut bits = now ^ (u128::from(std::process::id()) << 64) ^ (count << 96);
+    bits = bits.wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835) ^ count;
+    let bits = (bits & !(0xF << 76) | (0x4 << 76)) & !(0x3 << 62) | (0x2 << 62);
+    let hex = format!("{bits:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
 fn held(project: &Value, id: &str) -> Result<Held, Refusal> {
     let track = &project["tracks"][id];
     match (
@@ -643,6 +828,7 @@ fn held(project: &Value, id: &str) -> Result<Held, Refusal> {
             name: name.to_owned(),
             gain_db: gain_db as f32,
             armed,
+            muted: track["muted"].as_bool().unwrap_or(false),
         }),
         _ => Err(Error {
             code: ErrorCode::NotFound,
@@ -683,6 +869,151 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_engine_is_told_apart_from_other_refusals() {
+        let mut mixer = Mixer::demo();
+        assert!(!mixer.engine_stopped());
+        mixer.refused = Some("the track is not armed".to_owned());
+        assert!(!mixer.engine_stopped());
+        mixer.refused = Some(
+            "the Maolan engine stopped answering (engine did not answer in time (stop)); reopen the project to restart it"
+                .to_owned(),
+        );
+        assert!(mixer.engine_stopped());
+        // A word of the shell's own takes the bar, and the next change gives it back to the session.
+        mixer.tell("Restarting the engine…");
+        assert!(!mixer.engine_stopped());
+        assert_eq!(mixer.status(), "Restarting the engine…");
+        mixer.toggle_mute(2).unwrap();
+        assert_eq!(mixer.status(), "The session applied the last change");
+    }
+
+    fn patterns_and_clips(mixer: &Mixer) -> (usize, usize) {
+        let count = |key: &str| {
+            mixer.project()[key]
+                .as_object()
+                .map_or(0, serde_json::Map::len)
+        };
+        (count("patterns"), count("clips"))
+    }
+
+    #[test]
+    fn a_new_pattern_and_its_clip_are_one_step_and_a_refused_clip_leaves_nothing() {
+        let mut mixer = Mixer::demo();
+        let kick = 2;
+        assert_eq!(patterns_and_clips(&mixer), (0, 0));
+        // Past the end of the timeline: the clip is refused, and the pattern made for it with it.
+        assert!(mixer.place(kick, u64::MAX).is_err());
+        assert_eq!(patterns_and_clips(&mixer), (0, 0));
+        assert_eq!(mixer.brush, None);
+        mixer.place(kick, 3840).unwrap();
+        assert_eq!(patterns_and_clips(&mixer), (1, 1));
+        mixer.undo().unwrap();
+        assert_eq!(
+            patterns_and_clips(&mixer),
+            (0, 0),
+            "one undo takes both back"
+        );
+    }
+
+    #[test]
+    fn a_change_applied_but_not_journalled_says_so() {
+        let mut mixer = Mixer::demo();
+        let answer = Response {
+            request_id: "r".into(),
+            status: Status::Applied,
+            revision: 0,
+            result: Some(
+                json!({"journalWarning": "edit applied but journal sync failed; save to keep the edit: disk full"}),
+            ),
+            error: None,
+        };
+        mixer.take(answer).unwrap();
+        assert_eq!(
+            mixer.status(),
+            "Applied, but not kept: edit applied but journal sync failed; save to keep the edit: disk full"
+        );
+        mixer.toggle_mute(2).unwrap();
+        assert_eq!(mixer.status(), "The session applied the last change");
+    }
+
+    #[test]
+    fn a_new_track_is_an_audio_track() {
+        let mut mixer = Mixer::demo();
+        mixer.add_track().unwrap();
+        let id = &mixer.strips()[mixer.selected()].id;
+        assert_eq!(mixer.project()["tracks"][id]["kind"], "audio");
+        assert_eq!(mixer.strips()[mixer.selected()].held.name, "Track 12");
+    }
+
+    #[test]
+    fn a_press_in_three_four_places_the_clip_where_the_bar_is_drawn() {
+        use crate::playlist::{Arrangement, BAR_WIDTH, HEAD, ROW, RULER, Spot, View};
+        let mut mixer = Mixer::demo();
+        mixer
+            .act(
+                "tempoMap.set",
+                json!({"points": [{"tick": 0, "microsPerQuarter": 500_000, "numerator": 3, "denominator": 4}]}),
+            )
+            .unwrap();
+        let arrangement = Arrangement::of(&mixer);
+        assert_eq!(arrangement.bar_ticks(), 2880.0);
+        let view = View {
+            width: 1200.0,
+            height: 600.0,
+            ..View::default()
+        };
+        let y = RULER + ROW / 2.0;
+        let Some(Spot::Place(strip, tick)) =
+            arrangement.spot(&mixer, view, HEAD + 1.5 * BAR_WIDTH, y)
+        else {
+            panic!("an empty part of the first row");
+        };
+        assert_eq!(tick, 2880);
+        mixer.place(strip, tick).unwrap();
+        let clips = mixer.project()["clips"].as_object().unwrap();
+        let starts: Vec<_> = clips
+            .values()
+            .map(|clip| clip["startTick"].clone())
+            .collect();
+        assert_eq!(starts, [json!(2880)]);
+        assert_eq!(Arrangement::of(&mixer).blocks[0].start, 2880);
+        // The starter beat is one bar of 3/4, three hits in twelve steps, so the bars beside it stay free.
+        let pattern = mixer.project()["patterns"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        let hits: Vec<u64> = pattern["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect();
+        assert_eq!(hits, [100, 0, 0, 0, 100, 0, 0, 0, 100, 0, 0, 0]);
+        mixer.place(strip, 0).unwrap();
+        mixer.place(strip, 2 * 2880).unwrap();
+        assert_eq!(mixer.project()["clips"].as_object().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn new_ids_are_version_4_uuids_and_differ() {
+        let (one, two) = (new_id(), new_id());
+        assert_ne!(one, two);
+        for id in [one, two] {
+            let parts: Vec<&str> = id.split('-').collect();
+            let lengths: Vec<usize> = parts.iter().map(|part| part.len()).collect();
+            assert_eq!(lengths, [8, 4, 4, 4, 12], "{id}");
+            assert!(parts[2].starts_with('4'), "{id}");
+            assert!(
+                matches!(parts[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
     fn a_change_the_session_applies_is_shown_and_is_what_the_session_holds() {
         let mut mixer = Mixer::demo();
         mixer.set_gain_db(2, -3.5, None).unwrap();
@@ -692,7 +1023,8 @@ mod tests {
             Held {
                 name: "Kick".to_owned(),
                 gain_db: -3.5,
-                armed: true
+                armed: true,
+                muted: false
             }
         );
         assert_eq!(shown(&mixer), mixer.reported().unwrap());

@@ -42,7 +42,7 @@ impl Colour {
     }
 
     /// This colour over black, at a share of its strength.
-    fn dimmed(self, share: f32) -> Self {
+    pub fn dimmed(self, share: f32) -> Self {
         let part = |value: u8| (f32::from(value) * share).round() as u8;
         Self::rgba(part(self.r), part(self.g), part(self.b), self.a)
     }
@@ -228,6 +228,8 @@ impl Face {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Anchor {
+    /// The text begins at the point, and its middle line runs through it.
+    Start,
     /// The middle of the text is on the point.
     Middle,
     /// The text ends at the point, and its middle line runs through it.
@@ -475,14 +477,44 @@ pub enum Column {
     Add,
 }
 
-/// What a pointer is on, of the things the control service can change today.
+/// What a pointer is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     /// The well of a strip's fader. [`Layout::fader_at`] turns the pointer's height into a position.
     Fader(usize),
     Arm(usize),
+    /// The light: on is heard, out is muted.
+    Light(usize),
     /// The number, colour band or name of a strip.
     Select(usize),
+    /// The column that adds a track.
+    Add,
+    /// A control the design draws and the control API has no call for yet.
+    Unwired(usize, Control),
+}
+
+/// The strip's controls that the control API cannot change yet (docs/design/08-tracks.md, "What the engine cannot
+/// hold yet").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    Pan,
+    Separation,
+    Phase,
+    Swap,
+    Effects,
+}
+
+impl Control {
+    /// What the bar says when it is pressed.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Pan => "Pan has no engine call yet",
+            Self::Separation => "Stereo separation has no engine call yet",
+            Self::Phase => "Invert phase has no engine call yet",
+            Self::Swap => "Swap left and right has no engine call yet",
+            Self::Effects => "The effects key has no engine call yet",
+        }
+    }
 }
 
 /// Where each column of the mixer stands: the master on the left, then buses and tracks, then the returns.
@@ -537,9 +569,16 @@ impl Layout {
         &self.columns
     }
 
-    /// What is under a point, if it is something the control service can change.
+    /// What is under a point, if it is something a press does something to.
     pub fn hit(&self, mixer: &Mixer, x: f32, y: f32) -> Option<Hit> {
         let design = Design::get();
+        let adds = self.columns.iter().any(|&(left, column)| {
+            column == Column::Add
+                && Rect::new(left + 6.0, self.rows.light + 28.0, 24.0, 24.0).holds(x, y)
+        });
+        if adds {
+            return Some(Hit::Add);
+        }
         let (left, index) = self
             .columns
             .iter()
@@ -561,10 +600,26 @@ impl Layout {
             mixer.strips()[index].look.kind,
             Kind::Instrument | Kind::Audio
         );
+        let key = |dx: f32, top: f32| Rect::new(left + dx, top, design.key, design.key);
+        let unwired = [
+            (Rect::new(left + 6.0, rows.pan, PAN, PAN), Control::Pan),
+            (
+                Rect::new(left + 10.0, rows.separation, SEPARATION, SEPARATION),
+                Control::Separation,
+            ),
+            (key(2.0, rows.keys), Control::Phase),
+            (key(20.0, rows.keys), Control::Swap),
+            (key(20.0, rows.arm), Control::Effects),
+        ];
+        let light = Rect::new(left + 11.0, rows.light - 3.0, LIGHT + 6.0, LIGHT + 6.0);
         if zone.holds(x, y) {
             Some(Hit::Fader(index))
         } else if arm.holds(x, y) && records {
             Some(Hit::Arm(index))
+        } else if light.holds(x, y) {
+            Some(Hit::Light(index))
+        } else if let Some((_, control)) = unwired.iter().find(|(rect, _)| rect.holds(x, y)) {
+            Some(Hit::Unwired(index, *control))
         } else if y >= 0.0 && y < rows.light - ROW_GAP {
             Some(Hit::Select(index))
         } else {
@@ -954,7 +1009,7 @@ impl Pen<'_> {
         );
         self.plate(
             &strip.held.name,
-            if look.muted {
+            if strip.held.muted {
                 design.text_muted
             } else {
                 design.text
@@ -963,7 +1018,7 @@ impl Pen<'_> {
         let light = Rect::new(14.0, rows.light, LIGHT, LIGHT);
         self.sprite(
             Sheet::Lights,
-            if look.muted { 0.0 } else { 1.0 },
+            if strip.held.muted { 0.0 } else { 1.0 },
             LIGHT_CELL,
             light.grown((LIGHT_CELL - LIGHT) / 2.0),
         );
@@ -1270,15 +1325,22 @@ mod tests {
         assert_eq!(layout.hit(&mixer, 112.0 + 31.0, 231.0), None);
         assert_eq!(layout.hit(&mixer, 112.0 + 9.0, 331.0), Some(Hit::Arm(2)));
         assert_eq!(layout.hit(&mixer, 112.0 + 18.0, 40.0), Some(Hit::Select(2)));
-        // The master has no arm key, and the light, the knobs and the other keys do nothing yet.
+        // The master has no arm key. The light mutes; the knobs and the other keys have no engine call yet.
         assert_eq!(layout.hit(&mixer, 36.0 + 9.0, 331.0), None);
-        assert_eq!(layout.hit(&mixer, 112.0 + 18.0, 82.0), None);
-        assert_eq!(layout.hit(&mixer, 112.0 + 18.0, 100.0), None);
-        assert_eq!(layout.hit(&mixer, 112.0 + 27.0, 331.0), None);
-        // The scale, a gap and the add column are no strip.
+        assert_eq!(layout.hit(&mixer, 112.0 + 18.0, 82.0), Some(Hit::Light(2)));
+        assert_eq!(
+            layout.hit(&mixer, 112.0 + 18.0, 100.0),
+            Some(Hit::Unwired(2, Control::Pan))
+        );
+        assert_eq!(
+            layout.hit(&mixer, 112.0 + 27.0, 331.0),
+            Some(Hit::Unwired(2, Control::Effects))
+        );
+        // The scale and a gap are no strip; the add column's key adds a track, and the rest of it nothing.
         assert_eq!(layout.hit(&mixer, 18.0, 230.0), None);
         assert_eq!(layout.hit(&mixer, 74.0, 230.0), None);
         assert_eq!(layout.hit(&mixer, 508.0 + 18.0, 230.0), None);
+        assert_eq!(layout.hit(&mixer, 508.0 + 18.0, 120.0), Some(Hit::Add));
         assert_eq!(layout.hit(&mixer, 700.0, 230.0), None);
         // The travel is 120 px from 171: the top is all the way up, and 0 dB is three quarters up.
         assert_eq!(layout.fader_at(171.0), 1.0);
