@@ -321,3 +321,16 @@ Stopped at the end of block E3, before block F.
 - Nix and VM verification and the unit switch are pending with Claude.
   Revert `dcda1eb` to roll back and preserve the project checkpoints and
   journals. Block N is complete. Stopped before Block O.
+
+### Chain 33 done
+
+- Branch `codex/c2-engine-health`, implementation `054831d`.
+- Added engine status and restart, a 10 Hz control-thread poll, immediate
+  error refresh and typed edit refusal. Restart restores the committed
+  snapshot and leaves a failed restore blocked.
+- Formatting, Clippy with warnings denied, locked build and 475 locked
+  workspace tests passed. Six opt-in codec tests and one subprocess entry
+  point are ignored by the top-level suite. The socket test checked idle
+  health events, apply failure, reads and save, restart and restore failure.
+- No package, licence or schema changes. Nix and VM checks are pending
+  with Claude. Revert the implementation to roll back.
