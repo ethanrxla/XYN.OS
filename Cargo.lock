@@ -1613,7 +1613,9 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "xyn-control",
  "xyn-media",
+ "xyn-protocol",
 ]
 
 [[package]]
