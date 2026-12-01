@@ -29,8 +29,10 @@ fn main() {
     if path == std::path::Path::new("--sandbox-fixture-lifecycle") {
         let supervisor = env::args_os().nth(2).unwrap();
         let kill = env::args_os().nth(3).unwrap();
+        // Landlock leaves /dev/null closed to the worker, so take kill's complaint in a pipe.
         let visible = process::Command::new(kill).arg("-0").arg(supervisor)
-            .stderr(process::Stdio::null()).status().unwrap().success();
+            .stderr(process::Stdio::piped()).spawn().unwrap()
+            .wait_with_output().unwrap().status.success();
         let mut child = process::Command::new(env::current_exe().unwrap())
             .arg("--sandbox-fixture-hold").stdout(process::Stdio::piped()).spawn().unwrap();
         let mut host_pid = String::new();
