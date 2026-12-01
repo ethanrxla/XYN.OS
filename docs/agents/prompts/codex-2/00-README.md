@@ -35,7 +35,7 @@ Chain 4, the wiring chain (added 2026-12-01, widened the same day at Ethan's ask
 - 41a: an instrument track's sound (sampler definition) lives in the project, `instrument.set`; export reads it.
 - 43: `clip.move`, `clip.resize`, `clip.remove`, `audioClip.move`.
 - 43a (block W3): what the window needs: every strip field read back, colour and order at create, `track.reorder`, a track's input, effect display names.
-- 44: the mixer strip plays live in the Maolan adapter: pan, phase, FX off, solo, meters; clip remove and move.
+- 44: the mixer strip plays live in the Maolan adapter: pan, phase, swap, separation (patched Maolan, #121), FX off, solo, meters; clip remove and move.
 - 45: instrument tracks in the adapter: Xyn Sampler (CLAP) loaded and wired, state from 41a.
 - 46: pattern clips play live from the same note events as the export.
 - 47: parity, contracts, a daos-smoke VM test, and the list of what the window can use.
