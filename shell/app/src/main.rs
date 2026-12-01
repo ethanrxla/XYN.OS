@@ -541,7 +541,7 @@ impl Shell {
                     .scroller_width(SCROLL - 2.0)
                     .spacing(2.0),
             ))
-            .width(Length::Shrink)
+            .width(Length::Fill)
             .into()
     }
 
@@ -650,7 +650,18 @@ impl Shell {
                 }),
             self.playlist(),
             self.mixer_title(),
-            row![self.strips(), self.panel(), space::horizontal()],
+            self.mixer_row(),
+        ]
+        .into()
+    }
+
+    /// The strips and, right after them, the selected track's panel. The panel's width is kept first: the strips
+    /// take what is left, as far as their own width, and scroll when they need more.
+    fn mixer_row(&self) -> Element<'_, Message> {
+        let (wide, _) = self.layout.size();
+        row![
+            container(self.strips()).width(Length::Fill).max_width(wide),
+            self.panel(),
         ]
         .into()
     }
@@ -1654,13 +1665,21 @@ mod tests {
             .expect("the last strip has a column");
         assert!(left > window.width, "the last strip starts out of sight");
         assert!(!shell.mixer.strips()[last].held.armed);
+        // The strips and the panel together, as the window lays them out: the panel keeps its width.
+        let _ = shell.update(Message::Select(last));
+        let number = shell.mixer.strips()[last].look.number.clone();
+        let seen = window.width - PANEL;
         // Scroll all the way to the right, then press the last strip's arm key where it shows now.
         let mut ui = Simulator::with_size(
             settings(),
             Size::new(window.width, high + SCROLL),
-            shell.strips(),
+            shell.mixer_row(),
         );
-        let over = Point::new(window.width / 2.0, high / 2.0);
+        assert!(
+            ui.find(format!("TRACK {number}")).is_ok(),
+            "the selected track's panel is in sight beside a wide mixer"
+        );
+        let over = Point::new(seen / 2.0, high / 2.0);
         ui.point_at(over);
         let _ = ui.simulate([
             Event::Mouse(mouse::Event::CursorMoved { position: over }),
@@ -1671,7 +1690,7 @@ mod tests {
                 },
             }),
         ]);
-        let key = Point::new(left - (wide - window.width) + 9.0, 331.0);
+        let key = Point::new(left - (wide - seen) + 9.0, 331.0);
         ui.point_at(key);
         let _ = ui.simulate([
             Event::Mouse(mouse::Event::CursorMoved { position: key }),
