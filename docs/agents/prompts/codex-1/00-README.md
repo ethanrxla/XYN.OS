@@ -20,8 +20,8 @@ Run these prompts in order, one after the other, without waiting for Ethan betwe
 | Q | xhigh | 43, 44 | done |
 | R | high | 45, 46 | done |
 | S | medium | 47, 48 | done |
-| K | xhigh | 37, 38 | next |
-| L | high | 47a, 39, 40 | not started |
+| K | xhigh | 37, 38 | done (#115, #116) |
+| L | high | 47a, 39, 40, 40a | 39 done (#117); 47a, 40, 40a next |
 | M | medium | 41, 42 | not started |
 
 Chain 3 (added 2026-11-29) runs D, then E, then E2, then F. Block G (27) is Ethan's decision on the rejected-render report from #40, two new All Notes Off fixes on #41 and two test-signal fixes on #51. G2 (27b) is a Devin finding on 27's first fix, added after G started.
