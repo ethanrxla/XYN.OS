@@ -455,7 +455,8 @@ fn a_stop_stuck_behind_a_dead_device_stops_on_a_fresh_engine() {
     let mut rig = Rig::new();
     tone_track(&mut rig);
     rig.ok("transport.play", json!({}));
-    let sample = TempoMap::default().tick_to_sample(1_920, 48_000).unwrap();
+    // Between two ticks: the fresh engine resumes at the sample, the API says the tick.
+    let sample = TempoMap::default().tick_to_sample(1_920, 48_000).unwrap() + 7;
     rig.fake
         .borrow_mut()
         .fail_on("stop", BackendError::Stalled { sample });

@@ -332,13 +332,17 @@ impl<B: Backend> Adapter<B> {
         if self.transport.bpm != Tempo::default() {
             self.backend.set_tempo(f64::from(self.transport.bpm))?;
         }
+        // The engine's cursor goes back to the stalled sample itself; the API reports the
+        // whole tick at or before it, as a normal stop does.
         let rate = self.sample_rate();
         let tempo_map = &self.live.mirror.tempo_map;
-        let tick = match sample {
-            Some(sample) => tempo_map.sample_to_tick(sample, rate).unwrap_or(0),
-            None => self.transport.position_ticks,
+        let (seek, tick) = match sample {
+            Some(sample) => (sample, tempo_map.sample_to_tick(sample, rate).unwrap_or(0)),
+            None => {
+                let tick = self.transport.position_ticks;
+                (tempo_map.tick_to_sample(tick, rate).unwrap_or(0), tick)
+            }
         };
-        let seek = tempo_map.tick_to_sample(tick, rate).unwrap_or(0);
         if seek > 0 {
             self.backend.seek(seek)?;
         }
