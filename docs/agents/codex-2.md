@@ -411,3 +411,29 @@ Workspace Clippy with warnings denied passed. Registry discovery and live
 PipeWire adapters remain host work. Existing workspace library packages
 are AGPL-3.0-or-later. No schema or external package changes. Revert the
 implementation to roll back.
+
+### Chain 38 done
+
+Implementation `1b9a514` on `codex/c2-daemon-parity`. Merged main through
+`8867895` and carried the final recovery and schema regressions from
+`codex/c2-meter-stream` through `codex/c2-library-routes`.
+
+The CLI lists and dispatches each native route. XynScript can call one
+route with typed JSON, including a streaming subscription. The terminal
+reads acknowledged mixer values and shows the current engine status and
+meter peaks. The pseudo-terminal fixture held a solo acknowledgment and
+verified that the display updated only after it arrived.
+
+Rust 1.99.1 formatting, workspace Clippy with warnings denied, and locked
+workspace build passed. The final locked workspace suite passed 505 tests
+with zero failures and seven ignored entries. CLI, XynScript, TUI and
+offline-render socket smoke tests passed. No project schema change.
+Revert the parity implementation to remove the new client views and forms.
+
+Maolan's standalone Nix package requires a source-set and lockfile
+refresh. Cargo metadata on a source mirror of the package's file set
+fails at the absent `xyn-meter` manifest. The Maolan lockfile also
+predates the daemon's new workspace dependencies. Claude owns that
+package and live-engine, PipeWire, Nix and VM verification.
+
+Block P and the Codex 2 chain are complete.
