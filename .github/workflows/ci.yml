@@ -127,7 +127,7 @@ jobs:
         run: |
           nix build -L .#checks.x86_64-linux.look-vm.driver -o look-driver
           mkdir -p look-vm
-          look-driver/bin/nixos-test-driver --output-dir look-vm
+          look-driver/bin/nixos-test-driver -o look-vm
       - name: Keep the look test's screenshots
         if: always()
         uses: actions/upload-artifact@v4
