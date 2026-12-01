@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, LineCap, LineJoin, Path, Stroke, path};
 use iced::widget::text::{LineHeight, Shaping};
-use iced::widget::{Stack, button, column, container, image, row, space, text};
+use iced::widget::{Stack, button, column, container, image, row, scrollable, space, text};
 use iced::{
     Background, Border, Color, Element, Event, Font, Length, Point, Radians, Rectangle, Renderer,
     Size, Subscription, Task, Theme, Vector, alignment, font, keyboard, mouse, window,
@@ -41,12 +41,19 @@ use xyn_shell_core::paint::{Anchor, Colour, Design, Face, Hit, Layout, Shape, Sh
 
 const BAR: f32 = 28.0;
 
-/// The narrowest the window gets, so that the bar's words fit over a project of one or two tracks.
+/// The narrowest the window opens, so that the bar's words fit over a project of one or two tracks.
 const NARROWEST: f32 = 720.0;
+
+/// The widest the window opens: a 1280-pixel screen with room to spare. Strips past it are reached by scrolling
+/// (the window can also be made wider).
+const WIDEST: f32 = 1240.0;
+
+/// The height of the scroll bar under the strips.
+const SCROLL: f32 = 10.0;
 
 /// The window's size for strips that take `wide` by `high`.
 fn window_size(wide: f32, high: f32) -> Size {
-    Size::new(wide.max(NARROWEST), high + BAR)
+    Size::new(wide.clamp(NARROWEST, WIDEST), high + BAR + SCROLL)
 }
 const FRAME: Duration = Duration::from_micros(16_667);
 /// How often a shell wired to a control service reads the project again.
@@ -297,7 +304,17 @@ impl Shell {
         for layer in 0..self.layers.len() {
             stacked = stacked.push(part(Some(layer)));
         }
-        stacked.push(part(None)).into()
+        // A project wider than the window scrolls sideways; the canvases still get the pointer in their own
+        // coordinates, so what a press is on does not change.
+        scrollable(stacked.push(part(None)))
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new()
+                    .width(SCROLL - 2.0)
+                    .scroller_width(SCROLL - 2.0)
+                    .spacing(2.0),
+            ))
+            .width(Length::Fill)
+            .into()
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -588,7 +605,9 @@ impl canvas::Program<Message> for Strips<'_> {
                 Some(canvas::Action::publish(message).and_capture())
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) if *held => {
-                let at = cursor.position()?;
+                // A held fader follows the pointer past the strips too, where the scrolling area hands the
+                // position on as "levitating" rather than as over the canvas.
+                let at = cursor.land().position()?;
                 let position = shell.layout.fader_at(at.y - bounds.y);
                 Some(canvas::Action::publish(Message::Moved(position)).and_capture())
             }
@@ -715,7 +734,7 @@ fn main() -> iced::Result {
         .theme(|_: &Shell| theme())
         .subscription(Shell::subscription)
         .window_size(window_size(wide, high))
-        .resizable(false);
+        .resizable(true);
     for file in fonts() {
         app = app.font(file);
     }
@@ -728,6 +747,7 @@ mod tests {
     use serde_json::json;
     use xyn_control::unix::LocalListener;
     use xyn_shell_core::mixer::seed;
+    use xyn_shell_core::paint::Column;
 
     use super::*;
 
@@ -838,6 +858,70 @@ mod tests {
             let _ = shell.update(*message);
         }
         sent
+    }
+
+    #[test]
+    fn the_last_strip_of_a_project_wider_than_the_window_is_reached_by_scrolling() {
+        let socket = service("wide");
+        let mut cli = Desk::connect(&socket);
+        for n in 0..40 {
+            let made = cli.send(
+                "track.create",
+                json!({"trackId": format!("0d1c5d3e-5a4b-4e61-9d0a-{n:012}"), "name": format!("T{n}"), "kind": "audio"}),
+            );
+            assert_eq!(
+                made.status,
+                xyn_protocol::Status::Applied,
+                "{:?}",
+                made.error
+            );
+        }
+        let mut shell = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
+        let (wide, high) = shell.layout.size();
+        let window = window_size(wide, high);
+        assert!(
+            wide > WIDEST && window.width == WIDEST,
+            "{wide} wide opens at {}",
+            window.width
+        );
+        let last = shell.mixer.strips().len() - 1;
+        let left = shell
+            .layout
+            .columns()
+            .iter()
+            .find_map(|(left, column)| (*column == Column::Strip(last)).then_some(*left))
+            .expect("the last strip has a column");
+        assert!(left > window.width, "the last strip starts out of sight");
+        assert!(!shell.mixer.strips()[last].held.armed);
+        // Scroll all the way to the right, then press the last strip's arm key where it shows now.
+        let mut ui = Simulator::with_size(
+            settings(),
+            Size::new(window.width, high + SCROLL),
+            shell.strips(),
+        );
+        let over = Point::new(window.width / 2.0, high / 2.0);
+        ui.point_at(over);
+        let _ = ui.simulate([
+            Event::Mouse(mouse::Event::CursorMoved { position: over }),
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels {
+                    x: -(wide * 2.0),
+                    y: 0.0,
+                },
+            }),
+        ]);
+        let key = Point::new(left - (wide - window.width) + 9.0, 331.0);
+        ui.point_at(key);
+        let _ = ui.simulate([
+            Event::Mouse(mouse::Event::CursorMoved { position: key }),
+            press().unwrap(),
+        ]);
+        let sent: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(sent, [Message::Arm(last)]);
+        for message in sent {
+            let _ = shell.update(message);
+        }
+        assert!(shell.mixer.strips()[last].held.armed);
     }
 
     #[test]

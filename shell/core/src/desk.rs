@@ -184,11 +184,16 @@ impl Desk {
     /// Sends one command and returns the session's answer. A service that cannot be reached gives an answer
     /// that failed, with the reason.
     pub fn send(&mut self, command: &str, args: Value) -> Response {
+        self.send_at(command, args, None)
+    }
+
+    /// As [`Desk::send`], for a session still at `expected` (a page of a project that does not fit one answer).
+    fn send_at(&mut self, command: &str, args: Value, expected: Option<u64>) -> Response {
         self.sent += 1;
         let request = Request {
             api_version: API_VERSION,
             request_id: request_id(),
-            expected_revision: None,
+            expected_revision: expected,
             command: command.to_owned(),
             args,
             transaction_id: None,
@@ -264,9 +269,18 @@ impl Desk {
         }
     }
 
-    /// The project as the session holds it now.
+    /// The project as the session holds it now. A project too large for one answer comes in pages
+    /// (`projectChunks` and `nextCursor`); they are asked for at the first page's revision and joined.
     pub fn snapshot(&mut self) -> Result<Value, Error> {
-        let answer = self.send("project.get", json!({}));
+        let first = self.page(json!({}), None)?;
+        let revision = self.revision;
+        join_pages(first, |cursor| {
+            self.page(json!({ "cursor": cursor }), Some(revision))
+        })
+    }
+
+    fn page(&mut self, args: Value, expected: Option<u64>) -> Result<Value, Error> {
+        let answer = self.send_at("project.get", args, expected);
         match (answer.status, answer.result, answer.error) {
             (Status::Applied, Some(result), _) => Ok(result),
             (_, _, Some(error)) => Err(error),
@@ -274,5 +288,120 @@ impl Desk {
                 "an answer that is neither applied with a result nor failed with an error"
             ),
         }
+    }
+}
+
+/// The most a paged project may add up to before the shell gives up on it, as the `xyn` command line does.
+const MOST_PAGED: usize = 4 * xyn_control::storage::MAX_CHECKPOINT_BYTES;
+
+fn refused(message: &str) -> Error {
+    Error {
+        code: ErrorCode::IoError,
+        message: message.to_owned(),
+        cycle_path: Vec::new(),
+    }
+}
+
+/// The whole project from its first answer: that answer itself if it is the project, or else its pages joined,
+/// `next` giving the page that starts at a cursor. Each page must start where the text so far ends.
+fn join_pages(
+    first: Value,
+    mut next: impl FnMut(u64) -> Result<Value, Error>,
+) -> Result<Value, Error> {
+    if first.get("projectChunks").is_none() {
+        return Ok(first);
+    }
+    let mut encoded = String::new();
+    let mut page = first;
+    loop {
+        let chunks = page["projectChunks"]
+            .as_array()
+            .ok_or_else(|| refused("a project page without its chunks"))?;
+        for chunk in chunks {
+            encoded.push_str(
+                chunk
+                    .as_str()
+                    .ok_or_else(|| refused("a project page chunk that is not text"))?,
+            );
+        }
+        if encoded.len() > MOST_PAGED {
+            return Err(refused("the paged project is larger than the shell takes"));
+        }
+        if page["nextCursor"].is_null() {
+            return serde_json::from_str(&encoded)
+                .map_err(|why| refused(&format!("the joined project pages are not JSON: {why}")));
+        }
+        let cursor = page["nextCursor"]
+            .as_u64()
+            .ok_or_else(|| refused("a project page cursor that is not a number"))?;
+        if cursor != encoded.len() as u64 || chunks.is_empty() {
+            return Err(refused(
+                "a project page cursor that does not follow the text so far",
+            ));
+        }
+        page = next(cursor)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pages a session gives for `project`, cut every `size` bytes (on character boundaries).
+    fn pages(project: &Value, size: usize) -> Vec<Value> {
+        let text = project.to_string();
+        let mut cuts = vec![0];
+        while *cuts.last().unwrap() < text.len() {
+            cuts.push(
+                text.floor_char_boundary(cuts.last().unwrap() + size)
+                    .max(cuts.last().unwrap() + 1),
+            );
+        }
+        cuts.windows(2)
+            .map(|cut| {
+                let end = (cut[1] < text.len()).then_some(cut[1]);
+                json!({"projectChunks": [&text[cut[0]..cut[1]]], "nextCursor": end})
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_paged_project_is_joined_and_an_unpaged_one_kept() {
+        let project = json!({"tracks": {"a": {"name": "Gitarre 🎸 und Stimme", "gainDb": -3.5}}, "revision": 7});
+        assert_eq!(
+            join_pages(project.clone(), |_| unreachable!()).unwrap(),
+            project
+        );
+        let paged = pages(&project, 9);
+        assert!(paged.len() > 3);
+        let mut asked = Vec::new();
+        let joined = join_pages(paged[0].clone(), |cursor| {
+            asked.push(cursor);
+            let at = asked.len();
+            Ok(paged[at].clone())
+        })
+        .unwrap();
+        assert_eq!(joined, project);
+        assert_eq!(asked.len(), paged.len() - 1);
+    }
+
+    #[test]
+    fn a_page_that_does_not_follow_on_is_refused() {
+        let project = json!({"tracks": {}, "name": "a project of some length"});
+        let paged = pages(&project, 8);
+        let wrong = join_pages(paged[0].clone(), |_| Ok(paged[2].clone())).unwrap_err();
+        assert!(
+            wrong.message.contains("does not follow"),
+            "{}",
+            wrong.message
+        );
+        let mut stuck = paged[0].clone();
+        stuck["nextCursor"] = 3.into();
+        let refusal = join_pages(stuck, |_| unreachable!()).unwrap_err();
+        assert!(
+            refusal.message.contains("does not follow"),
+            "{}",
+            refusal.message
+        );
     }
 }
