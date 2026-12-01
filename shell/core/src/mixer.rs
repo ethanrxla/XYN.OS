@@ -654,6 +654,48 @@ impl Mixer {
         self.act_together(label, edits)
     }
 
+    /// As [`Mixer::edit`], for an edit that replaces a whole list (a pattern's steps) as the mixer last read it:
+    /// the session applies it only if nothing has changed since. If something has, the project is read again,
+    /// so that the next press works on what the session holds, and the refusal says so.
+    pub fn replace(&mut self, command: &str, args: Value) -> Result<(), Refusal> {
+        self.told = None;
+        let answer = match self.seen {
+            Some(seen) => self.desk.send_expecting(command, args, seen),
+            None => self.desk.send(command, args),
+        };
+        self.take_fresh(answer)
+    }
+
+    /// As [`Mixer::replace`], for edits the session applies all together or not at all.
+    pub fn replace_together(
+        &mut self,
+        label: &str,
+        edits: &[(&str, Value)],
+    ) -> Result<(), Refusal> {
+        self.told = None;
+        let answer = match self.seen {
+            Some(seen) => self.desk.send_together_expecting(label, edits, seen),
+            None => self.desk.send_together(label, edits),
+        };
+        self.take_fresh(answer)
+    }
+
+    fn take_fresh(&mut self, answer: Response) -> Result<(), Refusal> {
+        let stale = answer
+            .error
+            .as_ref()
+            .is_some_and(|error| error.code == ErrorCode::RevisionConflict);
+        let taken = self.take(answer);
+        if stale {
+            self.read()?;
+            self.refused = Some(
+                "The project changed elsewhere first; it is shown afresh, so press again"
+                    .to_owned(),
+            );
+        }
+        taken
+    }
+
     /// Takes back the last step, as the session counts steps.
     pub fn undo(&mut self) -> Result<(), Refusal> {
         self.act("project.undo", json!({}))

@@ -70,7 +70,8 @@ impl canvas::Program<Message> for Rack<'_> {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if let Some((from, y)) = state.knob {
                     let at = cursor.land().position()?;
-                    let position = (from + (y - at.y) / KNOB_TRAVEL).clamp(0.0, 1.0);
+                    // The press was taken in the canvas's own coordinates; the pointer comes in the window's.
+                    let position = (from + (y - (at.y - bounds.y)) / KNOB_TRAVEL).clamp(0.0, 1.0);
                     return Some(canvas::Action::publish(Message::Moved(position)).and_capture());
                 }
                 let now = cursor
@@ -143,6 +144,28 @@ impl canvas::Program<Message> for Rack<'_> {
     }
 }
 
+/// A note taken hold of: where the press was, the drag so far, and the note by its id, since the list may change
+/// under the drag (an Undo, or an edit made elsewhere) and another note may come to stand at its place.
+#[derive(Debug)]
+struct Held {
+    from: (f32, f32),
+    drag: Drag,
+    id: String,
+}
+
+impl Held {
+    /// The drag with the note's place in the list as it is now, or none if the note is gone.
+    fn now(&self, sheet: &roll::Sheet) -> Option<Drag> {
+        let note = sheet
+            .pattern
+            .as_ref()?
+            .notes
+            .iter()
+            .position(|note| note.id == self.id)?;
+        Some(Drag { note, ..self.drag })
+    }
+}
+
 /// The piano roll's canvas.
 #[derive(Debug)]
 pub struct Roll<'a> {
@@ -154,7 +177,7 @@ pub struct Roll<'a> {
 #[derive(Debug, Default)]
 pub struct RollState {
     scrolled: Option<(f32, f32)>,
-    held: Option<((f32, f32), Drag)>,
+    held: Option<Held>,
     over: Option<Over>,
 }
 
@@ -188,10 +211,10 @@ impl canvas::Program<Message> for Roll<'_> {
         let view = self.view(state.scrolled, bounds);
         match event {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if let Some(((x, y), drag)) = &mut state.held {
+                if let Some(held) = &mut state.held {
                     let at = cursor.land().position()?;
-                    drag.dx = at.x - bounds.x - *x;
-                    drag.dy = at.y - bounds.y - *y;
+                    held.drag.dx = at.x - bounds.x - held.from.0;
+                    held.drag.dy = at.y - bounds.y - held.from.1;
                     return Some(canvas::Action::request_redraw().and_capture());
                 }
                 let now = cursor
@@ -212,15 +235,20 @@ impl canvas::Program<Message> for Roll<'_> {
                         Edit::Remove(note)
                     }
                     (mouse::Button::Left, roll::Spot::Note(note, edge), Tool::Draw) => {
-                        state.held = Some((
-                            (at.x, at.y),
-                            Drag {
-                                note,
-                                edge,
-                                dx: 0.0,
-                                dy: 0.0,
-                            },
-                        ));
+                        state.held = sheet
+                            .pattern
+                            .as_ref()
+                            .and_then(|pattern| pattern.notes.get(note))
+                            .map(|held| Held {
+                                from: (at.x, at.y),
+                                drag: Drag {
+                                    note,
+                                    edge,
+                                    dx: 0.0,
+                                    dy: 0.0,
+                                },
+                                id: held.id.clone(),
+                            });
                         Edit::Select(note)
                     }
                     (mouse::Button::Left, roll::Spot::Grid(tick, pitch), Tool::Draw) => {
@@ -234,7 +262,12 @@ impl canvas::Program<Message> for Roll<'_> {
                 Some(canvas::Action::publish(Message::Roll(edit)).and_capture())
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                let (_, drag) = state.held.take()?;
+                let held = state.held.take()?;
+                // A press that did not move only selects: the note stays where it is, even off the snap.
+                if held.drag.dx.abs() < 2.0 && held.drag.dy.abs() < 2.0 {
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
+                let drag = held.now(sheet)?;
                 let note = sheet.pattern.as_ref()?.notes.get(drag.note)?;
                 let (start, length, pitch) = dragged(note, drag, SNAPS[roll.snap].1);
                 let edit = if drag.edge {
@@ -289,7 +322,7 @@ impl canvas::Program<Message> for Roll<'_> {
         let shell = self.shell;
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let view = self.view(state.scrolled, bounds);
-        let drag = state.held.map(|(_, drag)| drag);
+        let drag = state.held.as_ref().and_then(|held| held.now(&shell.sheet));
         shell.paint(&mut frame, &shell.sheet.shapes(&shell.roll, view, drag));
         vec![frame.into_geometry()]
     }

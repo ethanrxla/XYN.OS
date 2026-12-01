@@ -250,27 +250,40 @@ impl Sheet {
             if y < lane_top + LANE_LABEL {
                 return None;
             }
-            // The stem nearest the point, within a few pixels.
+            // The stems within a few pixels of the point. Notes that start together share a place: the
+            // selected one among them is meant, or else the one whose handle is nearest the point.
             let notes = self.notes();
+            let floor = lane_top + LANE - 4.0;
+            let tall = LANE - LANE_LABEL - 8.0;
             let near = (0..notes.len())
-                .map(|index| {
-                    (
-                        index,
-                        (self.x_of(view, notes[index].start as f32) - x).abs(),
-                    )
-                })
-                .filter(|&(_, off)| off <= 6.0)
-                .min_by(|a, b| a.1.total_cmp(&b.1))?;
-            let share = 1.0 - (y - lane_top - LANE_LABEL - 4.0) / (LANE - LANE_LABEL - 8.0);
+                .filter(|&index| (self.x_of(view, notes[index].start as f32) - x).abs() <= 6.0)
+                .min_by(|&a, &b| {
+                    let rank = |index: usize| {
+                        let note = &notes[index];
+                        let chosen = roll.selected.as_deref() == Some(note.id.as_str());
+                        let handle = floor - f32::from(note.velocity) / 127.0 * tall;
+                        (
+                            !chosen,
+                            (self.x_of(view, note.start as f32) - x).abs().round(),
+                            (handle - y).abs(),
+                        )
+                    };
+                    let (a, b) = (rank(a), rank(b));
+                    a.0.cmp(&b.0)
+                        .then(a.1.total_cmp(&b.1))
+                        .then(a.2.total_cmp(&b.2))
+                })?;
+            let share = (floor - y) / tall;
             let velocity = (share.clamp(0.0, 1.0) * 127.0).round().max(1.0) as u8;
-            return Some(Spot::Velocity(near.0, velocity));
+            return Some(Spot::Velocity(near, velocity));
         }
         let tick = ((x - KEYS + view.left) / BEAT * TICKS_PER_BEAT as f32).max(0.0);
         let pitch = 127 - (((y - TOOLBAR - RULER + view.top) / KEY_H).floor() as i32).clamp(0, 127);
         let pitch = pitch as u8;
         // The last note drawn is on top, so it is found first.
         for (index, note) in self.notes().iter().enumerate().rev() {
-            let (from, to) = (note.start as f32, (note.start + note.length) as f32);
+            let from = note.start as f32;
+            let to = from + shown_width(note.length) / BEAT * TICKS_PER_BEAT as f32;
             if note.pitch == pitch && tick >= from && tick < to {
                 let right = self.x_of(view, to);
                 return Some(Spot::Note(index, right - x <= EDGE));
@@ -388,7 +401,7 @@ impl Sheet {
         for (index, note) in self.notes().iter().enumerate() {
             let selected = roll.selected.as_deref() == Some(note.id.as_str());
             let x = self.x_of(view, note.start as f32);
-            let wide = note.length as f32 / TICKS_PER_BEAT as f32 * BEAT;
+            let wide = shown_width(note.length);
             let y = Self::y_of(view, note.pitch);
             if x + wide < KEYS || x > view.width || y + KEY_H < grid_top || y > grid_foot {
                 continue;
@@ -437,7 +450,7 @@ impl Sheet {
         {
             let (start, length, pitch) = dragged(note, drag, SNAPS[roll.snap].1);
             let x = self.x_of(view, start as f32);
-            let wide = length as f32 / TICKS_PER_BEAT as f32 * BEAT;
+            let wide = shown_width(length);
             let y = Self::y_of(view, pitch);
             fill(&mut out, x, y, wide - 1.0, KEY_H, 2.0, design.text);
             fill(
@@ -752,6 +765,15 @@ impl Sheet {
     }
 }
 
+/// How wide a note of `length` ticks is drawn, and pressed: never narrower than a few pixels, so that a very
+/// short note can still be seen and taken hold of. Its length in ticks is unchanged.
+pub fn shown_width(length: u32) -> f32 {
+    (length as f32 / TICKS_PER_BEAT as f32 * BEAT).max(MIN_NOTE)
+}
+
+/// The narrowest a note is drawn.
+const MIN_NOTE: f32 = 5.0;
+
 /// Where a dragged note would be: its start, length and pitch, on the snap.
 pub fn dragged(note: &crate::rack::Note, drag: Drag, snap: u32) -> (u32, u32, u8) {
     let ticks = (drag.dx / BEAT * TICKS_PER_BEAT as f32) as i64;
@@ -832,7 +854,7 @@ impl Roll {
                             .ok_or_else(too_long)?
                         {
                             None => mixer.edit(add.0, add.1)?,
-                            Some(steps) => mixer.edit_together(
+                            Some(steps) => mixer.replace_together(
                                 "shell-note",
                                 &[
                                     (
@@ -902,7 +924,7 @@ impl Roll {
                     .ok_or_else(too_long)?
                 {
                     None => mixer.edit(moved.0, moved.1)?,
-                    Some(steps) => mixer.edit_together(
+                    Some(steps) => mixer.replace_together(
                         "shell-note",
                         &[
                             (
@@ -932,7 +954,7 @@ impl Roll {
                     .ok_or_else(too_long)?
                 {
                     None => mixer.edit(resized.0, resized.1)?,
-                    Some(steps) => mixer.edit_together(
+                    Some(steps) => mixer.replace_together(
                         "shell-note",
                         &[
                             (
@@ -1219,6 +1241,46 @@ mod tests {
             dy: 0.0,
         };
         assert_eq!(dragged(&note, drag, 240), (960, 240, 60));
+    }
+
+    #[test]
+    fn a_velocity_press_on_a_chord_takes_the_handle_pressed_and_short_notes_stay_visible() {
+        let mut mixer = Mixer::demo();
+        let key = kick(&mixer);
+        let mut roll = Roll::default();
+        for pitch in [60, 64] {
+            let rack = Rack::of(&mixer, Some(&key));
+            roll.apply(&mut mixer, &rack, Edit::Add { tick: 0, pitch })
+                .unwrap();
+        }
+        let rack = Rack::of(&mixer, Some(&key));
+        roll.apply(
+            &mut mixer,
+            &rack,
+            Edit::Velocity {
+                note: 0,
+                velocity: 40,
+            },
+        )
+        .unwrap();
+        roll.selected = None;
+        let sheet = Sheet::of(&mixer, &Rack::of(&mixer, Some(&key)));
+        let notes = &sheet.pattern.as_ref().unwrap().notes;
+        let loud = notes.iter().position(|n| n.velocity == VELOCITY).unwrap();
+        let view = View {
+            left: 0.0,
+            top: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let floor = view.height - 4.0;
+        let tall = LANE - LANE_LABEL - 8.0;
+        // On the loud note's handle, not the quiet one's, at the same place in time.
+        let y = floor - f32::from(VELOCITY) / 127.0 * tall;
+        assert!(
+            matches!(sheet.spot(&roll, view, KEYS + 1.0, y), Some(Spot::Velocity(index, _)) if index == loud)
+        );
+        assert!(shown_width(1) >= MIN_NOTE);
     }
 
     #[test]

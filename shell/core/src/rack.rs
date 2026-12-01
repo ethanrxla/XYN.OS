@@ -412,9 +412,11 @@ impl Rack {
             return (NAME_X..=NAME_X + NAME_W).contains(&x).then_some(Spot::Add);
         }
         let (x, y) = (x + view.left, y + view.top);
+        // A row partly under the header or the foot is not drawn, so it cannot be pressed either.
         let line = (0..self.lines.len()).find(|&line| {
             let top = self.top_of(line);
-            y >= top && y < top + ROW
+            let shown = top - view.top;
+            shown >= HEADER && shown + ROW <= view.height - FOOT && y >= top && y < top + ROW
         })?;
         let row = &self.lines[line];
         let middle = self.top_of(line) + ROW / 2.0;
@@ -923,6 +925,24 @@ pub enum Made {
     Loose(String),
 }
 
+/// Where a new pattern goes on a track: the first bar, or the first bar after every clip already there (audio
+/// clips too), so that it never lands on one.
+fn free_bar(mixer: &Mixer, strip: usize) -> u64 {
+    let arrangement = crate::playlist::Arrangement::of(mixer);
+    let Some(row) = arrangement.rows.iter().position(|&index| index == strip) else {
+        return 0;
+    };
+    let end = arrangement
+        .blocks
+        .iter()
+        .filter(|block| block.row == row)
+        .map(|block| block.start + block.length)
+        .max()
+        .unwrap_or(0);
+    let bar = arrangement.bar_ticks() as u64;
+    end.div_ceil(bar) * bar
+}
+
 /// Makes a pattern with these steps and notes for a row with none. On a track, the pattern and a clip at the
 /// first bar go in one transaction; if the engine cannot place it, the pattern alone is made, on no track, so that
 /// the edit is kept, and the answer says why.
@@ -954,7 +974,7 @@ pub fn make_pattern(
     let mut placed = edits.clone();
     placed.push((
         "clip.place",
-        json!({"clipId": new_id(), "trackId": track, "patternId": id, "startTick": 0}),
+        json!({"clipId": new_id(), "trackId": track, "patternId": id, "startTick": free_bar(mixer, strip)}),
     ));
     match mixer.edit_together("shell-pattern", &placed) {
         Ok(()) => Ok((Made::Placed, id)),
@@ -993,7 +1013,8 @@ impl Rack {
         *velocity = if *velocity == 0 { LIT } else { 0 };
         match &row.pattern {
             Some(pattern) => {
-                mixer.edit(
+                // The whole list goes back, so only if no one changed it since it was read.
+                mixer.replace(
                     "pattern.setSteps",
                     json!({"patternId": pattern.id, "steps": steps}),
                 )?;
@@ -1130,6 +1151,20 @@ mod tests {
             rack.spot(scrolled, NAME_X + 30.0, middle),
             Some(Spot::Choose(1))
         );
+    }
+
+    #[test]
+    fn a_new_pattern_goes_after_whatever_is_on_the_track_already() {
+        let mut mixer = Mixer::demo();
+        let index = mixer
+            .strips()
+            .iter()
+            .position(|s| s.held.name == "Snare")
+            .unwrap();
+        // Something already on the track at the start (here a pattern on its first bar, placed and then
+        // left behind by an empty pattern made elsewhere: what matters is that the start is taken).
+        mixer.place(index, 0).unwrap();
+        assert_eq!(free_bar(&mixer, index), 3840);
     }
 
     #[test]

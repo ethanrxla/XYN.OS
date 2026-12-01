@@ -1997,4 +1997,75 @@ mod tests {
         let _ = shell.update(Message::Pane(Pane::Roll));
         keep_shot(&shell, "iced-roll");
     }
+
+    #[test]
+    fn a_step_pressed_on_a_rack_that_is_behind_the_session_does_not_undo_the_newer_edit() {
+        use xyn_shell_core::rack::LIT;
+        let socket = service("stale-steps");
+        let mut shell = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
+        let kick = row_of(&shell, "Kick");
+        let _ = shell.update(Message::Step(kick, 0));
+        let id = shell.rack.lines[kick].pattern.as_ref().unwrap().id.clone();
+        // Someone else lights step 8 before the shell has polled.
+        let mut steps = vec![0u8; 16];
+        steps[0] = LIT;
+        steps[8] = LIT;
+        let other = Desk::connect(&socket)
+            .send("pattern.setSteps", json!({"patternId": id, "steps": steps}));
+        assert_eq!(other.status, xyn_protocol::Status::Applied);
+        // The press is refused, the rack is read afresh, and step 8 is still lit.
+        let _ = shell.update(Message::Step(kick, 4));
+        let held = &shell.rack.lines[kick].pattern.as_ref().unwrap().steps;
+        assert_eq!((held[0], held[4], held[8]), (LIT, 0, LIT));
+        assert!(
+            shell.mixer.status().contains("changed elsewhere"),
+            "{}",
+            shell.mixer.status()
+        );
+        // Pressed again, it applies.
+        let _ = shell.update(Message::Step(kick, 4));
+        assert_eq!(
+            shell.rack.lines[kick].pattern.as_ref().unwrap().steps[4],
+            LIT
+        );
+    }
+
+    #[test]
+    fn a_press_on_a_note_that_does_not_move_only_selects_it() {
+        use xyn_shell_core::roll::{BEAT, KEY_H, KEYS, RULER, TOOLBAR};
+        let mut shell = Shell::new();
+        let row = row_of(&shell, "808");
+        let _ = shell.update(Message::Choose(row));
+        let _ = shell.update(Message::Pane(Pane::Roll));
+        // Off the snap: with no snap, a note at tick 100.
+        for _ in 0..5 {
+            let _ = shell.update(Message::Roll(Edit::Snap));
+        }
+        let _ = shell.update(Message::Roll(Edit::Add {
+            tick: 100,
+            pitch: 60,
+        }));
+        let size = Size::new(1240.0, 500.0);
+        let view = View {
+            left: 0.0,
+            top: 0.0,
+            width: size.width,
+            height: size.height,
+        };
+        let top = shell
+            .sheet
+            .clamped(View {
+                top: shell.sheet.first_top(view),
+                ..view
+            })
+            .top;
+        let y = TOOLBAR + RULER + 67.0 * KEY_H - top + KEY_H / 2.0;
+        let x = KEYS + 100.0 / 960.0 * BEAT + 2.0;
+        let sent = act_in_pane(&mut shell, size, &[(x, y, press()), (x, y, release())]);
+        assert!(
+            matches!(sent.as_slice(), [Message::Roll(Edit::Select(0))]),
+            "{sent:?}"
+        );
+        assert_eq!(shell.sheet.pattern.as_ref().unwrap().notes[0].start, 100);
+    }
 }
