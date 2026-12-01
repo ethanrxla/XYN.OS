@@ -334,3 +334,23 @@ Stopped at the end of block E3, before block F.
   health events, apply failure, reads and save, restart and restore failure.
 - No package, licence or schema changes. Nix and VM checks are pending
   with Claude. Revert the implementation to roll back.
+
+### Chain 34 done
+
+- Branch `codex/c2-render-routes`, implementation `a747d7f`.
+- Maps the project snapshot to a render plan and runs the existing
+  `xyn-render` binary off the control thread. Mix and stems publish in a
+  new relative directory. Job events report progress and completion.
+  Cancellation through staging leaves the final path untouched.
+- The current model has no sampler-zone configuration. Callers supply
+  one registered asset per instrument track in `samplerAssets`. The
+  adapter reports unsupported audio behavior by track and requires an
+  explicit plug-in bypass flag.
+- Formatting, Clippy with warnings denied, locked build and 476 locked
+  workspace tests passed, with the same seven ignored entries as prompt
+  33. The live socket smoke test verified deterministic mix bytes, sampler
+  stems, control requests during rendering, typed refusal and cancellation.
+- Added direct uses of the existing `xyn-render`, `xyn-sampler` and
+  `tempfile` 3.27.0 (MIT or Apache-2.0). No new locked versions or
+  schema changes. Nix packaging and VM checks are pending with Claude.
+  Revert the implementation to roll back and retain published exports.
