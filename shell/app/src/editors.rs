@@ -154,6 +154,11 @@ struct Held {
 }
 
 impl Held {
+    /// Whether the pointer is still within 2 px of the press, where a release only selects the note.
+    fn still(&self) -> bool {
+        self.drag.dx.abs() < 2.0 && self.drag.dy.abs() < 2.0
+    }
+
     /// The drag with the note's place in the list as it is now, or none if the note is gone.
     fn now(&self, sheet: &roll::Sheet) -> Option<Drag> {
         let note = sheet
@@ -264,7 +269,7 @@ impl canvas::Program<Message> for Roll<'_> {
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 let held = state.held.take()?;
                 // A press that did not move only selects: the note stays where it is, even off the snap.
-                if held.drag.dx.abs() < 2.0 && held.drag.dy.abs() < 2.0 {
+                if held.still() {
                     return Some(canvas::Action::request_redraw().and_capture());
                 }
                 let drag = held.now(sheet)?;
@@ -322,7 +327,12 @@ impl canvas::Program<Message> for Roll<'_> {
         let shell = self.shell;
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let view = self.view(state.scrolled, bounds);
-        let drag = state.held.as_ref().and_then(|held| held.now(&shell.sheet));
+        // Inside the dead zone a release only selects, so no move is shown either.
+        let drag = state
+            .held
+            .as_ref()
+            .filter(|held| !held.still())
+            .and_then(|held| held.now(&shell.sheet));
         shell.paint(&mut frame, &shell.sheet.shapes(&shell.roll, view, drag));
         vec![frame.into_geometry()]
     }
