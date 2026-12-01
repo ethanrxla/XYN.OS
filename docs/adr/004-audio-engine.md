@@ -1,6 +1,7 @@
 # ADR 004 — Primary audio engine: Maolan 0.4.29, patched upstream-first
 
-**Status:** Proposed (1 Dec 2026). Only the founder accepts an ADR. Due by 15 Dec 2026
+**Status:** Accepted by the founder, 30 Nov 2026 (10:32 PM EST): "arent we going with patched
+maolan". Proposed 1 Dec 2026 UTC; the decision was due by 15 Dec 2026
 ([02 Architecture](../02-architecture.md#engine-selection--rust-first-supersedes-the-earlier-two-engine-shortlist)).
 
 ## Context
@@ -93,7 +94,8 @@ connections, or a second engine process for a separate use case (which would nee
 
 ## Consequences
 
-- Wiring proceeds on Maolan now: the adapter (this ADR's PR), Codex 2's `xyn-daemon` (prompts 31 to
+- Wiring proceeds on Maolan now: the adapter (PR #93, merged with the `xynd` user service and the
+  `daos-smoke` VM test), Codex 2's `xyn-daemon` (prompts 31 to
   38), Codex 1's instrument boundary (prompt 43, which reads `maolan-plugin-host` 0.1.3 to choose
   CLAP or LV2) and Codex 3's live PipeWire work.
 - The comparison the architecture asked for is incomplete: Tracktion is unspiked and no scorecard
