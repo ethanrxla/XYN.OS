@@ -179,9 +179,10 @@ pkgs.testers.runNixOSTest {
     with subtest("the tone plays through the engine and PipeWire"):
         full = capture(
             "tone",
+            # pw-profiler -J writes its JSON to stdout and ignores -o.
             alongside="pw-top -b -n 4 > /tmp/pw-top.txt 2>&1 & "
-            + "timeout -s INT 5 pw-profiler -J -n 1000 -o /tmp/pw-profiler.json-stream"
-            + " > /tmp/pw-profiler.log 2>&1 &",
+            + "timeout -s INT 5 pw-profiler -J -n 1000"
+            + " > /tmp/pw-profiler.json-stream 2> /tmp/pw-profiler.log &",
         )
         assert full["rms"] > 0.01, f"captured audio is silent: {full}"
         assert 900 <= full["freq"] <= 1100, f"not the 1 kHz tone: {full}"
