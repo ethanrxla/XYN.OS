@@ -18,4 +18,7 @@ Each fix gets a regression test that fails before the fix.
 38a (Devin on #110):
 - Yellow: the TUI's new default mixer keys make an existing `keys.json` override (for example `{"mute":"o"}`) a conflict, and the mixer exits at start. Explicit user bindings win over newly added defaults; only conflicts between explicit overrides are errors; a displaced default shows in help without a binding. Startup test with a previously valid override.
 
+Window ask (Devin on #117, confirmed by the design thread):
+- Red: `xynd` saves an attached project only at shutdown, and the XynOS window can't checkpoint through the socket (`project.get` doesn't report the open file's path). Each fader movement is a journalled edit, so after 4096 records (a few minutes of dragging) the journal is full and the service refuses edits and undo. Add a bounded periodic checkpoint for attached writable projects in `xyn-daemon`: after N journalled edits or T seconds of edits (pick and document both, well under the limit), save on the control thread at a safe point between requests, then truncate the journal. A failed checkpoint is a typed warning on the event stream, never a lost edit. Also report the open path in `project.get` (the window may save after each gesture too). Test: more than 4096 gain edits through a linked session never hit the limit, and crash recovery still restores the last edit.
+
 Done when: every item above has its test, `scripts/check` passes, and the notes file lists each fix with its test name.
