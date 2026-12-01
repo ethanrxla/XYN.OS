@@ -689,3 +689,28 @@ transport bar uses the snapshot and acknowledged transport events.
 On resync the terminal opens a new event feed and reads the paged snapshot
 again. Model updates refresh the editors and preserve selected IDs when
 possible. Losing the control connection restores the terminal and exits.
+
+### Daemon
+
+`xynd` binds `$XDG_RUNTIME_DIR/xyn/control.sock` in a mode 0700 runtime
+directory with a mode 0600 socket. Its default project root is
+`~/XynOS/Projects`. `--projects ABSOLUTE-DIR` selects a different root.
+An adapter can call `xyn_daemon::run` with an engine and a `DaemonConfig`.
+The standalone binary runs the silent `NullEngine`. It acknowledges
+transport and model edits, and refuses audio recording and plug-in hosting
+with `UNSUPPORTED`. An existing plug-in instance can still be removed
+from the model.
+
+The default socket scope grants all four native capabilities. The host can
+set a narrower profile in `DaemonConfig`. A connection can narrow it
+further with the existing `session.restrict` handshake.
+
+The acceptor caps concurrent readers at 64, including subscriptions. Each
+reader applies the native three-second framing deadline and submits one
+decoded request at a time to the 16-entry control queue. Queue admission
+and per-request reply routing cost O(1) beyond O(frame bytes) framing
+and the command's normal dispatch cost. A full queue replies `BUSY`
+with the latest committed revision. The request did not execute and may
+be retried. The session and engine belong to one control thread. Readers
+write their own replies, and subscription writers keep the existing replay,
+queue and resync semantics without delaying edits.
