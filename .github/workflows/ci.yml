@@ -4,14 +4,14 @@ name: ci
 # The VM audio test is manual (workflow_dispatch) because it is the expensive job.
 on:
   pull_request:
-    paths: ["**.nix", "flake.lock", "statix.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/**", "scripts/**", "tests/**", ".github/workflows/**"]
+    paths: ["**.nix", "flake.lock", "statix.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/**", "engine/**", "scripts/**", "tests/**", ".github/workflows/**"]
   push:
     branches: [main]
-    paths: ["**.nix", "flake.lock", "statix.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/**", "scripts/**", "tests/**", ".github/workflows/**"]
+    paths: ["**.nix", "flake.lock", "statix.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/**", "engine/**", "scripts/**", "tests/**", ".github/workflows/**"]
   workflow_dispatch:
     inputs:
       vm_test:
-        description: "Also run the audio-smoke VM test"
+        description: "Also run the VM tests (audio-smoke, daos-smoke)"
         type: boolean
         default: false
 
@@ -32,11 +32,26 @@ jobs:
       - name: Evaluate, Nix lint, Rust fmt/clippy/test, fixtures
         run: scripts/check
 
+  # The Maolan adapter is its own Cargo workspace (it needs ALSA and JACK headers), so it builds
+  # beside the main gate rather than inside scripts/check.
+  engine-maolan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - name: Maolan adapter build, tests on the ALSA null device, clippy, fmt
+        run: |
+          nix build --no-link -L \
+            .#checks.x86_64-linux.engine-maolan \
+            .#checks.x86_64-linux.engine-maolan-clippy \
+            .#checks.x86_64-linux.engine-maolan-fmt
+
   vm-test:
     if: github.event_name == 'workflow_dispatch' && inputs.vm_test
-    needs: check
+    needs: [check, engine-maolan]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
       - name: Enable KVM
@@ -49,3 +64,5 @@ jobs:
           extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
       - name: Audio smoke test
         run: nix build --no-link -L .#checks.x86_64-linux.audio-smoke
+      - name: DAOS smoke test (a tone through the Control API, Maolan and PipeWire)
+        run: nix build --no-link -L .#checks.x86_64-linux.daos-smoke

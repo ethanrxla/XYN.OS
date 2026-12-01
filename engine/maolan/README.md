@@ -1,0 +1,72 @@
+# Maolan engine adapter (`xyn-engine-maolan`)
+
+Drives `maolan-engine` 0.4.29 behind `xyn_control::EngineControl` ([ADR 004](../../docs/adr/004-audio-engine.md)),
+so the session, and every client on the control socket, can make sound. Lifted from the D04 spike
+(`spikes/maolan/src/maolan.rs`). Wiring plan task C2.
+
+It is its own Cargo workspace with its own `Cargo.lock`: Maolan needs ALSA and JACK headers, which
+Codex Cloud does not have, so it stays out of the main workspace.
+
+```sh
+nix build .#xyn-engine-maolan -L                     # build, unit tests, real engine on ALSA null
+nix build .#checks.x86_64-linux.engine-maolan-clippy .#checks.x86_64-linux.engine-maolan-fmt
+nix build .#checks.x86_64-linux.daos-smoke -L        # VM: a tone end to end (needs KVM)
+cd engine/maolan && nix develop ../.. -c cargo test  # iterate locally
+```
+
+## What it does
+
+| Area | First slice |
+|---|---|
+| Tracks | `track.create` (audio), `track.remove`; stereo tracks routed to the device's first two outputs |
+| Mixer | `track.set` gain, mute, arm; the master track's gain and mute act on Maolan's hardware output |
+| Audio | `asset.register`, `audioClip.place`, `audioClip.trim`, `audioClip.split` |
+| Transport | play, stop (reports the stopped position), seek (ticks to samples through the tempo map), tempo |
+| Project | `restore_project` for open, new, undo, redo and snapshots; transactions are validated whole, then applied, and rolled back if the engine refuses part-way |
+| No sound to make | markers, scene names and order, tempo and meter edits, pattern contents, clearing loop, automation or slots |
+
+Everything else is refused with `Unsupported` (the message names the Maolan adapter), before the
+engine is touched: instrument tracks, buses, sends, custom routing, plug-in inserts, automation,
+loop playback, pattern clips on the timeline, session slots with content, clip fades, recording,
+and a project that contains any of these. A track field the adapter does not know is refused too,
+unless it is empty, so a new mixer control is mapped on purpose rather than silently dropped.
+
+## How it works
+
+`state.rs` turns an edit, or a whole project snapshot, into the state the engine should hold.
+`adapter.rs` sends the engine only the difference, one confirmed request at a time, and records
+each as it is confirmed, so a refusal part-way rolls back exactly. `maolan.rs` is the only file
+that names Maolan types; `backend.rs` is the seam between them, which the unit tests fill with an
+in-memory engine (`fake.rs`) and check, after every step, that the engine holds what the model says.
+
+Maolan's quirks the adapter handles (SPIKE.md findings): echoes are not proof, so track creation
+and removal are confirmed by a track-list query (F3); mute and arm are toggles, so the adapter holds
+their state; clips are removed by index, so it tracks each track's clip order; and Maolan awaits
+every send to a client, so a pump task reads its channel all the time.
+
+A timeout or a lost engine leaves the engine state unknown. The adapter then refuses edits and
+transport until a project restore restarts the engine and rebuilds it (ADR 004, crash boundary).
+
+## `xynd-maolan`
+
+The control service with this engine, on `$XDG_RUNTIME_DIR/xyn/control.sock`, projects in
+`~/XynOS/Projects`, Maolan's own files in `$XDG_STATE_HOME/xyn/maolan`:
+
+```sh
+xynd-maolan --device pipewire          # default; also --rate, --period, --periods, --projects, --engine-dir
+```
+
+It is a stand-in that serves one client at a time, like the silent preview (PR #86). When Codex 2's
+`xyn-daemon` lands (prompt 31), it becomes `xyn_daemon::run(MaolanEngine::start(..), config)` and
+gains journal recovery, readiness, and engine health. Packaging it as the user service is task C3.
+
+## Known gaps
+
+- **Bundles.** `project.saveAs` writes a portable `.xyn` bundle with assets copied inside it. The
+  engine interface does not carry the bundle's location, so opening a bundle with audio is refused.
+  Plain projects (`project.save`) open fine. Fix: the engine payload names its asset base (Codex 2).
+- **Sample rates.** Sources must match the device rate (48 kHz in XynOS). Maolan resamples, but the
+  model's clip offsets are source samples while Maolan's are timeline samples.
+- **Recording** is refused until takes are imported into the project (Codex 1, prompt 45) and the
+  capture offset (F1) is measured.
+- Maolan keeps its own undo history of every request, which grows beside Xyn's.

@@ -63,6 +63,9 @@
       packages.${system} = {
         fixtures = pkgs.callPackage ./tests/fixtures { };
         xyn-workspace = rust.workspace;
+        # Engine adapter and `xynd-maolan` (ADR 004). Own workspace and Cargo.lock; builds and tests
+        # against the real engine on ALSA's null device.
+        xyn-engine-maolan = pkgs.callPackage ./engine/maolan { };
         # D04 spike (not a check: it records verdicts instead of failing, and boots a VM).
         maolan-spike = pkgs.callPackage ./spikes/maolan { };
         maolan-spike-vm = import ./tests/nixos/maolan-spike.nix {
@@ -101,10 +104,21 @@
         rust-fmt = rust.fmt;
         rust-clippy = rust.clippy;
         rust-test = rust.workspace;
+        engine-maolan = self.packages.${system}.xyn-engine-maolan;
+        engine-maolan-clippy = self.packages.${system}.xyn-engine-maolan.clippy;
+        engine-maolan-fmt = self.packages.${system}.xyn-engine-maolan.fmt;
         # Boots a headless XynOS guest and checks the PipeWire/JACK audio path (D02). Needs KVM to be fast.
         audio-smoke = import ./tests/nixos/audio-smoke.nix {
           inherit pkgs sharedModules;
           fixtures = self.packages.${system}.fixtures;
+        };
+        # First end-to-end proof (wiring plan C4): `xyn` -> xynd-maolan -> Maolan -> PipeWire, one tone
+        # recorded back, then quieter and muted. Needs KVM to be fast.
+        daos-smoke = import ./tests/nixos/daos-smoke.nix {
+          inherit pkgs sharedModules;
+          fixtures = self.packages.${system}.fixtures;
+          engine = self.packages.${system}.xyn-engine-maolan;
+          inherit (rust) workspace;
         };
       };
 
