@@ -566,8 +566,10 @@ pub(crate) fn validate_path(path: &str) -> io::Result<()> {
     if path.len() > MAX_PATH_BYTES
         || path.contains('\0')
         || path.split('/').any(|part| {
-            matches!(part, "" | "." | ".." | LOCK_DIRECTORY | JOURNAL_DIRECTORY)
-                || part.starts_with(TEMP_PREFIX)
+            matches!(
+                part,
+                "" | "." | ".." | ".xyn-daemon" | LOCK_DIRECTORY | JOURNAL_DIRECTORY
+            ) || part.starts_with(TEMP_PREFIX)
                 || bundle::reserved_path(part)
         })
     {

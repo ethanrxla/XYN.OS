@@ -276,3 +276,48 @@ Stopped at the end of block E3, before block F.
   Claude's `scripts/check`. Roll back through Git reverts. Preserve schema 12
   backups and use a schema 11 checkpoint with its sidecars on the older build.
 - Block F and the Codex 2 chain are complete.
+
+### Chain 31 done
+
+- Branch `codex/c2-daemon`, implementation `48bfb92`. Added the engine-neutral
+  `xyn-daemon::run` library and silent `xynd` binary. A dedicated acceptor
+  and bounded client readers share the native framing and capability
+  handshake. One control thread owns the session, uses a 16-entry request
+  queue and returns `BUSY` on overload.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked build and
+  469 locked workspace tests passed, with six opt-in codec tests ignored.
+  Tested two editing clients with an event subscriber, a stalled frame,
+  overload while an engine edit waits, and the built CLI and TUI against
+  the same real `xynd` socket.
+- The new crate uses existing workspace packages. No external dependency
+  or licence changes. Claude runs `scripts/check` and switches the systemd
+  unit. Revert the implementation to roll back.
+
+### Chain 32 done
+
+- Branch `codex/c2-daemon-lifecycle`, implementation `dcda1eb`, stacked on
+  `codex/c2-daemon`. `xynd` takes the daemon writer and listener locks,
+  replays the attached project's journal before binding, and reclaims a
+  stale socket after a nonblocking liveness probe. The daemon keeps the
+  existing project journals and records the restart selection in its
+  private state directory.
+- SIGTERM and SIGINT stop acceptance while the current request finishes.
+  The daemon checkpoints an attached writable project at the same revision
+  and closes event feeds with `shutdown`. `NOTIFY_SOCKET` supports READY,
+  control-thread WATCHDOG, and STOPPING. The Control API contract documents
+  the startup checks, recovery behavior and exit codes.
+- Rust 1.99.1 formatting, Clippy with warnings denied, locked build and
+  474 locked workspace tests passed. Six opt-in codec tests and one
+  subprocess fixture are ignored by the top-level suite. Lifecycle tests
+  exercised the subprocess fixture for SIGKILL during an unacknowledged
+  transaction and SIGTERM with an edit in flight. They also verified
+  same-revision reopen, terminal events, ordered service notifications,
+  SIGINT, writer exclusion and live and stale socket handling. The built
+  CLI and TUI both connected to `xynd`.
+- Added direct uses of already-locked `signal-hook` 0.3.18 (Apache-2.0 or
+  MIT), `rustix` 1.1.6 (Apache-2.0 with LLVM exception, Apache-2.0 or MIT),
+  and workspace `serde` (Apache-2.0 or MIT). No new package versions or
+  project schema changes.
+- Nix and VM verification and the unit switch are pending with Claude.
+  Revert `dcda1eb` to roll back and preserve the project checkpoints and
+  journals. Block N is complete. Stopped before Block O.

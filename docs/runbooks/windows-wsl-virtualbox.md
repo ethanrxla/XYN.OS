@@ -79,6 +79,34 @@ The guest logs in to Plasma automatically as `developer` (console password `xyn`
 | Your audio | `pw-play /media/sf_audio/<file>.wav` | plays cleanly |
 | Patchbay | open **qpwgraph** | the graph shows the playing stream |
 
+### Xyn programs (silent preview)
+
+Test guests install the Xyn programs and start `xyn-control-preview`, a control service with the
+real project model, undo history and project files but **no audio engine**: edits and transport
+work, nothing plays, recording is refused and no plugin is loaded. It is replaced by the real
+daemon once an engine adapter exists. Projects are saved in `~/XynOS/Projects`.
+
+| Check | Command | Pass if |
+|---|---|---|
+| Service up | `systemctl --user status xyn-control-preview` | `active (running)` |
+| CLI | `xyn call project.get` | prints a project at revision 0 or later |
+| Mixer and editors | `xyn-tui` | opens; `?` shows the keys, `q` quits |
+| REPL | `xyn` | opens a prompt; `:help` lists the routes |
+
+### Updating an imported VM in place
+
+An imported `XynOS` VM can update itself from the repository without a new OVA. Take a
+VirtualBox snapshot first, then in the guest:
+
+```sh
+sudo nixos-rebuild boot --flake github:ethanrxla/XYN.OS/<commit>#xyn-vbox
+```
+
+and restart. The previous build stays in the boot menu. Images built before git was added to the
+base system lack `git`, which the flake's musnix input needs; on those, run the same command
+inside `nix shell nixpkgs#git --command ...` once. From the same build on, the `vbox` PAM service
+lets `VBoxManage guestcontrol XynOS run --username developer ...` run commands in the guest.
+
 ## 5. Report back
 
 Paste into the thread, or into `docs/status.md` on a branch:
