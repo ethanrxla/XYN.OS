@@ -8,7 +8,10 @@
 # `track.set` reaches the engine audibly, and a clip trimmed into its source is checked to start
 # at its offset. The engine captures from ALSA's `null` PCM (no microphone is opened). The test
 # also checks that the audio thread runs real-time, and that a restarted service recovers the
-# saved project into a fresh engine that plays it again.
+# saved project into a fresh engine that plays it again. Two faults first seen in the VirtualBox
+# VM follow: the sink vanishing mid-play (a stop must still answer, and the sound come back with
+# the sink, without reopening the project), and the sink arriving after xynd starts, as at login
+# (the service waits for it instead of failing).
 #
 # Along the way it records the real PipeWire graph for the Trace tool's replay tests (wiring plan,
 # task C6): the `pw-dump --monitor` stream of the whole run (the engine's stream, five recordings
@@ -94,6 +97,34 @@ pkgs.testers.runNixOSTest {
         assert response["status"] == "applied", f"{route} was not applied: {response}"
         return response
 
+    SINK_LISTED = (
+        "runuser -u developer -- env XDG_RUNTIME_DIR=/run/user/1000 pw-cli ls Node"
+        + " | grep -q xyn-test-sink"
+    )
+    # The same sink as the configuration's, made by a client; linger keeps it after pw-cli exits.
+    SINK_PROPS = (
+        "{ factory.name=support.null-audio-sink node.name=xyn-test-sink"
+        + ' node.description="Xyn test sink" media.class=Audio/Sink audio.position=[FL FR]'
+        + " monitor.channel-volumes=true object.linger=true }"
+    )
+
+    def restore_sink(after):
+        """Bring the test sink back `after` seconds from now, in the background."""
+        as_dev(
+            f"(sleep {after}; pw-cli create-node adapter {shlex.quote(SINK_PROPS)})"
+            + " > /tmp/sink.log 2>&1 &"
+        )
+
+    def sink_ready():
+        machine.wait_until_succeeds(SINK_LISTED, timeout=timedelta(seconds=60))
+        sink = as_dev(
+            "pw-dump | jq -r '.[] | select(.info.props[\"node.name\"] == \"xyn-test-sink\") | .id'"
+        ).strip()
+        as_dev(f"wpctl set-default {sink} && wpctl set-volume {sink} 1.0")
+
+    def journal():
+        return as_dev("journalctl --user -u xynd --no-pager")
+
     def capture(name, alongside=None):
         """Record the sink monitor while the project plays from the start; return sox stats.
 
@@ -130,12 +161,8 @@ pkgs.testers.runNixOSTest {
     as_dev("systemctl --user start pipewire.service wireplumber.service")
     machine.wait_for_unit("pipewire.service", "developer")
     machine.wait_for_unit("wireplumber.service", "developer")
-    machine.wait_until_succeeds(
-        "runuser -u developer -- env XDG_RUNTIME_DIR=/run/user/1000 pw-cli ls Node | grep -q xyn-test-sink",
-        timeout=timedelta(seconds=60),
-    )
-    sink = as_dev("pw-dump | jq -r '.[] | select(.info.props[\"node.name\"] == \"xyn-test-sink\") | .id'").strip()
-    as_dev(f"wpctl set-default {sink} && wpctl set-volume {sink} 1.0 && wpctl status")
+    sink_ready()
+    print(as_dev("wpctl status"))
     # The live graph for Trace: the initial dump, then every change until the end of the test.
     as_dev("pw-dump --monitor --no-colors > /tmp/pw-monitor.json 2> /tmp/pw-monitor.log & echo $! > /tmp/monitor.pid")
 
@@ -244,7 +271,61 @@ pkgs.testers.runNixOSTest {
         assert again["peak"] <= 0.25, f"the recovered project plays the wrong part: {again}"
         assert abs(again["peak"] - trimmed["peak"]) <= 0.02, f"{again} vs {trimmed}"
 
-    print(as_dev("journalctl --user -u xynd --no-pager"))
+    with subtest("losing the sound device mid-play does not wedge the engine"):
+        # With its sink gone, the engine's audio cycle never ends, and Maolan holds Stop until it
+        # does. The adapter sees that, moves the project to a fresh engine that waits for a
+        # device, and reports it stopped where it was. Before, every later call was refused
+        # until the project was reopened.
+        xyn("transport.seek", {"tick": 0})
+        xyn("transport.play", {})
+        machine.sleep(timedelta(seconds=1))
+        as_dev("pw-cli destroy xyn-test-sink")
+        machine.sleep(timedelta(seconds=1))
+        # Back once the stuck stop has been noticed, so the fresh engine has to wait for it.
+        restore_sink(after=3)
+        # PipeWire can take a few seconds to settle after the sink goes, longer than the CLI's 3 s
+        # wait for an answer, so this first stop may report a timeout on the client side.
+        status, out = machine.execute(
+            "runuser -u developer -- env XDG_RUNTIME_DIR=/run/user/1000 sh -c "
+            + shlex.quote("xyn call transport.stop '{}' 2>&1"),
+            timeout=60,
+        )
+        print("stop with the sink gone:", status, out)
+        assert "reopen the project" not in out, out
+        sink_ready()
+        machine.wait_until_succeeds(
+            "runuser -u developer -- env XDG_RUNTIME_DIR=/run/user/1000 sh -c "
+            + shlex.quote(
+                "xyn call transport.stop '{}' | jq -e '.status == \"applied\" and .result.mode == \"stopped\"'"
+            ),
+            timeout=timedelta(seconds=30),
+        )
+        log = journal()
+        assert "held behind an audio cycle that does not end" in log, log
+        assert "a fresh engine holds the project" in log, log
+        back = capture("device-back")
+        assert back["rms"] > 0.01, f"no sound after the sink came back: {back}"
+        assert abs(back["peak"] - trimmed["peak"]) <= 0.02, f"{back} vs {trimmed}"
+
+    with subtest("the service waits for a sound device that comes after it, as at login"):
+        # WirePlumber adds the sound card a moment after the user services start; until then
+        # the `pipewire` PCM refuses its parameters. xynd used to fail once and be restarted.
+        restarts = as_dev("systemctl --user show -p NRestarts --value xynd").strip()
+        retries = journal().count("audio device not ready; retrying")
+        as_dev("systemctl --user stop xynd")
+        as_dev("pw-cli destroy xyn-test-sink")
+        machine.wait_until_fails(SINK_LISTED, timeout=timedelta(seconds=30))
+        as_dev("systemctl --user start --no-block xynd")
+        restore_sink(after=3)
+        machine.wait_for_unit("xynd.service", "developer")
+        sink_ready()
+        assert as_dev("systemctl --user show -p NRestarts --value xynd").strip() == restarts
+        assert journal().count("audio device not ready; retrying") > retries, journal()
+        late = capture("device-late")
+        assert late["rms"] > 0.01, f"no sound from the late device: {late}"
+        assert abs(late["peak"] - trimmed["peak"]) <= 0.02, f"{late} vs {trimmed}"
+
+    print(journal())
     as_dev("kill -INT $(cat /tmp/monitor.pid)")
     machine.wait_until_fails("kill -0 $(cat /tmp/monitor.pid)", timeout=timedelta(seconds=30))
     # Both should have exited on their own; the driver runs commands with `set -e`.
@@ -254,6 +335,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("grep -q 'PipeWire:Interface:Node' /tmp/pw-monitor.json")
     machine.succeed(
         "cd /tmp && tar czf /tmp/evidence.tgz tone.wav quiet.wav muted.wav trimmed.wav recovered.wav"
+        + " device-back.wav device-late.wav"
         + " *.log pw-*.json* pw-top.txt"
     )
     # The PipeWire recordings again, in the log, for tools that can read CI logs but not

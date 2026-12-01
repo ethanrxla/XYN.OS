@@ -79,11 +79,17 @@ Why this is acceptable for 0.1:
 - **The project is never in the engine.** The session journals every applied edit before it
   answers (prompts 31 and 32), so a daemon crash loses at most the edit in flight. systemd restarts
   the service and the journal is replayed into a fresh engine.
-- **An engine that stops answering is contained.** Every request has a 10 s deadline. A timeout or a
-  lost engine task means the engine state is unknown, so the adapter refuses all edits and transport
-  with an error until a project restore (open, undo, redo, snapshot) restarts Maolan and rebuilds it
-  from the model. A refusal part-way through an edit is rolled back, so the engine stays equal to
-  the model. Codex 2's prompt 33 adds the `engine.status` route and an explicit restart.
+- **An engine that stops answering is contained.** Every request has a 10 s deadline, and a
+  request Maolan holds for its audio cycle counts as stuck after 1 s if the engine still answers a
+  query (its output device stopped taking audio). A stuck request, a timeout or a lost engine task
+  means the engine state is unknown, so the adapter quits that engine, starts a fresh one and
+  rebuilds what the old one was last confirmed to hold, stopped; the request fails with an error
+  that says so, except a stop, which that achieves. Only if the rebuild fails too are all edits and
+  transport refused until a project restore (open, undo, redo, snapshot) restarts Maolan and
+  rebuilds it from the model. (Amended 2026-12-01: first seen in the VirtualBox VM, where a stuck
+  stop left the engine refusing work until the project was reopened.) A refusal part-way through an
+  edit is rolled back, so the engine stays equal to the model. Codex 2's prompt 33 adds the
+  `engine.status` route and an explicit restart.
 - **Nothing blocks the engine.** The adapter reads Maolan's broadcast channel continuously on its own
   task, because Maolan awaits each send to a client and a client that stops reading would stall the
   engine's control loop.

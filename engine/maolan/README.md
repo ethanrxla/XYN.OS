@@ -59,8 +59,23 @@ and removal are confirmed by a track-list query (F3); mute and arm are toggles, 
 their state; clips are removed by index, so it tracks each track's clip order; and Maolan awaits
 every send to a client, so a pump task reads its channel all the time.
 
-A timeout or a lost engine leaves the engine state unknown. The adapter then refuses edits and
-transport until a project restore restarts the engine and rebuilds it (ADR 004, crash boundary).
+When the engine stops answering, the adapter replaces it rather than refusing work (ADR 004,
+crash boundary). Maolan answers Play, queries and Quit at once, but holds Stop and edits until the
+audio cycle in flight ends, and if the output device stops taking audio (its PipeWire sink went
+away, or the VM's sound card stalled) that cycle never ends. So a request still unanswered after
+1 s is followed by a transport query: an answer means the engine is idle and its cycle is stuck
+(`Stalled`, with the position). That, a timeout or a lost engine leaves the old engine's state
+unknown, so the adapter quits it (Quit reaches a stuck cycle), starts a fresh engine and rebuilds
+what the old one was last confirmed to hold: tracks, clips, levels, tempo, stopped where it was.
+A stuck stop then succeeds; any other request fails with `RT_BUSY` saying a fresh engine took
+over. Only if the rebuild fails too does the adapter refuse work until a project restore
+(open, undo, redo) restarts the engine. The control socket's clients wait 3 s for an answer, so a
+stuck request is noticed after 1 s, not after the 10 s general timeout.
+
+Opening the device is patient: at login WirePlumber adds the sound card a moment after the user
+services start, and until then the `pipewire` PCM refuses its parameters (`snd_pcm_hw_params`,
+ENOENT). Start and restart retry a refused open on a fresh engine every half second for up to
+20 s before reporting it.
 
 ## `xynd-maolan`
 
@@ -100,3 +115,12 @@ runs at `SCHED_FIFO` with its memory locked; `daos-smoke` checks both.
   systemd restarts it until it gives up. Until the daemon starts empty with a warning instead
   (Codex 2), move the file back or remove `~/XynOS/Projects/.xyn-daemon/active.json`.
 - Maolan keeps its own undo history of every request, which grows beside Xyn's.
+- **After a fresh engine takes over** mid-play, the session still thinks the transport plays
+  until the next transport call: the session keeps the last state the engine acknowledged, and an
+  edit cannot report a transport change. The error message says the engine is stopped.
+- **Each refused open leaves one idle thread** in the process (seen with PipeWire: four retries,
+  four threads), and a replaced engine one clip-streaming thread, inside Maolan or the PipeWire
+  ALSA plug-in. Bounded by the retries, so not fixed here; an upstream issue to write.
+- A stuck stop takes about 1.5 s when the device is back at once. If PipeWire is still settling
+  (a few seconds after a sink goes, in local tests), the client's 3 s wait can run out first: that
+  call reports a timeout, but the engine is not left refusing work.

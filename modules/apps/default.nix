@@ -100,6 +100,9 @@ in
         # SIGTERM saves the attached project; give a large one time to reach the disk.
         TimeoutStopSec = 30;
         Restart = "on-failure";
+        # The engine itself waits up to 20 s for a sound device; past that, pace the retries so
+        # systemd's start limit (5 in 10 s) does not give up within a second.
+        RestartSec = 2;
         # 2: bad configuration, 3: already running. Restarting would not help either.
         RestartPreventExitStatus = "2 3";
       };
