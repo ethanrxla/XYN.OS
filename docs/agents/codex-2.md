@@ -354,3 +354,20 @@ Stopped at the end of block E3, before block F.
   `tempfile` 3.27.0 (MIT or Apache-2.0). No new locked versions or
   schema changes. Nix packaging and VM checks are pending with Claude.
   Revert the implementation to roll back and retain published exports.
+
+### Chain 35 done
+
+- Branch `codex/c2-mixer-fields`, implementation `bf7073c`.
+- Added the track and bus fields from the track design, including all four
+  strip extras. Main outputs participate in routing cycle validation.
+  Per-insert mix and track-wide FX-off preserve individual bypass flags.
+  The reference mixer shows soloed and solo-safe paths and effective
+  insert latency. Unsupported offline strip features report the track ID.
+- Formatting, Clippy with warnings denied, locked build and 478 locked
+  workspace tests passed, with seven ignored entries. The daemon socket
+  tests cover transactions, model events, undo, redo, save and reopen,
+  schema 12 migration, a routing cycle and soloed and solo-safe buses.
+  The live renderer smoke test also passed on this branch.
+- Project schema 13. No dependency or licence changes. Nix and VM checks
+  are pending with Claude. Revert the implementation and use a schema 12
+  checkpoint with its sidecars to roll back to the previous build.
