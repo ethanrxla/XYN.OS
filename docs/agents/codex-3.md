@@ -746,3 +746,29 @@ No dependency changes. The unedited VM fixtures retain their CC0-1.0
 dedication and provenance. Live recording inputs and `scripts/check`
 remain with Claude. Roll back by reverting `e4fe3fe` and merging the
 revert forward. Architect review is pending.
+
+## Prompt 35 — done (Block Z)
+
+`7fd524d` on `codex/c3-chain5-contracts` documents discovery exclusions,
+pre-load and state validation, Trace follow-mode cleanup, ambiguous
+observations, recording inputs and the VM capture. The scanner and Trace
+crate READMEs link to the contracts and test entry points.
+
+Rust 1.99.1 with umask 022 passed `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings` and
+`cargo test --workspace --locked`. Relative document links were checked.
+
+| Prompt | Tested commit | Passed | Failed | Ignored |
+| --- | --- | ---: | ---: | ---: |
+| 32 | `34af777` | 508 | 0 | 7 |
+| 33 | `046f165` | 515 | 0 | 7 |
+| 34 | `e4fe3fe` | 524 | 0 | 7 |
+| 35 | `7fd524d` | 524 | 0 | 7 |
+
+Counts exclude filtered fixture subprocess runs. Six ignored tests depend
+on FFmpeg and one is the daemon lifecycle subprocess entry point.
+No dependencies or licenses changed in prompt 35. `scripts/check`
+stops at the missing Nix executable. Claude owns the deployed CLAP load
+and state restore in Maolan and live input discovery and replug checks
+on PipeWire. Architect review is pending. Roll back by reverting the
+relevant implementation and merging the revert forward.
