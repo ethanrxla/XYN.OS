@@ -35,6 +35,15 @@ pub enum Over {
     Rack(rack::Spot),
     /// Something in the piano roll.
     Roll(roll::Spot),
+    /// A control in the Settings window.
+    Setting(Setting),
+}
+
+/// A control in the Settings window: what it is and what changing it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Setting {
+    pub name: &'static str,
+    pub does: &'static str,
 }
 
 /// The top bars' keys and displays.
@@ -49,6 +58,8 @@ pub enum Button {
     Undo,
     /// The keys that show the playlist, the channel rack or the piano roll.
     Pane(Pane),
+    /// Opens the Settings window.
+    Settings,
 }
 
 /// What the hint line says of a control.
@@ -141,6 +152,8 @@ pub mod action {
     pub const NOTE_DELETE: &str = "view:note.delete";
     pub const NOTE_UP: &str = "view:note.up";
     pub const NOTE_DOWN: &str = "view:note.down";
+    /// Not in any preset yet: FL Studio opens its settings with F10.
+    pub const SETTINGS: &str = "view:settings";
 }
 
 fn kind(strip: &Strip) -> &'static str {
@@ -255,6 +268,9 @@ pub fn describe(over: Over, now: Now<'_>) -> Option<Hint> {
             Button::AddTrack => Hint::named("Add track").does("adds an audio track"),
             Button::RestartEngine => Hint::named("Restart engine")
                 .does("restarts the audio engine service; the project is opened again"),
+            Button::Settings => Hint::named("Settings")
+                .does("audio device, MIDI inputs, folders, plug-ins and scaling")
+                .action(action::SETTINGS),
             Button::Undo => Hint::named("Undo")
                 .does("takes back the last change")
                 .action(action::UNDO),
@@ -271,6 +287,7 @@ pub fn describe(over: Over, now: Now<'_>) -> Option<Hint> {
         }),
         Over::Rack(spot) => rack_hint(spot, now, mute),
         Over::Roll(spot) => roll_hint(spot, now),
+        Over::Setting(setting) => Some(Hint::named(setting.name).does(setting.does)),
     }
 }
 

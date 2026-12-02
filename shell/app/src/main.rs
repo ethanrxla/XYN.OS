@@ -52,6 +52,7 @@ use xyn_shell_core::rack::{Key, Pane, Rack};
 use xyn_shell_core::roll::{Edit, Roll, Sheet as Notes, Tool};
 
 mod editors;
+mod settings;
 
 const BAR: f32 = 32.0;
 
@@ -91,7 +92,7 @@ const POLL: Duration = Duration::from_millis(250);
 /// The mixer `main` opened, for the application to take when it starts.
 static OPENED: Mutex<Option<Mixer>> = Mutex::new(None);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Message {
     /// A fader was taken hold of, at this position.
     Grabbed(usize, f32),
@@ -134,6 +135,8 @@ enum Message {
     Told(&'static str),
     /// A press or key in the piano roll.
     Roll(Edit),
+    /// Something in the Settings window.
+    Settings(settings::Message),
 }
 
 struct Shell {
@@ -164,6 +167,8 @@ struct Shell {
     hovered: Option<Over>,
     /// Which chord does which action: what the shell acts on and the hint line shows.
     keys: Keys,
+    /// The Settings window (F10).
+    settings: settings::Settings,
     /// What is shown over the mixer.
     pane: Pane,
     /// The channel rack and the row the piano roll edits, by its key so that it stays chosen across refreshes.
@@ -253,6 +258,7 @@ impl Shell {
             polled: Cell::new(Instant::now()),
             hovered: None,
             keys: Keys::xynos(),
+            settings: settings::Settings::default(),
             pane: Pane::default(),
             rack,
             focus: None,
@@ -298,6 +304,9 @@ impl Shell {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        if message == Message::Poll {
+            self.settings.tick();
+        }
         // What the session refuses stays as it was, and the bar says why (`Mixer::status`).
         let _ = match message {
             // The pointer moving changes nothing but the hint line, so the strips are not drawn again.
@@ -416,6 +425,13 @@ impl Shell {
                 });
                 Ok(())
             }
+            Message::Settings(message) => {
+                return match self.settings.update(message) {
+                    settings::Effect::None => Task::none(),
+                    settings::Effect::Task(task) => task.map(Message::Settings),
+                    settings::Effect::RestartEngine => self.update(Message::RestartEngine),
+                };
+            }
             Message::Undo => self.mixer.undo(),
             // On a failure the bar says why (`Mixer::status`), and the next poll tries again.
             Message::Poll => match self.mixer.refresh() {
@@ -490,6 +506,7 @@ impl Shell {
             action::NOTE_DELETE => Some(Message::Roll(Edit::RemoveSelected)),
             action::NOTE_UP => Some(Message::Roll(Edit::Transpose(1))),
             action::NOTE_DOWN => Some(Message::Roll(Edit::Transpose(-1))),
+            action::SETTINGS => Some(Message::Settings(settings::Message::Toggle)),
             _ => None,
         }
     }
@@ -681,16 +698,25 @@ impl Shell {
                 Over::Bar(Button::RestartEngine),
             ));
         }
-        let bar = bar.push(hint::hinted(
-            key("Undo".to_owned(), None, Message::Undo),
-            Over::Bar(Button::Undo),
-        ));
+        let bar = bar
+            .push(hint::hinted(
+                key(
+                    "Settings".to_owned(),
+                    self.settings.open.then_some(design.accent),
+                    Message::Settings(settings::Message::Toggle),
+                ),
+                Over::Bar(Button::Settings),
+            ))
+            .push(hint::hinted(
+                key("Undo".to_owned(), None, Message::Undo),
+                Over::Bar(Button::Undo),
+            ));
         // The menu and hint row: the hint line, in the dark. The menus, the audio device and the file name join
         // it as those parts of the shell come.
         let menu =
             row![hint::line(self.hint(), self.mixer.status())].align_y(alignment::Vertical::Center);
         let dark = colour(design.base);
-        column![
+        let window: Element<'_, Message> = column![
             container(menu)
                 .padding([0, 8])
                 .height(Length::Fixed(MENU))
@@ -712,7 +738,9 @@ impl Shell {
             self.pane(),
             self.strips(),
         ]
-        .into()
+        .into();
+        // Settings (F10) floats over the window, under the hint line, which keeps naming what the pointer is on.
+        self.settings.over(window, MENU)
     }
 
     fn paint(&self, frame: &mut Frame, shapes: &[Shape]) {
@@ -1245,6 +1273,7 @@ fn main() -> iced::Result {
         .title("XynOS")
         .theme(|_: &Shell| theme())
         .subscription(Shell::subscription)
+        .scale_factor(|shell: &Shell| shell.settings.scale().unwrap_or(1.0))
         .window(window::Settings {
             size: window_size(high),
             min_size: Some(least_size(high)),
@@ -1378,7 +1407,7 @@ mod tests {
         }
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            let _ = shell.update(*message);
+            let _ = shell.update(message.clone());
         }
         acts(sent)
     }
@@ -1408,7 +1437,7 @@ mod tests {
         ]);
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            let _ = shell.update(*message);
+            let _ = shell.update(message.clone());
         }
         acts(sent)
     }
@@ -1715,7 +1744,7 @@ mod tests {
         let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: at })]);
         let sent: Vec<Message> = ui.into_messages().collect();
         assert_eq!(sent, [Message::Hover(Over::Bar(Button::Play))]);
-        let _ = shell.update(sent[0]);
+        let _ = shell.update(sent[0].clone());
         let line = shell.hint().expect("a hint");
         assert_eq!(
             (line.name.as_str(), line.rest.as_str()),
@@ -1780,7 +1809,7 @@ mod tests {
         ]);
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            let _ = shell.update(*message);
+            let _ = shell.update(message.clone());
         }
         let line = shell.hint().expect("a hint");
         assert!(line.rest.starts_with("4."), "{} after {sent:?}", line.rest);
@@ -1824,7 +1853,7 @@ mod tests {
         }
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            let _ = shell.update(*message);
+            let _ = shell.update(message.clone());
         }
         acts(sent)
     }
@@ -1841,6 +1870,62 @@ mod tests {
             }
         }
         let _ = shot.matches_image(folder.join(name));
+    }
+
+    #[test]
+    fn f10_opens_settings_its_controls_act_and_each_tab_is_drawn() {
+        use settings::{Message as Set, Tab};
+        let mut shell = Shell::new();
+        let (fixture, dir) = settings::tests::fixture("window");
+        shell.settings = fixture;
+        let f10 = Chord::parse("F10").unwrap();
+        let _ = shell.update(Message::Key(f10));
+        assert!(shell.settings.open, "F10 opens Settings");
+        let size = window_size(shell.layout.size().1);
+        // A press on the window's own keys reaches it: MIDI's tab, then the controller's light.
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        ui.click("MIDI").expect("the MIDI tab is drawn");
+        let sent: Vec<Message> = ui.into_messages().collect();
+        assert!(
+            sent.contains(&Message::Settings(Set::Tab(Tab::Midi))),
+            "{sent:?}"
+        );
+        for message in sent {
+            let _ = shell.update(message);
+        }
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        ui.click("Scarlett 2i2 USB MIDI 1")
+            .expect("the controller is listed");
+        let node = dir.join("dev/midiC1D0").display().to_string();
+        assert!(
+            ui.into_messages()
+                .any(|message| message == Message::Settings(Set::Midi(node.clone()))),
+            "a press on the light lights the input"
+        );
+        // Each tab, for the record.
+        for (tab, name) in [
+            (Tab::Audio, "settings-audio"),
+            (Tab::Midi, "settings-midi"),
+            (Tab::General, "settings-general"),
+            (Tab::File, "settings-file"),
+        ] {
+            let _ = shell.update(Message::Settings(Set::Tab(tab)));
+            keep_shot(&shell, name);
+        }
+        let plugins = dir.join("clap/Xyn/XynSampler.clap");
+        settings::tests::put(&plugins, "");
+        let _ = shell.update(Message::Settings(Set::Tab(Tab::Plugins)));
+        let _ = shell.update(Message::Settings(Set::Found(
+            xyn_shell_core::system::find_plugins(&[xyn_shell_core::system::PluginFolder {
+                format: xyn_shell_core::system::Format::Clap,
+                path: dir.join("clap"),
+                on: true,
+                added: true,
+            }]),
+        )));
+        keep_shot(&shell, "settings-plugins");
+        let _ = shell.update(Message::Key(f10));
+        assert!(!shell.settings.open, "F10 closes it again");
     }
 
     fn row_of(shell: &Shell, name: &str) -> usize {
