@@ -1147,15 +1147,26 @@ pub fn asset_file(path: &Path, root: Option<&Path>) -> PathBuf {
     }
 }
 
-/// The audio assets of the project, as (sha256, path), in path order.
+/// The audio assets of the project, as (sha256, path), in path order. Paths are relative to the projects root, as
+/// the session resolves them: an asset a portable save copied into a `.xyn` bundle (no `rootRelative`) lives inside
+/// the bundle the project was opened from.
 pub fn audio_assets(project: &Value) -> Vec<(String, PathBuf)> {
+    let bundle = project["projectPath"]
+        .as_str()
+        .filter(|path| path.ends_with(".xyn"));
     let mut out: Vec<(String, PathBuf)> = project["assets"]
         .as_object()
         .map(|assets| {
             assets
                 .iter()
                 .filter_map(|(sha, asset)| {
-                    Some((sha.clone(), PathBuf::from(asset["path"].as_str()?)))
+                    let path = asset["path"].as_str()?;
+                    let rooted = asset["rootRelative"].as_bool().unwrap_or(false);
+                    let path = match bundle {
+                        Some(bundle) if !rooted => Path::new(bundle).join(path),
+                        _ => PathBuf::from(path),
+                    };
+                    Some((sha.clone(), path))
                 })
                 .collect()
         })
@@ -3056,6 +3067,31 @@ mod tests {
         assert_eq!(channel.asset, Some("c".repeat(64)));
         channel.pick_from(&assets, -1);
         assert_eq!(channel.asset, Some("b".repeat(64)));
+    }
+
+    #[test]
+    fn assets_copied_into_a_bundle_are_found_inside_it() {
+        let hash = "a".repeat(64);
+        let linked = "b".repeat(64);
+        let project = json!({
+            "projectPath": "Song.xyn",
+            "assets": {
+                hash.clone(): {"path": format!("assets/{hash}"), "sampleRate": 48_000, "frames": 10},
+                linked.clone(): {"path": "kicks/808.wav", "rootRelative": true, "sampleRate": 48_000, "frames": 10},
+            },
+        });
+        let assets = audio_assets(&project);
+        assert!(assets.contains(&(
+            hash.clone(),
+            PathBuf::from(format!("Song.xyn/assets/{hash}"))
+        )));
+        assert!(assets.contains(&(linked, PathBuf::from("kicks/808.wav"))));
+        // A plain project's assets stay where they are.
+        let mut plain = project.clone();
+        plain["projectPath"] = json!("Song");
+        assert!(
+            audio_assets(&plain).contains(&(hash.clone(), PathBuf::from(format!("assets/{hash}"))))
+        );
     }
 
     #[test]
