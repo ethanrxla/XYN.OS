@@ -1,10 +1,12 @@
 //! The mixer as the shell shows it: the session's tracks in the shell's own order, and the few things the shell
 //! can change through the control API today.
 //!
-//! What a strip shows comes from two places. [`Held`] is what the session reports and is shown only once the
-//! session has answered `applied`. [`Look`] is what the design draws and the control API cannot hold yet
-//! (number, colour, pan, meters and the rest of `docs/design/08-tracks.md`, "What the engine cannot hold yet");
-//! the shell draws it from the mockup's demo project and nothing changes it.
+//! What a strip shows comes from two places. [`Held`] is what the session reports (name, gain, arm, mute, the
+//! plug-ins, the sends and where the track plays into) and is shown only once the session has answered `applied`.
+//! [`Look`] is what the design draws and the control API cannot hold yet (number, colour, pan, meters and the rest
+//! of `docs/design/08-tracks.md`, "What the engine cannot hold yet"). For a real project the look holds no made-up
+//! values: the number is the track's place among its kind, the colour is given in turn, the knobs rest in the
+//! middle and the meters are empty, since the engine reports no levels yet. Only `--demo` draws the mockup's look.
 
 use serde_json::{Value, json};
 use xyn_protocol::{Error, ErrorCode, MAX_PATTERN_STEPS, Response, Status, TICKS_PER_BEAT};
@@ -51,6 +53,32 @@ pub struct Held {
     pub gain_db: f32,
     pub armed: bool,
     pub muted: bool,
+    /// The track's plug-ins, in the order they play.
+    pub inserts: Vec<Insert>,
+    /// The sends out of the track, by the bus they go to.
+    pub sends: Vec<Send>,
+    /// The track it plays into: a route's destination, or the master when it has no route (the session's own rule,
+    /// `xyn-control` `mixer_latency`). `None` for the master itself.
+    pub output: Option<String>,
+}
+
+/// One plug-in on a track, as the session reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Insert {
+    pub instance: String,
+    /// The plug-in's name as far as the project says: the last part of its id.
+    pub name: String,
+    pub bypassed: bool,
+}
+
+/// One send, as the session reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Send {
+    pub id: String,
+    /// The bus it goes to, by track id.
+    pub target: String,
+    pub post: bool,
+    pub gain_db: f32,
 }
 
 /// What the design draws on a strip and the control API has no word for yet.
@@ -97,6 +125,10 @@ pub struct Mixer {
     told: Option<String>,
     /// The pattern a press on an empty part of the playlist places: the last one placed or made.
     brush: Option<String>,
+    /// Whether this is the mockup's demo project (`--demo`), the only case where the look is the mockup's.
+    demo: bool,
+    /// Whether anything was asked of the session yet, so that the bar says nothing before the first change.
+    acted: bool,
 }
 
 /// What a refresh found.
@@ -281,6 +313,11 @@ const PLAIN_COLOURS: [&str; 6] = ["red", "orange", "lime", "teal", "blue", "viol
 /// Makes the mockup's demo project in a session, through the control API: every track is created and set by a
 /// command the session applied. The stand-in control service seeds its session with it too.
 pub fn seed(desk: &mut Desk) {
+    seed_with(desk, true);
+}
+
+/// The demo, with or without its patterns and clips.
+pub fn seed_with(desk: &mut Desk, clips: bool) {
     let master = desk.snapshot().expect("a new session reports its project")["masterTrackId"]
         .as_str()
         .expect("the session names its master track")
@@ -328,7 +365,226 @@ pub fn seed(desk: &mut Desk) {
             answer.error
         );
     }
+    // The mockup's routing, plug-ins and sends, made in the session too, so that the demo also shows only what
+    // the session holds. The tracks of the Drums folder play into the Drums bus.
+    let id_of = |number: &str| {
+        DEMO.iter()
+            .position(|demo| demo.0 == number)
+            .map(|index| {
+                if index == 0 {
+                    master.clone()
+                } else {
+                    track_id(index)
+                }
+            })
+            .expect("the demo has the track")
+    };
+    let mut made = |command: &str, args: Value| {
+        let answer = desk.send(command, args);
+        assert_eq!(
+            answer.status,
+            Status::Applied,
+            "the session refused {command}: {:?}",
+            answer.error
+        );
+    };
+    for (index, demo) in DEMO.iter().enumerate() {
+        if demo.4.is_some() && demo.2 != Kind::Bus {
+            for channel in 0..2 {
+                made(
+                    "route.connect",
+                    json!({
+                        "routeId": new_id(),
+                        "source": {"kind": "track", "trackId": track_id(index), "channel": channel},
+                        "destination": {"kind": "track", "trackId": id_of("B1"), "channel": channel},
+                    }),
+                );
+            }
+        }
+    }
+    for &(number, plugins) in DEMO_INSERTS {
+        for &plugin in plugins {
+            let (plugin, bypassed) = match plugin.strip_prefix('-') {
+                Some(plugin) => (plugin, true),
+                None => (plugin, false),
+            };
+            let instance = new_id();
+            made(
+                "fx.add",
+                json!({"trackId": id_of(number), "instanceId": instance, "pluginId": format!("xyn-demo:{plugin}")}),
+            );
+            if bypassed {
+                made(
+                    "fx.bypass",
+                    json!({"trackId": id_of(number), "instanceId": instance, "bypass": true}),
+                );
+            }
+        }
+    }
+    for &(number, target, gain_db) in DEMO_SENDS {
+        made(
+            "send.add",
+            json!({"sendId": new_id(), "sourceTrackId": id_of(number), "targetBusId": id_of(target), "tap": "postFader", "gainDb": gain_db}),
+        );
+    }
+    // The mockup's song parts and its loop over the hook, in bars of four beats.
+    let bar = 4 * TICKS_PER_BEAT;
+    // Its patterns, as steps or notes of one bar, and where the playlist plays them: track, first bar, bars.
+    let step = |pattern: &str| -> Vec<u8> {
+        pattern
+            .chars()
+            .map(|c| match c {
+                'x' => 110,
+                'o' => 60,
+                _ => 0,
+            })
+            .collect::<Vec<u8>>()
+            .repeat(4)
+    };
+    // Each pattern is four bars of its one, so that a clip of up to four bars plays it whole.
+    for (name, steps, notes, places) in DEMO_PATTERNS.iter().filter(|_| clips) {
+        let pattern = new_id();
+        made(
+            "pattern.create",
+            json!({"patternId": pattern, "name": name, "lengthSteps": 64}),
+        );
+        if !steps.is_empty() {
+            made(
+                "pattern.setSteps",
+                json!({"patternId": pattern, "steps": step(steps)}),
+            );
+        }
+        if !notes.is_empty() {
+            let notes: Vec<Value> = (0..4u32)
+                .flat_map(|lap| notes.iter().enumerate().map(move |(index, &pitch)| (lap * 16 + index as u32, pitch)))
+                .filter(|&(_, pitch)| pitch > 0)
+                .map(|(index, pitch)| {
+                    json!({"startTick": index * TICKS_PER_BEAT / 4, "lengthTicks": TICKS_PER_BEAT / 4 - 12, "pitch": pitch, "velocity": 100})
+                })
+                .collect();
+            made(
+                "pattern.setNotes",
+                json!({"patternId": pattern, "notes": notes}),
+            );
+        }
+        for &(number, first, bars) in *places {
+            made(
+                "clip.place",
+                json!({"clipId": new_id(), "trackId": id_of(number), "patternId": pattern, "startTick": first * bar, "lengthTicks": bars * bar}),
+            );
+        }
+    }
+    for (at, name) in [(0, "Intro"), (4, "Hook"), (12, "Verse")] {
+        made(
+            "marker.add",
+            json!({"markerId": new_id(), "tick": at * bar, "name": name}),
+        );
+    }
+    made(
+        "loop.set",
+        json!({"startTick": 4 * bar, "endTick": 12 * bar, "enabled": true}),
+    );
 }
+
+/// The mockup's plug-ins (`design/preview/preview.js`), by track number; a leading `-` is a bypassed one.
+const DEMO_INSERTS: &[(&str, &[&str])] = &[
+    ("M", &["Glue", "Limiter"]),
+    ("B1", &["Compressor"]),
+    ("1", &["EQ"]),
+    ("3", &["-EQ"]),
+    ("7", &["Saturator", "EQ", "Compressor", "Limiter"]),
+    ("8", &["Chorus"]),
+    ("9", &["EQ", "Tape"]),
+    ("10", &["De-esser", "Compressor", "EQ"]),
+    ("R1", &["Plate reverb"]),
+    ("R2", &["Tape delay"]),
+];
+
+/// The mockup's sends: from, to, level in dB.
+/// The mockup's patterns (`CLIPS` in design/preview/layout.html): name, steps (x hit, o soft), notes as pitches
+/// on eighths, and the clips that play it as track number, first bar and length in bars.
+type DemoPattern = (
+    &'static str,
+    &'static str,
+    &'static [u8],
+    &'static [(&'static str, u32, u32)],
+);
+const DEMO_PATTERNS: &[DemoPattern] = &[
+    (
+        "Pattern 1 · Drums",
+        "x...x...x...x...",
+        &[],
+        &[("1", 4, 4), ("1", 8, 3), ("1", 12, 4), ("1", 16, 3)],
+    ),
+    (
+        "Clap part",
+        "....x.......x...",
+        &[],
+        &[("2", 4, 4), ("2", 8, 3), ("2", 12, 4), ("2", 16, 3)],
+    ),
+    (
+        "Open hat part",
+        "..x...x...x...x.",
+        &[],
+        &[("4", 4, 4), ("4", 8, 3), ("4", 12, 4), ("4", 16, 3)],
+    ),
+    (
+        "Snare part",
+        "........x.......",
+        &[],
+        &[("5", 4, 4), ("5", 8, 3), ("5", 12, 4), ("5", 16, 3)],
+    ),
+    (
+        "Pattern 2 · Drums fill",
+        "x..x..x...x.x...",
+        &[],
+        &[("1", 11, 1), ("5", 11, 1)],
+    ),
+    (
+        "Hats A",
+        "x.x.x.x.x.x.x.x.",
+        &[],
+        &[("3", 4, 2), ("3", 8, 2), ("3", 12, 2), ("3", 16, 2)],
+    ),
+    (
+        "Hats roll",
+        "xoxoxxxoxoxoxxxx",
+        &[],
+        &[("3", 6, 2), ("3", 10, 2), ("3", 14, 2)],
+    ),
+    (
+        "Perc",
+        "..o...x...o..x..",
+        &[],
+        &[("6", 8, 4), ("6", 16, 3)],
+    ),
+    (
+        "808 main",
+        "",
+        &[36, 36, 0, 36, 39, 0, 36, 34, 36, 36, 0, 41, 39, 0, 36, 34],
+        &[("7", 4, 4), ("7", 12, 4), ("7", 16, 3)],
+    ),
+    (
+        "808 bounce",
+        "",
+        &[36, 0, 36, 43, 0, 36, 41, 0, 39, 36, 0, 34, 36, 0, 43, 41],
+        &[("7", 8, 4)],
+    ),
+    (
+        "Counter melody",
+        "",
+        &[72, 75, 77, 0, 79, 77, 75, 0, 72, 70, 72, 0, 75, 77, 0, 0],
+        &[("8", 8, 4), ("8", 16, 3)],
+    ),
+];
+
+const DEMO_SENDS: &[(&str, &str, f32)] = &[
+    ("8", "R1", -12.0),
+    ("8", "R2", -18.0),
+    ("9", "R1", -9.0),
+    ("10", "R1", -10.0),
+    ("10", "R2", -14.0),
+];
 
 /// The place in the demo of a track the demo made, by its id. The master is not found this way: its id is the
 /// session's.
@@ -356,19 +612,34 @@ fn demo_look(&(number, name, kind, colour, group, _, level, separation, flags): 
     }
 }
 
-/// The look of a track the demo does not know: its kind from the session, a number of its own, a colour in turn,
-/// the knobs in the middle and a quiet meter.
-fn plain_look(project: &Value, id: &str, count: usize) -> Look {
-    let kind = match project["tracks"][id]["kind"].as_str() {
+fn kind_of(project: &Value, id: &str) -> Kind {
+    match project["tracks"][id]["kind"].as_str() {
         Some("instrument") => Kind::Instrument,
         Some("audio") => Kind::Audio,
         Some("master") => Kind::Master,
         _ => Kind::Bus,
+    }
+}
+
+/// The look of a track of a real project: its kind from the session, a number as the mockup writes it (`M` for the
+/// master, `B1`.. for buses, `1`.. for the rest, counted in the mixer's order), a colour in turn, the knobs in the
+/// middle and an empty meter: nothing the session did not say.
+fn plain_look(kind: Kind, count: usize) -> Look {
+    let (number, colour) = match kind {
+        Kind::Master => ("M".to_owned(), "amber"),
+        Kind::Bus | Kind::Return => (
+            format!("B{count}"),
+            PLAIN_COLOURS[(count + 3) % PLAIN_COLOURS.len()],
+        ),
+        Kind::Instrument | Kind::Audio => (
+            count.to_string(),
+            PLAIN_COLOURS[(count - 1) % PLAIN_COLOURS.len()],
+        ),
     };
     Look {
-        number: format!("N{count}"),
+        number,
         kind,
-        colour: PLAIN_COLOURS[(count - 1) % PLAIN_COLOURS.len()],
+        colour,
         group: None,
         pan: 0.5,
         separation: 0.0,
@@ -390,11 +661,31 @@ impl Mixer {
     /// that plays nothing. The project is then saved and opened again, so that Undo reaches only what is done
     /// after it, and never the demo's own setup.
     pub fn demo() -> Self {
+        Self::demo_with(true)
+    }
+
+    /// The demo's tracks, routing and plug-ins without its patterns and clips: an empty timeline.
+    pub fn demo_without_clips() -> Self {
+        Self::demo_with(false)
+    }
+
+    fn demo_with(clips: bool) -> Self {
         let mut desk = Desk::new();
-        seed(&mut desk);
+        seed_with(&mut desk, clips);
         desk.begin_here()
             .expect("the session saves the demo and opens it again");
-        Self::attach(desk).expect("the session reports the project it just made")
+        let mut mixer = Self::attach(desk).expect("the session reports the project it just made");
+        mixer.demo = true;
+        let project = mixer.project.clone();
+        mixer
+            .rebuild(&project)
+            .expect("the session reports the project it just made");
+        mixer.selected = mixer
+            .strips
+            .iter()
+            .position(|strip| demo_of(&strip.id).is_some_and(|demo| demo.8.contains('x')))
+            .unwrap_or(0);
+        mixer
     }
 
     /// The mixer of whatever project the desk's session holds: a strip for each of its tracks, in the shell's own
@@ -411,14 +702,11 @@ impl Mixer {
             project: Value::Null,
             told: None,
             brush: None,
+            demo: false,
+            acted: false,
         };
         let project = mixer.desk.snapshot()?;
         mixer.apply(&project)?;
-        mixer.selected = mixer
-            .strips
-            .iter()
-            .position(|strip| demo_of(&strip.id).is_some_and(|demo| demo.8.contains('x')))
-            .unwrap_or(0);
         Ok(mixer)
     }
 
@@ -474,7 +762,17 @@ impl Mixer {
     /// What the bar over the strips says of the selected strip, as the mockup's bar does.
     pub fn title(&self) -> String {
         let chosen = &self.strips[self.selected];
-        format!("Mixer · {} {}", chosen.look.number, chosen.held.name)
+        format!("{} {}", chosen.look.number, chosen.held.name)
+    }
+
+    /// Whether this is the mockup's demo project, whose look is made up.
+    pub fn is_demo(&self) -> bool {
+        self.demo
+    }
+
+    /// A strip by its track id.
+    pub fn strip_of(&self, id: &str) -> Option<&Strip> {
+        self.strips.iter().find(|strip| strip.id == id)
     }
 
     /// The session's answer to the last change, in words for the bar, or what a press on a control the engine
@@ -482,6 +780,9 @@ impl Mixer {
     pub fn status(&self) -> String {
         if let Some(told) = &self.told {
             return told.clone();
+        }
+        if !self.acted && self.refused.is_none() {
+            return String::new();
         }
         self.refused.as_ref().map_or_else(
             || "The session applied the last change".to_owned(),
@@ -573,6 +874,11 @@ impl Mixer {
         self.act("transport.play", json!({}))
     }
 
+    /// Starts recording on the armed tracks.
+    pub fn record(&mut self) -> Result<(), Refusal> {
+        self.act("transport.record", json!({}))
+    }
+
     pub fn stop(&mut self) -> Result<(), Refusal> {
         self.act("transport.stop", json!({}))
     }
@@ -581,18 +887,23 @@ impl Mixer {
         self.act("transport.seek", json!({"tick": tick}))
     }
 
-    /// Places a pattern on a track at a tick: the brush, the pattern last placed or made, or a new pattern one bar of
-    /// the opening meter long, with a hit on each beat, if the project has none yet. The hits are steps (sixteenths):
-    /// in a meter of 32nds every step is hit, and the beats between steps are not. A new pattern and its clip go in one transaction,
-    /// so a refused clip leaves no pattern behind and Undo takes both back.
+    /// The pattern a press on an empty bar places: the one last placed or made, else the session's last by id.
+    pub fn brush(&self) -> Option<String> {
+        let patterns = self.project["patterns"].as_object();
+        self.brush
+            .clone()
+            .filter(|id| patterns.is_some_and(|patterns| patterns.contains_key(id)))
+            .or_else(|| patterns.and_then(|patterns| patterns.keys().next_back().cloned()))
+    }
+
+    /// Places a pattern on a track at a tick: the brush, the pattern last placed or made, or a new empty pattern one
+    /// bar of the opening meter long if the project has none yet. The shell writes no steps of its own into it: what
+    /// plays is what the user puts in it. A new pattern and its clip go in one transaction, so a refused clip leaves
+    /// no pattern behind and Undo takes both back.
     pub fn place(&mut self, index: usize, tick: u64) -> Result<(), Refusal> {
         let track = self.id(index)?.to_owned();
         let patterns = self.project["patterns"].as_object();
-        let brush = self
-            .brush
-            .clone()
-            .filter(|id| patterns.is_some_and(|patterns| patterns.contains_key(id)))
-            .or_else(|| patterns.and_then(|patterns| patterns.keys().next_back().cloned()));
+        let brush = self.brush();
         let clip = |pattern: &str| json!({"clipId": new_id(), "trackId": track, "patternId": pattern, "startTick": tick});
         if let Some(pattern) = brush {
             let args = clip(&pattern);
@@ -614,15 +925,6 @@ impl Mixer {
         let bar = beats * beat_ticks;
         let step = u64::from(TICKS_PER_BEAT / 4);
         let steps = bar.div_ceil(step).clamp(1, u64::from(MAX_PATTERN_STEPS));
-        let hits: Vec<u8> = (0..steps)
-            .map(|index| {
-                if index * step % beat_ticks == 0 {
-                    100
-                } else {
-                    0
-                }
-            })
-            .collect();
         let mut placed = clip(&pattern);
         if steps * step != bar {
             placed["lengthTicks"] = json!(bar.min(steps * step));
@@ -632,15 +934,64 @@ impl Mixer {
                 "pattern.create",
                 json!({"patternId": pattern, "name": format!("Pattern {}", count + 1), "lengthSteps": steps}),
             ),
-            (
-                "pattern.setSteps",
-                json!({"patternId": pattern, "steps": hits}),
-            ),
             ("clip.place", placed),
         ];
         self.act_together("shell-place", &edits)?;
         self.brush = Some(pattern);
         Ok(())
+    }
+
+    /// Sends one edit of the channel rack or the piano roll (a pattern or note command). Like every change, it shows
+    /// only once the session has applied it, and a refusal goes to the bar.
+    pub fn edit(&mut self, command: &str, args: Value) -> Result<(), Refusal> {
+        self.act(command, args)
+    }
+
+    /// As [`Mixer::edit`], for edits the session applies all together, as one step for undo, or not at all.
+    pub fn edit_together(&mut self, label: &str, edits: &[(&str, Value)]) -> Result<(), Refusal> {
+        self.act_together(label, edits)
+    }
+
+    /// As [`Mixer::edit`], for an edit that replaces a whole list (a pattern's steps) as the mixer last read it:
+    /// the session applies it only if nothing has changed since. If something has, the project is read again,
+    /// so that the next press works on what the session holds, and the refusal says so.
+    pub fn replace(&mut self, command: &str, args: Value) -> Result<(), Refusal> {
+        self.told = None;
+        let answer = match self.seen {
+            Some(seen) => self.desk.send_expecting(command, args, seen),
+            None => self.desk.send(command, args),
+        };
+        self.take_fresh(answer)
+    }
+
+    /// As [`Mixer::replace`], for edits the session applies all together or not at all.
+    pub fn replace_together(
+        &mut self,
+        label: &str,
+        edits: &[(&str, Value)],
+    ) -> Result<(), Refusal> {
+        self.told = None;
+        let answer = match self.seen {
+            Some(seen) => self.desk.send_together_expecting(label, edits, seen),
+            None => self.desk.send_together(label, edits),
+        };
+        self.take_fresh(answer)
+    }
+
+    fn take_fresh(&mut self, answer: Response) -> Result<(), Refusal> {
+        let stale = answer
+            .error
+            .as_ref()
+            .is_some_and(|error| error.code == ErrorCode::RevisionConflict);
+        let taken = self.take(answer);
+        if stale {
+            self.read()?;
+            self.refused = Some(
+                "The project changed elsewhere first; it is shown afresh, so press again"
+                    .to_owned(),
+            );
+        }
+        taken
     }
 
     /// Takes back the last step, as the session counts steps.
@@ -674,6 +1025,7 @@ impl Mixer {
 
     fn act(&mut self, command: &str, args: Value) -> Result<(), Refusal> {
         self.told = None;
+        self.acted = true;
         let answer = self.desk.send(command, args);
         self.take(answer)
     }
@@ -681,6 +1033,7 @@ impl Mixer {
     /// As [`Mixer::act`], for edits the session applies all together or not at all.
     fn act_together(&mut self, label: &str, edits: &[(&str, Value)]) -> Result<(), Refusal> {
         self.told = None;
+        self.acted = true;
         let answer = self.desk.send_together(label, edits);
         self.take(answer)
     }
@@ -770,15 +1123,37 @@ impl Mixer {
             (place, id.clone())
         });
         let chosen = self.strips.get(self.selected).map(|strip| strip.id.clone());
-        let mut plain = 0;
+        let (mut buses, mut tracks) = (0, 0);
         let mut strips = Vec::with_capacity(ids.len());
         for id in ids {
             let held = held(project, &id)?;
-            let look = match demo_of(&id).or(if id == master { Some(&DEMO[0]) } else { None }) {
+            let demo = if !self.demo {
+                None
+            } else if id == master {
+                Some(&DEMO[0])
+            } else {
+                demo_of(&id)
+            };
+            let look = match demo {
                 Some(demo) => demo_look(demo),
                 None => {
-                    plain += 1;
-                    plain_look(project, &id, plain)
+                    let kind = if id == master {
+                        Kind::Master
+                    } else {
+                        kind_of(project, &id)
+                    };
+                    let count = match kind {
+                        Kind::Master => 0,
+                        Kind::Bus | Kind::Return => {
+                            buses += 1;
+                            buses
+                        }
+                        Kind::Instrument | Kind::Audio => {
+                            tracks += 1;
+                            tracks
+                        }
+                    };
+                    plain_look(kind, count)
                 }
             };
             strips.push(Strip { id, held, look });
@@ -829,6 +1204,9 @@ fn held(project: &Value, id: &str) -> Result<Held, Refusal> {
             gain_db: gain_db as f32,
             armed,
             muted: track["muted"].as_bool().unwrap_or(false),
+            inserts: inserts(track),
+            sends: sends(project, id),
+            output: output(project, id),
         }),
         _ => Err(Error {
             code: ErrorCode::NotFound,
@@ -836,6 +1214,73 @@ fn held(project: &Value, id: &str) -> Result<Held, Refusal> {
             cycle_path: Vec::new(),
         }),
     }
+}
+
+/// A track's plug-ins in the order of its chain, as `project.get` reports them.
+fn inserts(track: &Value) -> Vec<Insert> {
+    let effects = &track["effects"];
+    track["effectChain"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|instance| {
+            let effect = &effects[instance];
+            let plugin = effect["pluginId"].as_str().unwrap_or(instance);
+            Insert {
+                instance: instance.to_owned(),
+                name: plugin_name(plugin),
+                bypassed: effect["bypass"].as_bool().unwrap_or(false),
+            }
+        })
+        .collect()
+}
+
+/// A plug-in's name from its id, which is all the project holds of it: the part after the last `/`, `:` or `#`,
+/// such as `Compressor` for `lv2:urn:example#Compressor`.
+pub fn plugin_name(plugin: &str) -> String {
+    let tail = plugin
+        .rsplit(['/', ':', '#'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(plugin);
+    tail.to_owned()
+}
+
+/// The sends out of a track, in the order of the buses they go to.
+fn sends(project: &Value, id: &str) -> Vec<Send> {
+    let mut out: Vec<Send> = project["sends"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, send)| send["sourceTrackId"].as_str() == Some(id))
+        .map(|(send_id, send)| Send {
+            id: send_id.clone(),
+            target: send["targetBusId"].as_str().unwrap_or_default().to_owned(),
+            post: send["tap"].as_str() != Some("preFader"),
+            gain_db: send["gainDb"].as_f64().unwrap_or(0.0) as f32,
+        })
+        .collect();
+    out.sort_by(|a, b| (&a.target, &a.id).cmp(&(&b.target, &b.id)));
+    out
+}
+
+/// Where a track plays into: the destination of a route out of it, or the master, as the session sums it.
+fn output(project: &Value, id: &str) -> Option<String> {
+    let master = project["masterTrackId"].as_str()?;
+    if id == master {
+        return None;
+    }
+    let routed = project["routes"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(_, route)| route)
+        .filter(|route| {
+            route["source"]["kind"].as_str() == Some("track")
+                && route["source"]["trackId"].as_str() == Some(id)
+        })
+        .find_map(|route| route["destination"]["trackId"].as_str());
+    Some(routed.unwrap_or(master).to_owned())
 }
 
 #[cfg(test)]
@@ -898,7 +1343,7 @@ mod tests {
 
     #[test]
     fn a_new_pattern_and_its_clip_are_one_step_and_a_refused_clip_leaves_nothing() {
-        let mut mixer = Mixer::demo();
+        let mut mixer = Mixer::demo_without_clips();
         let kick = 2;
         assert_eq!(patterns_and_clips(&mixer), (0, 0));
         // Past the end of the timeline: the clip is refused, and the pattern made for it with it.
@@ -948,7 +1393,7 @@ mod tests {
     #[test]
     fn a_press_in_three_four_places_the_clip_where_the_bar_is_drawn() {
         use crate::playlist::{Arrangement, BAR_WIDTH, HEAD, ROW, RULER, Spot, View};
-        let mut mixer = Mixer::demo();
+        let mut mixer = Mixer::demo_without_clips();
         mixer
             .act(
                 "tempoMap.set",
@@ -977,7 +1422,7 @@ mod tests {
             .collect();
         assert_eq!(starts, [json!(2880)]);
         assert_eq!(Arrangement::of(&mixer).blocks[0].start, 2880);
-        // The starter beat is one bar of 3/4, three hits in twelve steps, so the bars beside it stay free.
+        // The new pattern is one empty bar of 3/4, twelve steps, so the bars beside it stay free.
         let pattern = mixer.project()["patterns"]
             .as_object()
             .unwrap()
@@ -991,7 +1436,7 @@ mod tests {
             .iter()
             .map(|v| v.as_u64().unwrap())
             .collect();
-        assert_eq!(hits, [100, 0, 0, 0, 100, 0, 0, 0, 100, 0, 0, 0]);
+        assert_eq!(hits, [0; 12]);
         mixer.place(strip, 0).unwrap();
         mixer.place(strip, 2 * 2880).unwrap();
         assert_eq!(mixer.project()["clips"].as_object().unwrap().len(), 3);
@@ -1016,6 +1461,7 @@ mod tests {
     #[test]
     fn a_change_the_session_applies_is_shown_and_is_what_the_session_holds() {
         let mut mixer = Mixer::demo();
+        let before = mixer.strips()[2].held.clone();
         mixer.set_gain_db(2, -3.5, None).unwrap();
         mixer.toggle_arm(2).unwrap();
         assert_eq!(
@@ -1024,11 +1470,72 @@ mod tests {
                 name: "Kick".to_owned(),
                 gain_db: -3.5,
                 armed: true,
-                muted: false
+                ..before
             }
         );
+        // Kick plays into the Drums bus through its routes, and has its EQ.
+        assert_eq!(
+            mixer.strips()[2].held.output.as_deref(),
+            Some(mixer.strips()[1].id.as_str())
+        );
+        assert_eq!(mixer.strips()[2].held.inserts[0].name, "EQ");
         assert_eq!(shown(&mixer), mixer.reported().unwrap());
         assert_eq!(mixer.refused(), None);
+    }
+
+    #[test]
+    fn a_real_project_shows_only_what_the_session_holds() {
+        let mut desk = Desk::new();
+        let (bus, track) = (new_id(), new_id());
+        for (command, args) in [
+            ("bus.create", json!({"trackId": bus, "name": "Verb"})),
+            (
+                "track.create",
+                json!({"trackId": track, "name": "Keys", "kind": "audio"}),
+            ),
+            (
+                "fx.add",
+                json!({"trackId": track, "instanceId": new_id(), "pluginId": "lv2:urn:x#Chorus"}),
+            ),
+            (
+                "send.add",
+                json!({"sendId": new_id(), "sourceTrackId": track, "targetBusId": bus, "tap": "preFader", "gainDb": -12.0}),
+            ),
+        ] {
+            let answer = desk.send(command, args);
+            assert_eq!(
+                answer.status,
+                Status::Applied,
+                "{command}: {:?}",
+                answer.error
+            );
+        }
+        let mixer = Mixer::attach(desk).unwrap();
+        assert!(!mixer.is_demo());
+        assert_eq!(mixer.strips()[0].look.number, "M");
+        // No made-up meter, pan or width: the engine reports none.
+        for strip in mixer.strips() {
+            assert_eq!(strip.look.level, 0.0, "{}", strip.held.name);
+            assert_eq!(strip.look.pan, 0.5);
+            assert_eq!(strip.look.separation, 0.0);
+        }
+        let keys = mixer.strip_of(&track).unwrap();
+        assert_eq!(keys.look.number, "1");
+        assert_eq!(keys.held.inserts.len(), 1);
+        assert_eq!(keys.held.inserts[0].name, "Chorus");
+        assert!(!keys.held.inserts[0].bypassed);
+        assert_eq!(keys.held.sends.len(), 1);
+        assert_eq!(keys.held.sends[0].target, bus);
+        assert!(!keys.held.sends[0].post);
+        assert_eq!(keys.held.sends[0].gain_db, -12.0);
+        assert_eq!(
+            keys.held.output.as_deref(),
+            mixer.project()["masterTrackId"].as_str()
+        );
+        assert_eq!(mixer.strip_of(&bus).unwrap().look.number, "B1");
+        assert_eq!(mixer.strips()[0].held.output, None);
+        // Nothing was asked yet, so the bar says nothing.
+        assert_eq!(mixer.status(), "");
     }
 
     #[test]

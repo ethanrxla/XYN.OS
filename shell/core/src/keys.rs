@@ -151,10 +151,19 @@ impl fmt::Display for Chord {
 }
 
 /// The lines of the XynOS preset (`crates/xyn-input/keymaps/xynos.toml`) whose actions the shell has today. The
-/// preset's other lines (F5 to F9 for the windows, the tool letters, Ctrl+S) wait for those parts of the shell.
+/// preset's other lines (F8 and F9, the other tool letters, Ctrl+S) wait for those parts of the shell.
 pub const XYNOS: &[(&str, &str)] = &[
     ("Space", "view:transport.toggle"),
     ("Ctrl+Z", "route:project.undo"),
+    ("F5", "view:arrange"),
+    ("F6", "view:channel-rack"),
+    ("F7", "view:piano-roll"),
+    ("P", "view:tool.draw"),
+    ("D", "view:tool.delete"),
+    // Not in any preset yet (a gap for the keymap files): the piano roll's selected note.
+    ("Delete", "view:note.delete"),
+    ("Up", "view:note.up"),
+    ("Down", "view:note.down"),
 ];
 
 /// Chords and the actions they do.

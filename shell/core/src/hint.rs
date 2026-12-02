@@ -19,6 +19,8 @@ use crate::keys::Keys;
 use crate::mixer::{Kind, Mixer, Strip, db_text};
 use crate::paint::{Control, Hit};
 use crate::playlist::{Arrangement, Spot, Transport};
+use crate::rack::{self, Pane, Rack};
+use crate::roll::{self, Roll, SNAPS, Sheet, Tool, pitch_name};
 
 /// Which control the pointer is on. Each part of the window adds its own variants.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,6 +31,10 @@ pub enum Over {
     Lane(Spot),
     /// A key or display of the top bars.
     Bar(Button),
+    /// Something in the channel rack.
+    Rack(rack::Spot),
+    /// Something in the piano roll.
+    Roll(roll::Spot),
 }
 
 /// The top bars' keys and displays.
@@ -41,6 +47,8 @@ pub enum Button {
     AddTrack,
     RestartEngine,
     Undo,
+    /// The keys that show the playlist, the channel rack or the piano roll.
+    Pane(Pane),
 }
 
 /// What the hint line says of a control.
@@ -115,12 +123,24 @@ pub struct Now<'a> {
     pub transport: &'a Transport,
     /// Where the playhead is drawn, in ticks.
     pub playhead: f64,
+    pub rack: &'a Rack,
+    pub sheet: &'a Sheet,
+    pub roll: &'a Roll,
 }
 
 /// Keymap target ids of the actions the shell's controls do.
 pub mod action {
     pub const TRANSPORT_TOGGLE: &str = "view:transport.toggle";
     pub const UNDO: &str = "route:project.undo";
+    pub const ARRANGE: &str = "view:arrange";
+    pub const CHANNEL_RACK: &str = "view:channel-rack";
+    pub const PIANO_ROLL: &str = "view:piano-roll";
+    pub const TOOL_DRAW: &str = "view:tool.draw";
+    pub const TOOL_DELETE: &str = "view:tool.delete";
+    /// Not in any preset yet: the XynOS lines bind them for the piano roll.
+    pub const NOTE_DELETE: &str = "view:note.delete";
+    pub const NOTE_UP: &str = "view:note.up";
+    pub const NOTE_DOWN: &str = "view:note.down";
 }
 
 fn kind(strip: &Strip) -> &'static str {
@@ -238,7 +258,199 @@ pub fn describe(over: Over, now: Now<'_>) -> Option<Hint> {
             Button::Undo => Hint::named("Undo")
                 .does("takes back the last change")
                 .action(action::UNDO),
+            Button::Pane(pane) => {
+                let (name, target) = match pane {
+                    Pane::Playlist => ("Playlist", action::ARRANGE),
+                    Pane::Rack => ("Channel rack", action::CHANNEL_RACK),
+                    Pane::Roll => ("Piano roll", action::PIANO_ROLL),
+                };
+                Hint::named(name)
+                    .does("shows it over the mixer")
+                    .action(target)
+            }
         }),
+        Over::Rack(spot) => rack_hint(spot, now, mute),
+        Over::Roll(spot) => roll_hint(spot, now),
+    }
+}
+
+/// The name of a rack row: its track's, or its pattern's for a pattern on no track.
+fn row_name(now: Now<'_>, line: usize) -> Option<String> {
+    let row = now.rack.lines.get(line)?;
+    match (row.strip, &row.pattern) {
+        (Some(index), _) => Some(now.mixer.strips().get(index)?.held.name.clone()),
+        (None, Some(pattern)) => Some(pattern.name.clone()),
+        (None, None) => None,
+    }
+}
+
+fn rack_hint(spot: rack::Spot, now: Now<'_>, mute: impl Fn(usize) -> Option<Hint>) -> Option<Hint> {
+    let strips = now.mixer.strips();
+    match spot {
+        rack::Spot::Light(index) => mute(index),
+        rack::Spot::Pan(index) => Some(
+            Hint::named(format!("{} pan", strips.get(index)?.held.name)).does("no engine call yet"),
+        ),
+        rack::Spot::Level(index) => {
+            let strip = strips.get(index)?;
+            Some(
+                Hint::named(format!("{} volume", strip.held.name))
+                    .value(format!("{} dB", db_text(strip.held.gain_db)))
+                    .does("drag up or down"),
+            )
+        }
+        rack::Spot::Choose(line) => {
+            let row = now.rack.lines.get(line)?;
+            let value = row
+                .pattern
+                .as_ref()
+                .map_or("no pattern yet".to_owned(), |pattern| pattern.name.clone());
+            let does = if now.rack.focus == Some(line) {
+                "click again to open the piano roll"
+            } else {
+                "click to edit it in the piano roll"
+            };
+            Some(
+                Hint::named(row_name(now, line)?)
+                    .value(value)
+                    .does(does)
+                    .action(action::PIANO_ROLL),
+            )
+        }
+        rack::Spot::Step(line, step) => {
+            let row = now.rack.lines.get(line)?;
+            let steps = row.steps();
+            let velocity = *steps.get(step)?;
+            let value = if velocity == 0 {
+                "Off".to_owned()
+            } else {
+                format!("On, velocity {velocity}")
+            };
+            let does = if row.pattern.is_none() {
+                "click to make this track's pattern with this step lit"
+            } else {
+                "click to switch"
+            };
+            Some(
+                Hint::named(format!(
+                    "{} step {} of {}",
+                    row_name(now, line)?,
+                    step + 1,
+                    steps.len()
+                ))
+                .value(value)
+                .does(does),
+            )
+        }
+        rack::Spot::Swing => Some(Hint::named("Swing").does("no engine call yet")),
+        rack::Spot::Add => Some(Hint::named("Add track").does("adds an audio track")),
+    }
+}
+
+/// A place in a pattern as bar.beat.step, counted from 1, in 4/4 sixteenths of the opening meter's bar.
+fn place(tick: u32, bar: u32) -> String {
+    let beat = xyn_protocol::TICKS_PER_BEAT;
+    let step = beat / 4;
+    format!(
+        "{}.{}.{}",
+        tick / bar + 1,
+        (tick % bar) / beat + 1,
+        (tick % beat) / step + 1
+    )
+}
+
+fn roll_hint(spot: roll::Spot, now: Now<'_>) -> Option<Hint> {
+    let notes = now
+        .sheet
+        .pattern
+        .as_ref()
+        .map_or(&[][..], |p| p.notes.as_slice());
+    match spot {
+        roll::Spot::Tool(tool) => {
+            let (name, target) = match tool {
+                Tool::Draw => ("Draw tool", action::TOOL_DRAW),
+                Tool::Delete => ("Delete tool", action::TOOL_DELETE),
+            };
+            Some(
+                Hint::named(name)
+                    .value(if now.roll.tool == tool { "On" } else { "Off" })
+                    .action(target),
+            )
+        }
+        roll::Spot::Snap => Some(
+            Hint::named("Snap")
+                .value(SNAPS[now.roll.snap].0)
+                .does("click for the next"),
+        ),
+        roll::Spot::Note(index, edge) => {
+            let note = notes.get(index)?;
+            let hint = Hint::named(format!("{} note", pitch_name(note.pitch))).value(format!(
+                "at {}, {} ticks, velocity {}",
+                place(note.start, now.sheet.bar),
+                note.length,
+                note.velocity
+            ));
+            Some(match (now.roll.tool, edge) {
+                (Tool::Delete, _) => hint.does("click to delete").action(action::NOTE_DELETE),
+                (Tool::Draw, true) => hint.does("drag to resize"),
+                (Tool::Draw, false) => hint
+                    .does("drag to move, right-click to delete")
+                    .action(action::NOTE_DELETE),
+            })
+        }
+        roll::Spot::Grid(tick, pitch) => {
+            let hint = Hint::named(format!(
+                "{} at {}",
+                pitch_name(pitch),
+                place(tick, now.sheet.bar)
+            ));
+            Some(match now.roll.tool {
+                Tool::Draw if now.sheet.pattern.is_none() => {
+                    hint.does("click to make the pattern with this note")
+                }
+                Tool::Draw => hint.does("click to add a note"),
+                Tool::Delete => hint,
+            })
+        }
+        roll::Spot::Velocity(index, velocity) => {
+            let note = notes.get(index)?;
+            Some(
+                Hint::named(format!("{} note velocity", pitch_name(note.pitch)))
+                    .value(note.velocity.to_string())
+                    .does(format!("click to set {velocity}")),
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod rack_and_roll {
+    use super::*;
+
+    #[test]
+    fn a_step_says_whose_it_is_and_whether_it_is_lit() {
+        let mixer = Mixer::demo_without_clips();
+        let arrangement = Arrangement::of(&mixer);
+        let transport = Transport::of(mixer.project());
+        let rack = Rack::of(&mixer, None);
+        let sheet = Sheet::of(&mixer, &rack);
+        let roll = Roll::default();
+        let now = Now {
+            mixer: &mixer,
+            arrangement: &arrangement,
+            transport: &transport,
+            playhead: 0.0,
+            rack: &rack,
+            sheet: &sheet,
+            roll: &roll,
+        };
+        let step = describe(Over::Rack(rack::Spot::Step(0, 4)), now).unwrap();
+        assert_eq!(step.name, "Kick step 5 of 16");
+        assert_eq!(step.value.as_deref(), Some("Off"));
+        let pane = describe(Over::Bar(Button::Pane(Pane::Roll)), now).unwrap();
+        assert_eq!(pane.action, Some(action::PIANO_ROLL));
+        let grid = describe(Over::Roll(roll::Spot::Grid(3840 + 960, 60)), now).unwrap();
+        assert_eq!(grid.name, "C4 at 2.2.1");
     }
 }
 
@@ -248,14 +460,20 @@ mod tests {
     use crate::keys::Keys;
 
     fn with<T>(act: impl FnOnce(Now<'_>) -> T) -> T {
-        let mixer = Mixer::demo();
+        let mixer = Mixer::demo_without_clips();
         let arrangement = Arrangement::of(&mixer);
         let transport = Transport::of(mixer.project());
+        let rack = Rack::of(&mixer, None);
+        let sheet = Sheet::of(&mixer, &rack);
+        let roll = Roll::default();
         act(Now {
             mixer: &mixer,
             arrangement: &arrangement,
             transport: &transport,
             playhead: 0.0,
+            rack: &rack,
+            sheet: &sheet,
+            roll: &roll,
         })
     }
 

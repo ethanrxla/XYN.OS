@@ -86,10 +86,24 @@ pub enum Sheet {
     Keys,
     FaderCap,
     KnobBody,
+    /// The transport keys: up, down, playing and recording, 34 px cells holding a 28 px key.
+    Buttons,
+    /// The mockups' icons (`design/preview/icons.js`): a 16 px cell per icon, a row per colour.
+    Icons,
+    /// The channel rack's step buttons: off, lit and soft, in the slate group then the bronze one.
+    Steps,
 }
 
 impl Sheet {
-    pub const ALL: [Self; 4] = [Self::Lights, Self::Keys, Self::FaderCap, Self::KnobBody];
+    pub const ALL: [Self; 7] = [
+        Self::Lights,
+        Self::Keys,
+        Self::FaderCap,
+        Self::KnobBody,
+        Self::Buttons,
+        Self::Icons,
+        Self::Steps,
+    ];
 
     /// The sheet as the design ships it: a PNG with straight alpha.
     pub fn png(self) -> &'static [u8] {
@@ -98,6 +112,22 @@ impl Sheet {
             Self::Keys => include_bytes!("../../../design/assets/skin/strip_keys@3x.png"),
             Self::FaderCap => include_bytes!("../../../design/assets/skin/fader_cap@3x.png"),
             Self::KnobBody => include_bytes!("../../../design/assets/skin/knob_body@3x.png"),
+            Self::Buttons => include_bytes!("../../../design/assets/skin/buttons@3x.png"),
+            Self::Icons => include_bytes!("../../../design/assets/skin/icons@3x.png"),
+            Self::Steps => include_bytes!("../../../design/assets/skin/steps@3x.png"),
+        }
+    }
+
+    /// How wide one cell of the sheet is, in its own pixels: a sheet of one picture is one cell.
+    pub fn cell(self) -> u32 {
+        let (wide, high) = self.size();
+        match self {
+            Self::Lights | Self::Keys => high,
+            Self::FaderCap | Self::KnobBody => wide,
+            Self::Buttons => 102,
+            Self::Icons => 48,
+            // steps@3x.json: cells of 20 by 30 at three sheet pixels to one.
+            Self::Steps => 60,
         }
     }
 
@@ -134,8 +164,12 @@ impl Sheet {
 
     /// A part of the sheet (`from`, in its own pixels) as pixels of its own, and its width and height.
     pub fn cut(self, from: &Rect) -> (u32, u32, Vec<u8>) {
+        self.cut_from(&self.pixels(), from)
+    }
+
+    /// As [`Sheet::cut`], from the sheet's pixels decoded once (`Sheet::pixels`), for cutting many cells.
+    pub fn cut_from(self, pixels: &[u8], from: &Rect) -> (u32, u32, Vec<u8>) {
         let (sheet_wide, sheet_high) = self.size();
-        let pixels = self.pixels();
         let (left, top) = (from.x.round() as u32, from.y.round() as u32);
         let wide = (from.w.round() as u32).min(sheet_wide.saturating_sub(left));
         let high = (from.h.round() as u32).min(sheet_high.saturating_sub(top));
@@ -298,6 +332,13 @@ pub struct Design {
     pub bevel_light: Colour,
     pub bevel_dark: Colour,
     pub select: Colour,
+    pub select_fill: Colour,
+    pub ok: Colour,
+    pub grid_bar: Colour,
+    pub grid_beat: Colour,
+    pub grid_sub: Colour,
+    pub grid_lane: Colour,
+    pub grid_bar_alt: Colour,
     pub text: Colour,
     pub text_secondary: Colour,
     pub text_muted: Colour,
@@ -370,6 +411,13 @@ impl Design {
             bevel_light: colour("color.bevel.light"),
             bevel_dark: colour("color.bevel.dark"),
             select: colour("color.select.base"),
+            select_fill: colour("color.select.fill"),
+            ok: colour("color.state.ok"),
+            grid_bar: colour("color.grid.bar"),
+            grid_beat: colour("color.grid.beat"),
+            grid_sub: colour("color.grid.sub"),
+            grid_lane: colour("color.grid.lane"),
+            grid_bar_alt: colour("color.grid.barAlt"),
             text: colour("color.text.primary"),
             text_secondary: colour("color.text.secondary"),
             text_muted: colour("color.text.muted"),
@@ -658,8 +706,8 @@ impl Layout {
         out
     }
 
-    /// The moving parts of the meters. With a clock (seconds) the levels move around the demo's; without one they
-    /// are the demo's own, as the mockup draws them.
+    /// The moving parts of the meters. The engine reports no levels yet, so a real project's meters are empty. In the
+    /// demo, with a clock (seconds) the levels move around the demo's; without one they are the demo's own.
     pub fn meters(&self, mixer: &Mixer, clock: Option<f32>) -> Vec<Shape> {
         let design = Design::get();
         let mut out = Vec::with_capacity(self.columns.len() * 8);
@@ -690,21 +738,17 @@ impl Layout {
 }
 
 /// Whether a strip shows a receive key while `chosen` is selected, and whether the key is lit: it is lit on the
-/// strip the selected track plays into or sends to. (The mockup also draws a send's level beside the key. The
-/// shell leaves that knob out.)
+/// strip the selected track plays into or sends to, as the session reports its routes and sends. (The mockup also
+/// draws a send's level beside the key. The shell leaves that knob out.)
 fn receives(strip: &Strip, chosen: &Strip) -> Option<bool> {
     let takes = matches!(strip.look.kind, Kind::Bus | Kind::Return | Kind::Master);
     if !takes || strip.id == chosen.id || chosen.look.kind == Kind::Master {
         return None;
     }
-    let folder = chosen.look.group.is_some() && chosen.look.kind != Kind::Bus;
-    let plays_into = if folder { "B1" } else { "M" };
-    let sends: &[&str] = match chosen.look.number.as_str() {
-        "8" | "10" => &["R1", "R2"],
-        "9" => &["R1"],
-        _ => &[],
-    };
-    Some(strip.look.number == plays_into || sends.contains(&strip.look.number.as_str()))
+    Some(
+        chosen.held.output.as_deref() == Some(strip.id.as_str())
+            || chosen.held.sends.iter().any(|send| send.target == strip.id),
+    )
 }
 
 struct Pen<'a> {
@@ -914,6 +958,10 @@ impl Pen<'_> {
 
     /// The two bars of a meter and their peak marks: the right bar a little under the left, as the mockup has it.
     fn levels(&mut self, x: f32, bar: f32, step: f32, level: f32) {
+        // No level reported: the wells stay empty, with no peak mark.
+        if level <= 0.0 {
+            return;
+        }
         let (design, rows) = (self.design, *self.rows);
         let foot = rows.travel + design.travel;
         let (amber, hot) = (design.travel * 0.8, design.travel * 0.95);
@@ -1231,9 +1279,10 @@ impl Pen<'_> {
             self.fill(16.0, y, 2.0, 1.0, 0.0, design.text_muted);
         }
         self.meter_wells(19.0, 6.0, 7.0);
+        // The engine reports no levels yet: with none, the reading is a dash, not a made-up number.
         let level = chosen.look.level;
         let peak = if level <= 0.0 {
-            "-∞".to_owned()
+            "—".to_owned()
         } else {
             format!("{:.1}", ((level + 0.06).min(1.0) - 1.0) * 60.0)
         };

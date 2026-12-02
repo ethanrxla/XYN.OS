@@ -37,49 +37,37 @@ use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, LineCap, LineJoin, Path, Stroke, path};
 use iced::widget::text::{LineHeight, Shaping};
-use iced::widget::{Stack, button, column, container, image, row, scrollable, space, text};
+use iced::widget::{Stack, container, image, scrollable};
 use iced::{
-    Background, Border, Color, Element, Event, Font, Length, Point, Radians, Rectangle, Renderer,
-    Size, Subscription, Task, Theme, Vector, alignment, font, keyboard, mouse, window,
+    Background, Color, Element, Event, Font, Length, Point, Radians, Rectangle, Renderer, Size,
+    Subscription, Task, Theme, Vector, alignment, font, keyboard, mouse, window,
 };
+use xyn_shell_core::chrome::{self, Chrome, Facts, Press};
 use xyn_shell_core::desk::Desk;
-use xyn_shell_core::hint::{Button, Line, Now, Over, action, describe};
+use xyn_shell_core::hint::{Line, Now, Over, action, describe};
 use xyn_shell_core::keys::{Chord, Keys};
 use xyn_shell_core::mixer::{Mixer, Refresh};
-use xyn_shell_core::paint::{Anchor, Colour, Control, Design, Face, Hit, Layout, Shape, Sheet};
+use xyn_shell_core::paint::{
+    Anchor, Colour, Control, Design, Face, Hit, Layout, Rect as PaintRect, Shape, Sheet,
+};
 use xyn_shell_core::playlist::{Arrangement, Spot, Transport, View};
+use xyn_shell_core::rack::{Key, Pane, Rack};
+use xyn_shell_core::roll::{Edit, Roll, Sheet as Notes, Tool};
 
-const BAR: f32 = 32.0;
+mod editors;
 
-/// The menu and hint row over the transport bar (docs/design/03-components.md, "Top bar").
-const MENU: f32 = 24.0;
+/// The height of the scroll bar over the foot of the strips.
+const SCROLL: f32 = 6.0;
 
-/// The playlist's height when the window opens, and the least it may be made.
-const PLAYLIST: f32 = 300.0;
-const PLAYLIST_LEAST: f32 = 120.0;
-
-/// The narrowest the window opens, so that the bar's words fit over a project of one or two tracks.
-const NARROWEST: f32 = 720.0;
-
-/// The widest the window opens: a 1280-pixel screen with room to spare. Strips past it are reached by scrolling
-/// (the window can also be made wider).
-const WIDEST: f32 = 1240.0;
-
-/// The height of the scroll bar under the strips.
-const SCROLL: f32 = 10.0;
-
-/// The window's size when it opens, for strips `high` tall: the bar, the playlist and the strips, as wide as the
-/// widest window, since the playlist uses the room.
-fn window_size(high: f32) -> Size {
-    Size::new(WIDEST, MENU + BAR + PLAYLIST + high + SCROLL)
+/// The page's size, which the window opens at (maximized, and the page scaled to fit).
+fn chrome_size() -> Size {
+    Size::new(chrome::WIDTH, chrome::HEIGHT)
 }
 
-/// The smallest the window may be made: the strips whole, so that no arm key or fader is cut off (they are placed
-/// at fixed heights), some of the playlist, and no narrower than the narrowest window. Wider projects scroll
-/// sideways instead.
-fn least_size(high: f32) -> Size {
-    Size::new(NARROWEST, MENU + BAR + PLAYLIST_LEAST + high + SCROLL)
-}
+/// The smallest the window may be made: half the page.
+const LEAST: Size = Size::new(960.0, 540.0);
+
+/// How often the moving parts are drawn while they move.
 const FRAME: Duration = Duration::from_micros(16_667);
 /// How often a shell wired to a control service reads the project again.
 const POLL: Duration = Duration::from_millis(250);
@@ -114,12 +102,26 @@ enum Message {
     Opened(window::Id),
     /// Time to read the control service's project again.
     Poll,
+    /// Starts recording on the armed tracks.
+    Record,
+    /// The window's size changed: the page is scaled to fill it.
+    Resized(Size),
     /// The pointer came onto a control: the hint line names it.
     Hover(Over),
     /// The pointer left a control: the hint line forgets it, if it is still the one named.
     Unhover(Over),
     /// A key was pressed that no widget took: the keymap says what it does.
     Key(Chord),
+    /// Shows the playlist, the channel rack or the piano roll over the mixer.
+    Pane(Pane),
+    /// A rack row's channel button: the piano roll edits its pattern. Pressed again, the piano roll opens.
+    Choose(usize),
+    /// A step of a rack row: (row, step).
+    Step(usize, usize),
+    /// What a press on a control with no engine call did, for the bar.
+    Told(&'static str),
+    /// A press or key in the piano roll.
+    Roll(Edit),
 }
 
 struct Shell {
@@ -129,10 +131,18 @@ struct Shell {
     /// The transport as last read, and when.
     transport: Transport,
     heard: Instant,
-    sprites: HashMap<(Sheet, u32), image::Handle>,
+    sprites: HashMap<(Sheet, u32, u32), image::Handle>,
     /// The part that does not move, cut into layers, and a cache for each layer.
     layers: Vec<Vec<Shape>>,
     caches: Vec<canvas::Cache>,
+    /// The window's frame from the layout mockup, and its layers under and over the playlist, each cached.
+    chrome: Chrome,
+    under: Vec<Vec<Shape>>,
+    over: Vec<Vec<Shape>>,
+    under_caches: Vec<canvas::Cache>,
+    over_caches: Vec<canvas::Cache>,
+    /// How much the 1920 by 1080 page is scaled to fill the window.
+    scale: f32,
     /// The track whose fader is held, and the number of its drag. By id, since a refresh may move its strip.
     held: Option<(String, u64)>,
     /// The mixer's shape the layout was made for.
@@ -150,6 +160,14 @@ struct Shell {
     hovered: Option<Over>,
     /// Which chord does which action: what the shell acts on and the hint line shows.
     keys: Keys,
+    /// What is shown over the mixer.
+    pane: Pane,
+    /// The channel rack and the row the piano roll edits, by its key so that it stays chosen across refreshes.
+    rack: Rack,
+    focus: Option<Key>,
+    /// The piano roll's tool, snap and selection, and what it shows.
+    roll: Roll,
+    sheet: Notes,
 }
 
 impl std::fmt::Debug for Shell {
@@ -195,22 +213,30 @@ impl Shell {
         let arrangement = Arrangement::of(&mixer);
         let transport = Transport::of(mixer.project());
         let shape = mixer.shape();
+        let rack = Rack::of(&mixer, None);
+        let sheet = Notes::of(&mixer, &rack);
         // Every cell of every sheet, cut once. A canvas draws a whole image, so each cell is an image of its own.
         let mut sprites = HashMap::new();
         for sheet in Sheet::ALL {
             let (wide, high) = sheet.size();
-            let side = match sheet {
-                Sheet::Lights | Sheet::Keys => high,
-                Sheet::FaderCap | Sheet::KnobBody => wide,
-            };
-            for left in (0..wide).step_by(side as usize) {
-                let from =
-                    xyn_shell_core::paint::Rect::new(left as f32, 0.0, side as f32, high as f32);
-                let (cut_wide, cut_high, pixels) = sheet.cut(&from);
-                sprites.insert(
-                    (sheet, left),
-                    image::Handle::from_rgba(cut_wide, cut_high, pixels),
-                );
+            let side = sheet.cell();
+            let decoded = sheet.pixels();
+            // The icons are a row per colour; every other sheet is one row of cells as high as the sheet.
+            let row_high = if sheet == Sheet::Icons { side } else { high };
+            for top in (0..high.saturating_sub(row_high - 1).max(1)).step_by(row_high as usize) {
+                for left in (0..wide).step_by(side as usize) {
+                    let from = xyn_shell_core::paint::Rect::new(
+                        left as f32,
+                        top as f32,
+                        side as f32,
+                        row_high as f32,
+                    );
+                    let (cut_wide, cut_high, pixels) = sheet.cut_from(&decoded, &from);
+                    sprites.insert(
+                        (sheet, left, top),
+                        image::Handle::from_rgba(cut_wide, cut_high, pixels),
+                    );
+                }
             }
         }
         let mut shell = Self {
@@ -222,6 +248,12 @@ impl Shell {
             sprites,
             layers: Vec::new(),
             caches: Vec::new(),
+            chrome: Chrome::default(),
+            under: Vec::new(),
+            over: Vec::new(),
+            under_caches: Vec::new(),
+            over_caches: Vec::new(),
+            scale: 1.0,
             held: None,
             shape,
             animate: std::env::var_os("XYN_SHELL_ANIMATE").is_some(),
@@ -232,41 +264,39 @@ impl Shell {
             polled: Cell::new(Instant::now()),
             hovered: None,
             keys: Keys::xynos(),
+            pane: Pane::default(),
+            rack,
+            focus: None,
+            roll: Roll::default(),
+            sheet,
         };
         shell.relayer();
         shell
     }
 
-    /// Sorts the still part into layers again, after the mixer changed. A shape goes one layer above whatever
-    /// lies under it that Iced would draw after it: a shape on a picture or on text, a picture on text.
+    /// Sorts the still part of the strips and the window's frame into layers again, after anything changed.
     fn relayer(&mut self) {
-        let rank = |shape: &Shape| match shape {
-            Shape::Sprite { .. } => 1,
-            Shape::Text { .. } => 2,
-            _ => 0,
-        };
-        let shapes = self.layout.still(&self.mixer);
-        let reaches: Vec<[f32; 4]> = shapes.iter().map(reach).collect();
-        let mut on: Vec<usize> = Vec::with_capacity(shapes.len());
-        for (index, shape) in shapes.iter().enumerate() {
-            let [left, top, right, bottom] = reaches[index];
-            let layer = (0..index)
-                .filter(|&under| {
-                    let [l, t, r, b] = reaches[under];
-                    l < right && left < r && t < bottom && top < b
-                })
-                .map(|under| on[under] + usize::from(rank(&shapes[under]) > rank(shape)))
-                .max()
-                .unwrap_or(0);
-            on.push(layer);
-        }
-        let count = on.iter().max().map_or(0, |top| top + 1);
-        self.layers = vec![Vec::new(); count];
-        for (shape, layer) in shapes.into_iter().zip(on) {
-            self.layers[layer].push(shape);
-        }
-        self.caches.resize_with(count, canvas::Cache::new);
+        self.layers = layered(self.layout.still(&self.mixer));
+        self.caches
+            .resize_with(self.layers.len(), canvas::Cache::new);
         for cache in &self.caches {
+            cache.clear();
+        }
+        self.chrome = chrome::chrome(&Facts {
+            mixer: &self.mixer,
+            arrangement: &self.arrangement,
+            playing: self.transport.playing,
+            recording: self.transport.recording,
+            bpm: f64::from(self.transport.bpm),
+            pane: self.pane,
+        });
+        self.under = layered(std::mem::take(&mut self.chrome.under));
+        self.over = layered(std::mem::take(&mut self.chrome.over));
+        self.under_caches
+            .resize_with(self.under.len(), canvas::Cache::new);
+        self.over_caches
+            .resize_with(self.over.len(), canvas::Cache::new);
+        for cache in self.under_caches.iter().chain(&self.over_caches) {
             cache.clear();
         }
     }
@@ -319,6 +349,12 @@ impl Shell {
             Message::Mute(index) => self.mixer.toggle_mute(index),
             Message::Select(index) => {
                 self.mixer.select(index);
+                // The piano roll follows the selected track.
+                self.focus = self
+                    .mixer
+                    .strips()
+                    .get(index)
+                    .map(|strip| Key::Track(strip.id.clone()));
                 Ok(())
             }
             Message::Unwired(control) => {
@@ -326,7 +362,52 @@ impl Shell {
                 Ok(())
             }
             Message::AddTrack => self.mixer.add_track(),
+            Message::Pane(pane) => {
+                self.pane = pane;
+                Ok(())
+            }
+            Message::Choose(line) => {
+                if self.rack.focus == Some(line) {
+                    self.pane = Pane::Roll;
+                }
+                self.focus = self.rack.key(&self.mixer, line);
+                if let Some(index) = self.rack.lines.get(line).and_then(|row| row.strip) {
+                    self.mixer.select(index);
+                }
+                Ok(())
+            }
+            Message::Step(line, step) => match self.rack.press_step(&mut self.mixer, line, step) {
+                Ok(key) => {
+                    self.focus = key.or(self.focus.take());
+                    Ok(())
+                }
+                Err(refusal) => Err(refusal),
+            },
+            Message::Told(words) => {
+                self.mixer.tell(words);
+                Ok(())
+            }
+            // The keys for the selected note act only while the piano roll is shown.
+            Message::Roll(Edit::Transpose(_) | Edit::RemoveSelected) if self.pane != Pane::Roll => {
+                Ok(())
+            }
+            Message::Roll(edit) => match self.roll.apply(&mut self.mixer, &self.rack, edit) {
+                Ok(Some(key)) => {
+                    self.focus = Some(key);
+                    Ok(())
+                }
+                Ok(None) => Ok(()),
+                Err(refusal) => Err(refusal),
+            },
             Message::Play => self.mixer.play(),
+            Message::Record => self.mixer.record(),
+            Message::Resized(size) => {
+                // The size is in the window's logical pixels at the current scale: the screen's own pixels are
+                // that times the scale, and the page fits them whole.
+                let (wide, high) = (size.width * self.scale, size.height * self.scale);
+                self.scale = (wide / chrome::WIDTH).min(high / chrome::HEIGHT).max(0.25);
+                return Task::none();
+            }
             Message::Stop => self.mixer.stop(),
             Message::Toggle if self.transport.playing => self.mixer.stop(),
             Message::Toggle => self.mixer.play(),
@@ -382,16 +463,26 @@ impl Shell {
     /// the window is asked to fit it.
     fn reshape(&mut self) -> Task<Message> {
         self.arrangement = Arrangement::of(&self.mixer);
-        self.listen();
-        if self.mixer.shape() == self.shape {
-            self.relayer();
-            return Task::none();
+        self.rack = Rack::of(&self.mixer, self.focus.as_ref());
+        self.sheet = Notes::of(&self.mixer, &self.rack);
+        // A selected note that is gone (taken back, or removed elsewhere) is forgotten.
+        let notes = self
+            .sheet
+            .pattern
+            .as_ref()
+            .map_or(&[][..], |p| p.notes.as_slice());
+        if let Some(id) = &self.roll.selected
+            && !notes.iter().any(|note| note.id == *id)
+        {
+            self.roll.selected = None;
         }
-        self.shape = self.mixer.shape();
-        self.layout = Layout::of(&self.mixer);
+        self.listen();
+        if self.mixer.shape() != self.shape {
+            self.shape = self.mixer.shape();
+            self.layout = Layout::of(&self.mixer);
+        }
         self.relayer();
-        let (_, high) = self.layout.size();
-        window::latest().and_then(move |id| window::set_min_size(id, Some(least_size(high))))
+        Task::none()
     }
 
     /// What an action of the keymap does in the shell, by its target id. An action the shell does not have yet
@@ -400,6 +491,14 @@ impl Shell {
         match target {
             action::TRANSPORT_TOGGLE => Some(Message::Toggle),
             action::UNDO => Some(Message::Undo),
+            action::ARRANGE => Some(Message::Pane(Pane::Playlist)),
+            action::CHANNEL_RACK => Some(Message::Pane(Pane::Rack)),
+            action::PIANO_ROLL => Some(Message::Pane(Pane::Roll)),
+            action::TOOL_DRAW => Some(Message::Roll(Edit::Tool(Tool::Draw))),
+            action::TOOL_DELETE => Some(Message::Roll(Edit::Tool(Tool::Delete))),
+            action::NOTE_DELETE => Some(Message::Roll(Edit::RemoveSelected)),
+            action::NOTE_UP => Some(Message::Roll(Edit::Transpose(1))),
+            action::NOTE_DOWN => Some(Message::Roll(Edit::Transpose(-1))),
             _ => None,
         }
     }
@@ -411,6 +510,9 @@ impl Shell {
             arrangement: &self.arrangement,
             transport: &self.transport,
             playhead: self.playhead(),
+            rack: &self.rack,
+            sheet: &self.sheet,
+            roll: &self.roll,
         };
         let hint = describe(self.hovered?, now)?;
         Some(Line::of(&hint, &self.keys))
@@ -430,13 +532,6 @@ impl Shell {
         self.transport.at(self.heard.elapsed().as_secs_f32())
     }
 
-    fn playlist(&self) -> Element<'_, Message> {
-        Canvas::new(Playlist { shell: self })
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    }
-
     fn subscription(&self) -> Subscription<Message> {
         // Keys no widget took go to the keymap (`Shell::act`), which says what each does.
         let keys = keyboard::listen().filter_map(|event| match event {
@@ -445,10 +540,16 @@ impl Shell {
             }
             _ => None,
         });
+        let sizes = window::events().filter_map(|(_, event)| match event {
+            window::Event::Opened { size, .. } | window::Event::Resized(size) => {
+                Some(Message::Resized(size))
+            }
+            _ => None,
+        });
         if self.editor {
-            Subscription::batch([keys, window::open_events().map(Message::Opened)])
+            Subscription::batch([keys, sizes, window::open_events().map(Message::Opened)])
         } else {
-            keys
+            Subscription::batch([keys, sizes])
         }
     }
 
@@ -468,127 +569,89 @@ impl Shell {
         scrollable(stacked.push(part(None)))
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new()
-                    .width(SCROLL - 2.0)
-                    .scroller_width(SCROLL - 2.0)
-                    .spacing(2.0),
+                    .width(SCROLL)
+                    .scroller_width(SCROLL),
             ))
-            .width(Length::Fill)
+            .width(Length::Fixed(chrome::STRIPS.w))
+            .height(Length::Fixed(chrome::STRIPS.h))
             .into()
     }
 
+    /// The window as the layout mockup draws it, on a 1920 by 1080 page scaled to the window: the frame, the
+    /// playlist in its window, and the mixer floating over it with its strips and the selected track's panel.
     fn view(&self) -> Element<'_, Message> {
-        let design = Design::get();
-        let ground = colour(design.raised);
-        let key = |words: String, lit: Option<Colour>, message: Message| {
-            button(text(words).font(face(Face::Label700)).size(12))
-                .padding([3, 10])
-                .on_press(message)
-                .style(move |_, status| button::Style {
-                    background: Some(Background::Color(colour(match lit {
-                        Some(lit) => lit,
-                        None if status == button::Status::Pressed => design.well,
-                        None => design.control,
-                    }))),
-                    text_color: colour(if lit.is_some() {
-                        design.on_accent
-                    } else {
-                        design.text
-                    }),
-                    border: Border {
-                        color: colour(design.border),
-                        width: 1.0,
-                        radius: 3.0.into(),
-                    },
-                    ..button::Style::default()
+        fn place(content: Element<'_, Message>, at: PaintRect) -> Element<'_, Message> {
+            container(content)
+                .padding(iced::Padding {
+                    top: at.y,
+                    left: at.x,
+                    right: 0.0,
+                    bottom: 0.0,
                 })
+                .width(Length::Fixed(at.x + at.w))
+                .height(Length::Fixed(at.y + at.h))
+                .into()
+        }
+        let frame = |part: Part| {
+            Canvas::new(Framed { shell: self, part })
+                .width(Length::Fixed(chrome::WIDTH))
+                .height(Length::Fixed(chrome::HEIGHT))
         };
-        let playing = self.transport.playing;
-        let counter = Transport::counter(
-            self.playhead(),
-            self.arrangement.beats_per_bar,
-            self.arrangement.beat_ticks,
-        );
-        let mut bar = row![
-            hint::hinted(
-                key(
-                    "Play".to_owned(),
-                    playing.then_some(design.play),
-                    Message::Play
-                ),
-                Over::Bar(Button::Play)
-            ),
-            hint::hinted(
-                key("Stop".to_owned(), None, Message::Stop),
-                Over::Bar(Button::Stop)
-            ),
-            hint::hinted(
-                text(counter)
-                    .font(face(Face::Mono600))
-                    .size(15)
-                    .color(colour(design.text)),
-                Over::Bar(Button::Position)
-            ),
-            hint::hinted(
-                text(format!("{:.1} BPM", self.transport.bpm))
-                    .font(face(Face::Mono400))
-                    .size(12)
-                    .color(colour(design.text_secondary)),
-                Over::Bar(Button::Tempo)
-            ),
-            hint::hinted(
-                key("Add track".to_owned(), None, Message::AddTrack),
-                Over::Bar(Button::AddTrack)
-            ),
-            text(self.mixer.title())
-                .font(face(Face::Label600))
-                .size(13)
-                .color(colour(design.text)),
-            space::horizontal(),
-        ]
-        .spacing(10)
-        .align_y(alignment::Vertical::Center);
-        if self.mixer.engine_stopped() {
-            bar = bar.push(hint::hinted(
-                key(
-                    "Restart engine".to_owned(),
-                    Some(design.accent),
-                    Message::RestartEngine,
-                ),
-                Over::Bar(Button::RestartEngine),
+        let mut page = Stack::new();
+        for layer in 0..self.under.len() {
+            page = page.push(frame(Part::Under(layer)));
+        }
+        page = page.push(frame(Part::Counter));
+        // The playlist's window holds the playlist, or the piano roll in its place; the channel rack floats over
+        // the playlist where the mockup has it.
+        let sized = |at: PaintRect| (Length::Fixed(at.w), Length::Fixed(at.h));
+        let (wide, high) = sized(chrome::PLAYLIST);
+        let roll = self.pane == Pane::Roll;
+        let main: Element<'_, Message> = if roll {
+            // The piano roll stops above the mixer window, so that its velocity lane is never under it.
+            let (wide, high) = sized(chrome::ROLL);
+            Canvas::new(editors::Roll { shell: self })
+                .width(wide)
+                .height(high)
+                .into()
+        } else {
+            Canvas::new(Playlist { shell: self })
+                .width(wide)
+                .height(high)
+                .into()
+        };
+        page = page.push(place(
+            main,
+            if roll { chrome::ROLL } else { chrome::PLAYLIST },
+        ));
+        if self.pane == Pane::Rack {
+            let (wide, high) = sized(chrome::RACK);
+            page = page.push(place(
+                Canvas::new(editors::Rack { shell: self })
+                    .width(wide)
+                    .height(high)
+                    .into(),
+                chrome::RACK,
             ));
         }
-        let bar = bar.push(hint::hinted(
-            key("Undo".to_owned(), None, Message::Undo),
-            Over::Bar(Button::Undo),
+        for layer in 0..self.over.len() {
+            page = page.push(frame(Part::Over(layer)));
+        }
+        page = page.push(frame(Part::Presses));
+        page = page.push(place(self.strips(), chrome::STRIPS));
+        // The hint line, in the menu row's sunk display.
+        page = page.push(place(
+            hint::line(self.hint(), self.mixer.status()),
+            chrome::HINT,
         ));
-        // The menu and hint row: the hint line, in the dark. The menus, the audio device and the file name join
-        // it as those parts of the shell come.
-        let menu =
-            row![hint::line(self.hint(), self.mixer.status())].align_y(alignment::Vertical::Center);
-        let dark = colour(design.base);
-        column![
-            container(menu)
-                .padding([0, 8])
-                .height(Length::Fixed(MENU))
-                .width(Length::Fill)
-                .align_y(alignment::Vertical::Center)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(dark)),
-                    ..container::Style::default()
-                }),
-            container(bar)
-                .padding([0, 8])
-                .height(Length::Fixed(BAR))
-                .width(Length::Fill)
-                .align_y(alignment::Vertical::Center)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(ground)),
-                    ..container::Style::default()
-                }),
-            self.playlist(),
-            self.strips(),
-        ]
-        .into()
+        container(page)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(Background::Color(colour(Design::get().chassis))),
+                ..container::Style::default()
+            })
+            .into()
     }
 
     fn paint(&self, frame: &mut Frame, shapes: &[Shape]) {
@@ -610,7 +673,7 @@ impl Shell {
                     }
                 }
                 Shape::Sprite { sheet, from, to } => {
-                    if let Some(cell) = self.sprites.get(&(*sheet, from.x as u32)) {
+                    if let Some(cell) = self.sprites.get(&(*sheet, from.x as u32, from.y as u32)) {
                         frame.draw_image(
                             Rectangle::new(Point::new(to.x, to.y), Size::new(to.w, to.h)),
                             canvas::Image::new(cell.clone()),
@@ -709,6 +772,36 @@ impl Shell {
     }
 }
 
+/// Sorts shapes into layers. Within one layer Iced draws shapes first, then pictures, then text, whatever their
+/// order: a shape goes one layer above whatever lies under it that Iced would draw after it.
+fn layered(shapes: Vec<Shape>) -> Vec<Vec<Shape>> {
+    let rank = |shape: &Shape| match shape {
+        Shape::Sprite { .. } => 1,
+        Shape::Text { .. } => 2,
+        _ => 0,
+    };
+    let reaches: Vec<[f32; 4]> = shapes.iter().map(reach).collect();
+    let mut on: Vec<usize> = Vec::with_capacity(shapes.len());
+    for (index, shape) in shapes.iter().enumerate() {
+        let [left, top, right, bottom] = reaches[index];
+        let layer = (0..index)
+            .filter(|&under| {
+                let [l, t, r, b] = reaches[under];
+                l < right && left < r && t < bottom && top < b
+            })
+            .map(|under| on[under] + usize::from(rank(&shapes[under]) > rank(shape)))
+            .max()
+            .unwrap_or(0);
+        on.push(layer);
+    }
+    let count = on.iter().max().map_or(0, |top| top + 1);
+    let mut layers = vec![Vec::new(); count];
+    for (shape, layer) in shapes.into_iter().zip(on) {
+        layers[layer].push(shape);
+    }
+    layers
+}
+
 fn round(width: f32, ink: Colour) -> Stroke<'static> {
     Stroke::default()
         .with_color(colour(ink))
@@ -739,7 +832,8 @@ fn reach(shape: &Shape) -> [f32; 4] {
                 Sheet::Lights => 3.0,
                 Sheet::Keys => 4.0,
                 Sheet::FaderCap => 5.0,
-                Sheet::KnobBody => 0.0,
+                Sheet::KnobBody | Sheet::Buttons | Sheet::Icons => 0.0,
+                Sheet::Steps => 3.0,
             };
             [
                 to.x + margin,
@@ -922,6 +1016,114 @@ impl canvas::Program<Message> for Strips<'_> {
     }
 }
 
+/// A part of the window's frame (`xyn_shell_core::chrome`).
+#[derive(Debug, Clone, Copy)]
+enum Part {
+    /// A layer of the frame under the playlist.
+    Under(usize),
+    /// The counter's figures, drawn every frame while playing.
+    Counter,
+    /// A layer of the mixer window, over the playlist.
+    Over(usize),
+    /// Draws nothing: takes the presses on the frame, and every press on the mixer window that its strips do not
+    /// take, so that none reaches the playlist under it.
+    Presses,
+}
+
+struct Framed<'a> {
+    shell: &'a Shell,
+    part: Part,
+}
+
+impl canvas::Program<Message> for Framed<'_> {
+    /// What the pointer was last over, for the hint line (`Part::Presses` only).
+    type State = Option<Over>;
+
+    fn update(
+        &self,
+        last: &mut Option<Over>,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        let shell = self.shell;
+        match (self.part, event) {
+            (Part::Presses, Event::Mouse(mouse::Event::CursorMoved { .. })) => {
+                let now = cursor
+                    .position_in(bounds)
+                    .and_then(|at| shell.chrome.over(at.x, at.y))
+                    .map(Over::Bar);
+                hover(last, now)
+            }
+            // The mixer window keeps every other press and the wheel from what lies under it.
+            (
+                Part::Presses,
+                Event::Mouse(
+                    mouse::Event::ButtonPressed(mouse::Button::Right | mouse::Button::Middle)
+                    | mouse::Event::WheelScrolled { .. },
+                ),
+            ) => {
+                let at = cursor.position_in(bounds)?;
+                chrome::MIXER
+                    .holds(at.x, at.y)
+                    .then(canvas::Action::capture)
+            }
+            (Part::Presses, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))) => {
+                let at = cursor.position_in(bounds)?;
+                let message = match shell.chrome.press(at.x, at.y) {
+                    Some(Press::Play) => Message::Play,
+                    Some(Press::Stop) => Message::Stop,
+                    Some(Press::Record) => Message::Record,
+                    Some(Press::RestartEngine) => Message::RestartEngine,
+                    Some(Press::Pane(pane)) => Message::Pane(pane),
+                    Some(Press::Tell(words)) => Message::Told(words),
+                    None if chrome::MIXER.holds(at.x, at.y) => {
+                        return Some(canvas::Action::capture());
+                    }
+                    None => return None,
+                };
+                Some(canvas::Action::publish(message).and_capture())
+            }
+            (Part::Counter, Event::Window(window::Event::RedrawRequested(now)))
+                if shell.transport.playing =>
+            {
+                Some(canvas::Action::request_redraw_at(*now + FRAME))
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        _state: &Option<Over>,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let shell = self.shell;
+        let (cache, shapes) = match self.part {
+            Part::Under(layer) => (&shell.under_caches[layer], &shell.under[layer]),
+            Part::Over(layer) => (&shell.over_caches[layer], &shell.over[layer]),
+            Part::Presses => return Vec::new(),
+            Part::Counter => {
+                let mut frame = Frame::new(renderer, bounds.size());
+                let words = Transport::clock(
+                    shell.playhead(),
+                    shell.arrangement.beats_per_bar,
+                    shell.arrangement.beat_ticks,
+                );
+                shell.paint(&mut frame, &[chrome::counter(&words)]);
+                return vec![frame.into_geometry()];
+            }
+        };
+        if shell.uncached {
+            cache.clear();
+        }
+        vec![cache.draw(renderer, bounds.size(), |frame| shell.paint(frame, shapes))]
+    }
+}
+
 /// The playlist's canvas. Its own state is how far it is scrolled, and what the pointer was last over.
 #[derive(Debug)]
 struct Playlist<'a> {
@@ -1036,12 +1238,16 @@ impl canvas::Program<Message> for Playlist<'_> {
         let shell = self.shell;
         let view = self.view(*scrolled, bounds);
         let mut frame = Frame::new(renderer, bounds.size());
-        shell.paint(
-            &mut frame,
-            &shell
-                .arrangement
-                .shapes(&shell.mixer, view, shell.playhead()),
-        );
+        // Text is not cut at a canvas's edge on its own: a row half out of the view would write its words over the
+        // mixer below.
+        frame.with_clip(Rectangle::with_size(bounds.size()), |frame| {
+            shell.paint(
+                frame,
+                &shell
+                    .arrangement
+                    .shapes(&shell.mixer, view, shell.playhead()),
+            );
+        });
         vec![frame.into_geometry()]
     }
 }
@@ -1112,7 +1318,6 @@ fn main() -> iced::Result {
             std::process::exit(2);
         }
     };
-    let (_, high) = Layout::of(&mixer).size();
     if let Ok(mut opened) = OPENED.lock() {
         *opened = Some(mixer);
     }
@@ -1120,9 +1325,11 @@ fn main() -> iced::Result {
         .title("XynOS")
         .theme(|_: &Shell| theme())
         .subscription(Shell::subscription)
+        .scale_factor(|shell: &Shell| shell.scale)
         .window(window::Settings {
-            size: window_size(high),
-            min_size: Some(least_size(high)),
+            size: chrome_size(),
+            min_size: Some(LEAST),
+            maximized: true,
             resizable: true,
             ..window::Settings::default()
         });
@@ -1137,7 +1344,8 @@ mod tests {
     use iced_test::Simulator;
     use serde_json::json;
     use xyn_control::unix::LocalListener;
-    use xyn_shell_core::mixer::seed;
+    use xyn_shell_core::hint::Button;
+    use xyn_shell_core::mixer::seed_with;
     use xyn_shell_core::paint::Column;
 
     use super::*;
@@ -1150,7 +1358,7 @@ mod tests {
         let socket = listener.path().to_owned();
         std::thread::spawn(move || {
             let mut desk = Desk::new();
-            seed(&mut desk);
+            seed_with(&mut desk, false);
             desk.begin_here().unwrap();
             panic!("the service stopped: {}", desk.serve(&listener));
         });
@@ -1190,6 +1398,23 @@ mod tests {
             shell.mixer.strips()[4].held.gain_db,
         );
         let _ = shell.update(Message::Grabbed(3, 0.5));
+        // Kick plays into the Drums bus: its routes go first, as the session asks.
+        let routes: Vec<String> = shell.mixer.project()["routes"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, route)| route["source"]["trackId"] == json!(kick))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for route in routes {
+            let gone = Desk::connect(&socket).send("route.disconnect", json!({"routeId": route}));
+            assert_eq!(
+                gone.status,
+                xyn_protocol::Status::Applied,
+                "{:?}",
+                gone.error
+            );
+        }
         let removed = Desk::connect(&socket).send("track.remove", json!({"trackId": kick}));
         assert_eq!(
             removed.status,
@@ -1259,22 +1484,61 @@ mod tests {
     }
 
     #[test]
-    fn the_window_cannot_be_made_shorter_than_its_strips_and_some_playlist() {
-        for high in [400.0, 520.0] {
-            let opened = window_size(high);
-            let least = least_size(high);
-            assert!(least.height <= opened.height, "{high}");
-            assert!(
-                least.height >= MENU + BAR + PLAYLIST_LEAST + high + SCROLL,
-                "the strips fit whole under the bar and some of the playlist"
-            );
-            assert!(least.width <= opened.width, "{high}");
+    fn the_rack_and_the_mixer_keep_presses_from_what_lies_under_them() {
+        let mut shell = Shell::with(Mixer::demo_without_clips());
+        let _ = shell.update(Message::Pane(Pane::Rack));
+        let tracks = shell.mixer.strips().len();
+        let mut sent = Vec::new();
+        for (at, button) in [
+            // The rack's title, over the playlist's rows.
+            (Point::new(545.0, 765.0), mouse::Button::Left),
+            (Point::new(545.0, 765.0), mouse::Button::Right),
+            // The mixer's title bar, over the playlist's lanes.
+            (Point::new(1500.0, 676.0), mouse::Button::Right),
+        ] {
+            let mut ui = Simulator::with_size(settings(), chrome_size(), shell.view());
+            ui.point_at(at);
+            let _ = ui.simulate([
+                Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                Event::Mouse(mouse::Event::ButtonPressed(button)),
+            ]);
+            sent.extend(acts(ui.into_messages().collect()));
         }
+        assert!(sent.is_empty(), "{sent:?}");
+        assert_eq!(shell.mixer.strips().len(), tracks);
+        // The piano roll ends above the mixer window, so none of it is under it.
+        const { assert!(chrome::ROLL.y + chrome::ROLL.h <= chrome::MIXER.y) };
+    }
+
+    #[test]
+    fn the_frame_plays_and_keeps_presses_on_the_mixer_from_the_playlist() {
+        let mut shell = Shell::new();
+        let size = chrome_size();
+        let mut sent = Vec::new();
+        for at in [
+            Point::new(412.0, 43.0),
+            // An empty part of the mixer's title bar, over the playlist's lanes.
+            Point::new(1500.0, 676.0),
+        ] {
+            let mut ui = Simulator::with_size(settings(), size, shell.view());
+            ui.point_at(at);
+            let _ = ui.simulate([
+                Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                press().unwrap(),
+            ]);
+            sent.extend(ui.into_messages());
+        }
+        assert_eq!(acts(sent), [Message::Play]);
+        let _ = shell.update(Message::Play);
+        assert!(shell.transport.playing);
     }
 
     /// Presses the playlist, in a view of the given size, and hands what it published to the shell.
     fn press_playlist(shell: &mut Shell, size: Size, x: f32, y: f32) -> Vec<Message> {
-        let mut ui = Simulator::with_size(settings(), size, shell.playlist());
+        let playlist = Canvas::new(Playlist { shell })
+            .width(Length::Fill)
+            .height(Length::Fill);
+        let mut ui = Simulator::with_size(settings(), size, playlist);
         let at = Point::new(x, y);
         ui.point_at(at);
         let _ = ui.simulate([
@@ -1290,7 +1554,7 @@ mod tests {
 
     #[test]
     fn the_playlist_places_patterns_moves_the_playhead_and_mutes() {
-        use xyn_shell_core::playlist::{BAR_WIDTH, HEAD, ROW, RULER};
+        use xyn_shell_core::playlist::{ARM_AT, BAR_WIDTH, HEAD, KEYS_AT, LIGHT_AT, ROW, RULER};
         let socket = service("playlist");
         let mut shell = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
         let size = Size::new(1200.0, 600.0);
@@ -1316,10 +1580,9 @@ mod tests {
             .map(|block| (block.row, block.start, block.length))
             .collect();
         assert_eq!(blocks, [(kick, 2 * 3840, 3840)]);
-        assert_eq!(
-            shell.arrangement.blocks[0].marks.len(),
-            4,
-            "a beat on each quarter"
+        assert!(
+            shell.arrangement.blocks[0].marks.is_empty(),
+            "a new pattern is empty: the shell writes no steps of its own"
         );
         // The same pattern again, a bar later; a press on the clip itself only selects the track.
         let _ = press_playlist(&mut shell, size, HEAD + 3.5 * BAR_WIDTH, middle);
@@ -1337,7 +1600,9 @@ mod tests {
         assert_eq!(shell.transport.position, 4 * 3840);
         // The light in Kick's header mutes it, in the session.
         assert!(!shell.mixer.strips()[index].held.muted);
-        let sent = press_playlist(&mut shell, size, 34.0, middle + 7.0);
+        let keys = RULER + kick as f32 * ROW + KEYS_AT;
+        let _ = ARM_AT;
+        let sent = press_playlist(&mut shell, size, LIGHT_AT, keys);
         assert_eq!(sent, [Message::Mute(index)]);
         assert!(shell.mixer.strips()[index].held.muted);
         assert!(
@@ -1394,12 +1659,8 @@ mod tests {
         }
         let mut shell = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
         let (wide, high) = shell.layout.size();
-        let window = window_size(high);
-        assert!(
-            wide > WIDEST && window.width == WIDEST,
-            "{wide} wide opens at {}",
-            window.width
-        );
+        let seen = chrome::STRIPS.w;
+        assert!(wide > seen, "{wide} is wider than the mixer window");
         let last = shell.mixer.strips().len() - 1;
         let left = shell
             .layout
@@ -1407,15 +1668,18 @@ mod tests {
             .iter()
             .find_map(|(left, column)| (*column == Column::Strip(last)).then_some(*left))
             .expect("the last strip has a column");
-        assert!(left > window.width, "the last strip starts out of sight");
+        assert!(left > seen, "the last strip starts out of sight");
         assert!(!shell.mixer.strips()[last].held.armed);
-        // Scroll all the way to the right, then press the last strip's arm key where it shows now.
-        let mut ui = Simulator::with_size(
-            settings(),
-            Size::new(window.width, high + SCROLL),
-            shell.strips(),
+        let _ = shell.update(Message::Select(last));
+        let number = shell.mixer.strips()[last].look.number.clone();
+        let panel_says = shell.over.iter().flatten().any(
+            |shape| matches!(shape, Shape::Text { text, .. } if *text == format!("TRACK {number}")),
         );
-        let over = Point::new(window.width / 2.0, high / 2.0);
+        assert!(panel_says, "the selected track's panel names it");
+        // Scroll all the way to the right, then press the last strip's arm key where it shows now.
+        let mut ui = Simulator::with_size(settings(), chrome_size(), shell.view());
+        let (x, y) = (chrome::STRIPS.x, chrome::STRIPS.y);
+        let over = Point::new(x + seen / 2.0, y + high / 2.0);
         ui.point_at(over);
         let _ = ui.simulate([
             Event::Mouse(mouse::Event::CursorMoved { position: over }),
@@ -1426,7 +1690,7 @@ mod tests {
                 },
             }),
         ]);
-        let key = Point::new(left - (wide - window.width) + 9.0, 331.0);
+        let key = Point::new(x + left - (wide - seen) + 9.0, y + 331.0);
         ui.point_at(key);
         let _ = ui.simulate([
             Event::Mouse(mouse::Event::CursorMoved { position: key }),
@@ -1535,6 +1799,37 @@ mod tests {
         assert!((back - -0.72).abs() < 1e-4, "{back}");
     }
 
+    /// The whole window, for a look beside the mockups: `target/shots/window-NAME.png`.
+    fn shoot(shell: &Shell, name: &str) {
+        let mut ui = Simulator::with_size(settings(), chrome_size(), shell.view());
+        let shot = ui.snapshot(&theme()).expect("the window is drawn");
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/shots");
+        let file = folder.join(format!("window-{name}"));
+        for old in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("window-{name}"))
+            {
+                std::fs::remove_file(old.path()).expect("the old picture can be removed");
+            }
+        }
+        assert!(shot.matches_image(file).expect("the picture is written"));
+    }
+
+    #[test]
+    fn the_window_is_drawn_for_the_demo_and_for_a_new_project() {
+        let mut demo = Shell::new();
+        let _ = demo.update(Message::Select(8));
+        shoot(&demo, "demo");
+        let socket = service("window");
+        let mut fresh = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
+        let _ = fresh.update(Message::Poll);
+        let _ = fresh.update(Message::Place(2, 3840));
+        let _ = fresh.update(Message::Place(2, 2 * 3840));
+        shoot(&fresh, "service");
+    }
+
     #[test]
     fn the_hint_line_names_what_the_pointer_is_on_and_follows_its_value() {
         let mut shell = Shell::new();
@@ -1582,10 +1877,10 @@ mod tests {
     #[test]
     fn the_hint_line_shows_the_keymaps_shortcut_and_the_keys_do_what_it_says() {
         let mut shell = Shell::new();
-        let size = window_size(shell.layout.size().1);
-        // The pointer on Play, in the bar under the hint row.
+        let size = chrome_size();
+        // The pointer on Play, in the transport row under the hint line.
         let mut ui = Simulator::with_size(settings(), size, shell.view());
-        let at = Point::new(30.0, MENU + BAR / 2.0);
+        let at = Point::new(412.0, 43.0);
         ui.point_at(at);
         let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: at })]);
         let sent: Vec<Message> = ui.into_messages().collect();
@@ -1681,5 +1976,291 @@ mod tests {
         assert!(shell.frames.get() >= 1);
         // Two layers: the strips, and the marks that lie on their pictures.
         assert_eq!(shell.layers.len(), 2);
+    }
+
+    impl Shell {
+        /// The playlist's canvas alone, filling the view it is given.
+        fn playlist(&self) -> Element<'_, Message> {
+            Canvas::new(Playlist { shell: self })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
+
+        /// What the shown pane draws, alone and filling the view it is given: the playlist, the rack or the roll.
+        fn pane(&self) -> Element<'_, Message> {
+            match self.pane {
+                Pane::Playlist => self.playlist(),
+                Pane::Rack => Canvas::new(editors::Rack { shell: self })
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+                Pane::Roll => Canvas::new(editors::Roll { shell: self })
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+            }
+        }
+    }
+
+    /// Presses in the pane, in a view of the given size, at each stop, and hands what it published
+    /// to the shell.
+    fn act_in_pane(
+        shell: &mut Shell,
+        size: Size,
+        stops: &[(f32, f32, Option<Event>)],
+    ) -> Vec<Message> {
+        let mut ui = Simulator::with_size(settings(), size, shell.pane());
+        for (x, y, event) in stops {
+            let at = Point::new(*x, *y);
+            ui.point_at(at);
+            let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+            let _ = ui.simulate(std::iter::once(moved).chain(event.clone()));
+        }
+        let sent: Vec<Message> = ui.into_messages().collect();
+        for message in &sent {
+            let _ = shell.update(*message);
+        }
+        acts(sent)
+    }
+
+    /// The whole window as it looks now, beside the build (`target/shots`), for the record.
+    fn keep_shot(shell: &Shell, name: &str) {
+        let size = chrome_size();
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        let shot = ui.snapshot(&theme()).expect("the window is drawn");
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/shots");
+        for old in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if old.file_name().to_string_lossy().starts_with(name) {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        let _ = shot.matches_image(folder.join(name));
+    }
+
+    fn row_of(shell: &Shell, name: &str) -> usize {
+        shell
+            .rack
+            .lines
+            .iter()
+            .position(|line| {
+                line.strip
+                    .is_some_and(|index| shell.mixer.strips()[index].held.name == name)
+            })
+            .expect("the track has a rack row")
+    }
+
+    #[test]
+    fn f6_shows_the_channel_rack_and_a_press_on_a_step_lights_it_in_the_session() {
+        use xyn_shell_core::rack::{HEADER, LIT, ROW, STEP_PITCH, STEPS_X};
+        let mut shell = Shell::with(Mixer::demo_without_clips());
+        let _ = shell.update(Message::Key(Chord::parse("F6").unwrap()));
+        assert_eq!(shell.pane, Pane::Rack);
+        let size = Size::new(1240.0, 400.0);
+        let kick = row_of(&shell, "Kick");
+        let middle = HEADER + 6.0 + kick as f32 * ROW + ROW / 2.0;
+        let sent = act_in_pane(
+            &mut shell,
+            size,
+            &[(STEPS_X + 4.0 * STEP_PITCH + 5.0, middle, press())],
+        );
+        assert_eq!(sent, [Message::Step(kick, 4)]);
+        let pattern = shell.rack.lines[kick]
+            .pattern
+            .as_ref()
+            .expect("the press made Kick's pattern");
+        assert_eq!(pattern.steps[4], LIT);
+        // The session holds it: the pattern is in the project, on a clip of Kick's.
+        let project = shell.mixer.project();
+        let clip = project["clips"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap();
+        assert_eq!(clip["patternId"], pattern.id.as_str());
+        assert_eq!(
+            clip["trackId"],
+            shell.mixer.strips()[shell.rack.lines[kick].strip.unwrap()]
+                .id
+                .as_str()
+        );
+        // The hint line names the step under the pointer.
+        let sent = act_in_pane(&mut shell, size, &[(STEPS_X + 5.0, middle, None)]);
+        assert!(sent.is_empty());
+        assert_eq!(shell.hint().unwrap().name, "Kick step 1 of 16");
+        // A second press on the chosen row's channel button opens the piano roll on it.
+        let _ = shell.update(Message::Choose(kick));
+        assert_eq!(shell.pane, Pane::Roll);
+        assert!(shell.sheet.title.starts_with("Kick"));
+    }
+
+    #[test]
+    fn the_piano_roll_draws_moves_and_deletes_notes_through_the_session() {
+        use xyn_shell_core::roll::{BEAT, KEY_H, KEYS, RULER, TOOLBAR};
+        let mut shell = Shell::with(Mixer::demo_without_clips());
+        let row = row_of(&shell, "808");
+        let _ = shell.update(Message::Choose(row));
+        let _ = shell.update(Message::Key(Chord::parse("F7").unwrap()));
+        assert_eq!(shell.pane, Pane::Roll);
+        assert!(
+            shell.sheet.pattern.is_none(),
+            "808 has no pattern yet, and none is made up"
+        );
+        let size = Size::new(1240.0, 500.0);
+        // Scrolled so that C4 sits in the middle of the grid (no notes yet).
+        let view = xyn_shell_core::playlist::View {
+            left: 0.0,
+            top: 0.0,
+            width: size.width,
+            height: size.height,
+        };
+        let top = shell
+            .sheet
+            .clamped(View {
+                top: shell.sheet.first_top(view),
+                ..view
+            })
+            .top;
+        let y_of = |pitch: u8| TOOLBAR + RULER + f32::from(127 - pitch) * KEY_H - top + KEY_H / 2.0;
+        let sent = act_in_pane(
+            &mut shell,
+            size,
+            &[
+                (KEYS + BEAT + 3.0, y_of(60), press()),
+                (KEYS + BEAT + 3.0, y_of(60), release()),
+            ],
+        );
+        assert_eq!(
+            sent,
+            [Message::Roll(Edit::Add {
+                tick: 960,
+                pitch: 60
+            })]
+        );
+        let notes = &shell
+            .sheet
+            .pattern
+            .as_ref()
+            .expect("the first note made the pattern")
+            .notes;
+        assert_eq!((notes.len(), notes[0].start, notes[0].pitch), (1, 960, 60));
+        // Dragged a beat right and two keys up, it lands there.
+        let _ = act_in_pane(
+            &mut shell,
+            size,
+            &[
+                (KEYS + BEAT + 3.0, y_of(60), press()),
+                (KEYS + 2.0 * BEAT + 3.0, y_of(62), None),
+                (KEYS + 2.0 * BEAT + 3.0, y_of(62), release()),
+            ],
+        );
+        let note = &shell.sheet.pattern.as_ref().unwrap().notes[0];
+        assert_eq!((note.start, note.pitch), (1920, 62));
+        // Up moves the selected note, Delete removes it, as the keymap says.
+        let _ = shell.update(Message::Key(Chord::parse("Up").unwrap()));
+        assert_eq!(shell.sheet.pattern.as_ref().unwrap().notes[0].pitch, 63);
+        let _ = shell.update(Message::Key(Chord::parse("Delete").unwrap()));
+        assert!(shell.sheet.pattern.as_ref().unwrap().notes.is_empty());
+    }
+
+    #[test]
+    fn the_rack_and_the_roll_are_drawn_from_what_the_session_holds() {
+        // A beat made through the session as a person would make it, then both windows drawn for the record.
+        let mut shell = Shell::with(Mixer::demo_without_clips());
+        for (name, steps) in [
+            ("Kick", &[0, 6, 10][..]),
+            ("Clap", &[4, 12]),
+            ("Hat", &[0, 2, 4, 6, 8, 10, 12, 14]),
+        ] {
+            let row = row_of(&shell, name);
+            for &step in steps {
+                let _ = shell.update(Message::Step(row, step));
+            }
+        }
+        let row = row_of(&shell, "808");
+        let _ = shell.update(Message::Choose(row));
+        for (tick, pitch) in [(0, 41), (1440, 41), (1920, 44), (2880, 39)] {
+            let _ = shell.update(Message::Roll(Edit::Add { tick, pitch }));
+        }
+        assert_eq!(
+            shell.mixer.project()["patterns"].as_object().unwrap().len(),
+            4
+        );
+        let _ = shell.update(Message::Pane(Pane::Rack));
+        keep_shot(&shell, "iced-rack");
+        let _ = shell.update(Message::Pane(Pane::Roll));
+        keep_shot(&shell, "iced-roll");
+    }
+
+    #[test]
+    fn a_step_pressed_on_a_rack_that_is_behind_the_session_does_not_undo_the_newer_edit() {
+        use xyn_shell_core::rack::LIT;
+        let socket = service("stale-steps");
+        let mut shell = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
+        let kick = row_of(&shell, "Kick");
+        let _ = shell.update(Message::Step(kick, 0));
+        let id = shell.rack.lines[kick].pattern.as_ref().unwrap().id.clone();
+        // Someone else lights step 8 before the shell has polled.
+        let mut steps = vec![0u8; 16];
+        steps[0] = LIT;
+        steps[8] = LIT;
+        let other = Desk::connect(&socket)
+            .send("pattern.setSteps", json!({"patternId": id, "steps": steps}));
+        assert_eq!(other.status, xyn_protocol::Status::Applied);
+        // The press is refused, the rack is read afresh, and step 8 is still lit.
+        let _ = shell.update(Message::Step(kick, 4));
+        let held = &shell.rack.lines[kick].pattern.as_ref().unwrap().steps;
+        assert_eq!((held[0], held[4], held[8]), (LIT, 0, LIT));
+        assert!(
+            shell.mixer.status().contains("changed elsewhere"),
+            "{}",
+            shell.mixer.status()
+        );
+        // Pressed again, it applies.
+        let _ = shell.update(Message::Step(kick, 4));
+        assert_eq!(
+            shell.rack.lines[kick].pattern.as_ref().unwrap().steps[4],
+            LIT
+        );
+    }
+
+    #[test]
+    fn a_press_on_a_note_that_does_not_move_only_selects_it() {
+        use xyn_shell_core::roll::{BEAT, KEY_H, KEYS, RULER, TOOLBAR};
+        let mut shell = Shell::with(Mixer::demo_without_clips());
+        let row = row_of(&shell, "808");
+        let _ = shell.update(Message::Choose(row));
+        let _ = shell.update(Message::Pane(Pane::Roll));
+        // Off the snap: with no snap, a note at tick 100.
+        for _ in 0..5 {
+            let _ = shell.update(Message::Roll(Edit::Snap));
+        }
+        let _ = shell.update(Message::Roll(Edit::Add {
+            tick: 100,
+            pitch: 60,
+        }));
+        let size = Size::new(1240.0, 500.0);
+        let view = View {
+            left: 0.0,
+            top: 0.0,
+            width: size.width,
+            height: size.height,
+        };
+        let top = shell
+            .sheet
+            .clamped(View {
+                top: shell.sheet.first_top(view),
+                ..view
+            })
+            .top;
+        let y = TOOLBAR + RULER + 67.0 * KEY_H - top + KEY_H / 2.0;
+        let x = KEYS + 100.0 / 960.0 * BEAT + 2.0;
+        let sent = act_in_pane(&mut shell, size, &[(x, y, press()), (x, y, release())]);
+        assert!(
+            matches!(sent.as_slice(), [Message::Roll(Edit::Select(0))]),
+            "{sent:?}"
+        );
+        assert_eq!(shell.sheet.pattern.as_ref().unwrap().notes[0].start, 100);
     }
 }
