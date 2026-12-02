@@ -1052,6 +1052,25 @@ impl Settings {
     }
 }
 
+/// The zone fields the window sets; the rest of a saved zone is kept as it is.
+const WINDOW_FIELDS: &[&str] = &[
+    "sha256",
+    "root_key",
+    "coarse_semitones",
+    "fine_cents",
+    "trim",
+    "reverse",
+    "gated",
+    "loop_points",
+    "ping_pong",
+    "start_offset",
+    "declick",
+    "envelope",
+    "effects",
+    "modulation",
+    "filter",
+];
+
 /// A sample registered in the project, decoded.
 #[derive(Debug, Clone)]
 pub struct Sample {
@@ -1324,7 +1343,8 @@ pub struct Channel {
     pub asset: Option<String>,
     /// A knob held on a control whose picture is slow to make: the pictures wait for its release.
     pub stale: bool,
-    /// The zone the project holds for the track, as this window last saved or read it.
+    /// The track's whole sampler definition as the project holds it, as this window last saved or read it. The
+    /// window edits its first zone; the other zones, and the fields it has no controls for, are kept.
     pub saved: Option<Value>,
     /// Why the sample could not be loaded, or that the project has none.
     pub problem: Option<String>,
@@ -1352,7 +1372,8 @@ impl Channel {
             problem: None,
             preview: Preview::default(),
         };
-        let held = &mixer.project()["tracks"][track]["sampler"]["zones"][0];
+        let definition = &mixer.project()["tracks"][track]["sampler"];
+        let held = &definition["zones"][0];
         let assets = audio_assets(mixer.project());
         match held["sha256"].as_str() {
             Some(sha) => {
@@ -1369,7 +1390,7 @@ impl Channel {
                 if let Some(sample) = &channel.sample {
                     channel.settings = Settings::from_state(held, sample.frames());
                 }
-                channel.saved = Some(held.clone());
+                channel.saved = Some(definition.clone());
                 channel.refresh();
             }
             None => channel.pick_from(&assets, 0),
@@ -1548,14 +1569,42 @@ impl Channel {
 
     /// The `instrument.set` arguments for the window's sound, when it differs from what was last saved.
     pub fn unsaved(&self) -> Option<Value> {
-        let zone = self.model_zone()?;
-        (self.saved.as_ref() != Some(&zone))
-            .then(|| json!({"trackId": self.track, "sampler": {"zones": [zone]}}))
+        let edited = self.model_zone()?;
+        let mut definition = self
+            .saved
+            .clone()
+            .filter(|held| held["zones"].as_array().is_some_and(|z| !z.is_empty()))
+            .unwrap_or_else(|| json!({"zones": [{}]}));
+        let first = definition["zones"][0].as_object_mut()?;
+        // The first zone keeps what the window has no controls for (key and velocity ranges, gain, pan, choke group,
+        // a one-shot playback when there is no loop); the window's own fields are replaced, absent ones included.
+        let one_shot = self.saved.is_some()
+            && !first.get("gated").is_some_and(|g| g == true)
+            && !self.settings.loop_on;
+        for key in WINDOW_FIELDS {
+            first.remove(*key);
+        }
+        for (key, value) in edited.as_object()? {
+            first.insert(key.clone(), value.clone());
+        }
+        if one_shot {
+            first.remove("gated");
+        }
+        (self.saved.as_ref() != Some(&definition))
+            .then(|| json!({"trackId": self.track, "sampler": definition}))
     }
 
     /// The project took `args` (from [`Channel::unsaved`]).
     pub fn saved(&mut self, args: &Value) {
-        self.saved = Some(args["sampler"]["zones"][0].clone());
+        self.saved = Some(args["sampler"].clone());
+    }
+
+    /// How many zones the track's sampler has; the window shows and edits the first.
+    pub fn zones(&self) -> usize {
+        self.saved
+            .as_ref()
+            .and_then(|held| held["zones"].as_array())
+            .map_or(1, Vec::len)
     }
 
     /// What the hint line says of a part of the window.
@@ -2068,6 +2117,10 @@ impl Channel {
         let note = match (&self.problem, &self.preview.error) {
             (Some(problem), _) => problem.clone(),
             (None, Some(error)) => format!("The sampler refuses these settings: {error}"),
+            (None, None) if self.unsaved().is_none() && self.zones() > 1 => format!(
+                "Saved with the project. This edits the first of the track's {} zones; the others are kept.",
+                self.zones()
+            ),
             (None, None) if self.unsaved().is_none() => {
                 "Saved with the project: the track plays this sound.".to_owned()
             }
@@ -2868,6 +2921,44 @@ mod tests {
         assert!(channel.unsaved().is_none());
         channel.set(Control::Cutoff, 0.5);
         assert!(channel.unsaved().is_some());
+    }
+
+    #[test]
+    fn an_edit_keeps_the_other_zones_and_the_fields_the_window_lacks() {
+        let mut channel = channel();
+        let kick = json!({"sha256": "0".repeat(64), "keys": [36, 36], "velocities": [1, 100],
+            "gain": 0.5, "pan": -0.25, "choke_group": 2, "root_key": 36});
+        let snare = json!({"sha256": "1".repeat(64), "keys": [38, 38]});
+        channel.saved = Some(json!({"zones": [kick, snare.clone()]}));
+        channel.settings =
+            Settings::from_state(&channel.saved.as_ref().unwrap()["zones"][0], 48_000);
+        channel.set(Control::Fine, 12.0);
+        let args = channel.unsaved().expect("the fine tune is new");
+        let zones = args["sampler"]["zones"].as_array().unwrap();
+        assert_eq!(zones.len(), 2);
+        assert_eq!(zones[1], snare);
+        let first = &zones[0];
+        for (key, want) in [
+            ("keys", json!([36, 36])),
+            ("velocities", json!([1, 100])),
+            ("gain", json!(0.5)),
+            ("pan", json!(-0.25)),
+            ("choke_group", json!(2)),
+            ("root_key", json!(36)),
+            ("fine_cents", json!(12.0)),
+        ] {
+            assert_eq!(first[key], want, "{key}");
+        }
+        assert!(
+            first.get("gated").is_none(),
+            "a one-shot zone stays one-shot"
+        );
+        let definition: xyn_protocol::SamplerDefinition =
+            serde_json::from_value(args["sampler"].clone()).unwrap();
+        assert_eq!(definition.validate(), Ok(()));
+        channel.saved(&args);
+        assert!(channel.unsaved().is_none());
+        assert_eq!(channel.zones(), 2);
     }
 
     #[test]
