@@ -1258,7 +1258,14 @@ fn attach(socket: std::path::PathBuf) -> Mixer {
 fn main() -> iced::Result {
     let mut args = std::env::args().skip(1);
     let mixer = match (args.next().as_deref(), args.next(), args.next()) {
-        (Some("--socket"), Some(path), None) => attach(path.into()),
+        (Some("--socket"), Some(path), None) => {
+            // The service's own socket, named on the command line, is still the service Settings restarts.
+            let path = std::path::PathBuf::from(path);
+            if default_socket().is_some_and(|own| own == path) {
+                ON_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            attach(path)
+        }
         (Some("--demo"), None, None) => Mixer::demo(),
         (None, None, None) => match default_socket() {
             Some(socket) => {

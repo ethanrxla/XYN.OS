@@ -539,6 +539,10 @@ fn lv2(bundle: &Path) -> Result<Vec<Plugin>, String> {
     let mut subjects: Vec<(String, bool, bool, Option<String>)> = Vec::new();
     let mut statement = String::new();
     for line in text.lines() {
+        // A comment runs to the end of its line and is not part of any statement.
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
         statement.push_str(line);
         statement.push('\n');
         if !line.trim_end().ends_with('.') {
@@ -912,7 +916,7 @@ mod tests {
         let dir = scratch("plugins");
         put(
             &dir.join("lv2/xyn-delay.lv2/manifest.ttl"),
-            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n<urn:xyn:delay> a lv2:Plugin ;\n    rdfs:seeAlso <delay.ttl> .\n",
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n# The delay, described in delay.ttl\n<urn:xyn:delay> a lv2:Plugin ;\n    rdfs:seeAlso <delay.ttl> .\n",
         );
         put(
             &dir.join("lv2/xyn-delay.lv2/delay.ttl"),
