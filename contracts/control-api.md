@@ -209,8 +209,10 @@ All timeline positions are integer ticks at 960 ticks per quarter note. A step i
 | `pattern.setSteps` | `patternId`, `steps`. Replaces the velocities and sets the pattern length to the array length (1–256). Velocity 0 is a rest, 1–127 is a hit. Changes that would truncate notes or overlap clips are rejected. |
 | `pattern.setNotes` | `patternId`, `notes` (up to 64). Each note has `startTick`, positive `lengthTicks`, MIDI `pitch` (0–127) and `velocity` (1–127). Notes must fit within the pattern. Different pitches may overlap. |
 | `clip.place` | `clipId`, `trackId`, `patternId`, and exactly one of `startTick` or zero-based `bar`. Clips cannot overlap on one track. Adjacent clips are allowed. |
+| `instrument.set` | `trackId`, `sampler` (`null` clears). Replaces an instrument track's whole Xyn Sampler definition: `zones`, 1–128, in priority order. A zone has `asset` (a registered hash), `rootKey` (default 60), inclusive `keyRange` (default `[0,127]`) and `velocityRange` (default `[1,127]`), `mode` (`gated`, the default, or `oneShot`), and optional `gain` (linear), `pan` (-1–1), `coarseSemitones` (±48), `fineCents` (±100), `trim` and `loopPoints` (half-open source frames; loops need `gated`), `reverse`, `chokeGroup` and `envelope` (`attackMs`, `holdMs`, `decayMs`, `sustain` 0–1, `releaseMs`; absent fields keep the sampler's defaults). `NotFound` for an unknown track or unregistered asset, `Unsupported` for a non-instrument track or one whose `pluginId` is not `org.xynos.sampler`. One undo step. |
+| `instrument.setSample` | `trackId`, `asset`. Shortcut for `instrument.set` with one zone over the whole sample (all defaults). XynScript: `instrument.setSample(track, "hash")`. |
 
-Snapshots and checkpoints contain `patterns` and `clips` maps keyed by ID. Clips store canonical `startTick` and refer to the pattern's current length. These edits can be used in a transaction and undone. Removing a track removes its clips while retaining the shared patterns. Playback is outside this model-only change.
+Snapshots and checkpoints contain `patterns` and `clips` maps keyed by ID, and an instrument track's definition as `tracks.<id>.sampler` (schema 15). Clips store canonical `startTick` and refer to the pattern's current length. These edits can be used in a transaction and undone. Removing a track removes its clips while retaining the shared patterns. Playback is outside this model-only change.
 
 ### Transport
 
@@ -788,8 +790,10 @@ loop. `tailUntilSilent` uses the renderer's bounded tail. `sampleRate`
 defaults to 48000 and also accepts 44100 and 96000. Clips with a different
 source rate are refused. The plan preserves source ranges, matching fade
 anchors, gains, mute, bus sends and tempo. For an instrument track with
-pattern clips, give its registered sample hash in `samplerAssets`, keyed
-by track ID. This creates one gated zone at MIDI key 60. Step velocities
+pattern clips, the render plays the track's saved sampler (`instrument.set`).
+`samplerAssets` (track ID to registered sample hash) overrides it for one
+render with one gated zone at MIDI key 60. Pattern clips on an instrument
+track with neither are refused and name `instrument.set`. Step velocities
 trigger that key and note clips retain pitch, velocity and trimmed ticks.
 Offline rendering requires an explicit `bypassPlugins: true` if inserts
 exist. A missing mapping or unsupported audio behavior returns a typed

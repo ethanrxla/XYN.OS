@@ -4,6 +4,7 @@ use serde_json::Value;
 use xyn_protocol::{Command, EngineHealth, EngineStatus, Error, ErrorCode, EventKind};
 
 use super::{EngineControl, MAX_ERROR_MESSAGE_BYTES, Session, bundle, error, indexed_error};
+use crate::project::Project;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -81,7 +82,19 @@ impl<E: EngineControl> Session<E> {
         })
     }
 
-    pub(super) fn apply_engine_transaction(&mut self, commands: &[Command]) -> Result<(), Error> {
+    pub(super) fn apply_engine_transaction(
+        &mut self,
+        commands: &[Command],
+        staged: &Project,
+    ) -> Result<(), Error> {
+        let after = if self.engine.wants_project(commands) {
+            Some(bundle::engine_payload(
+                staged,
+                self.bundle_origin.as_deref(),
+            )?)
+        } else {
+            None
+        };
         let locations = commands
             .iter()
             .enumerate()
@@ -94,12 +107,14 @@ impl<E: EngineControl> Session<E> {
             for location in locations.iter().flatten() {
                 engine.resolve_plugin(location);
             }
-            engine
-                .apply_transaction(commands)
-                .map_err(|(index, err)| match index {
-                    Some(index) => indexed_error(index, err),
-                    None => err,
-                })
+            match &after {
+                Some(project) => engine.apply_transaction_with_project(commands, project),
+                None => engine.apply_transaction(commands),
+            }
+            .map_err(|(index, err)| match index {
+                Some(index) => indexed_error(index, err),
+                None => err,
+            })
         })
     }
 

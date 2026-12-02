@@ -403,6 +403,19 @@ pub fn action(route: &str) -> Option<Action<'_>> {
                 "bar": {"type": "integer", "minimum": 0, "maximum": u32::MAX / (4 * crate::TICKS_PER_BEAT)}}),
             json!(["clipId", "patternId", "trackId"]),
         ),
+        "instrument.set" => (
+            "Set or clear an instrument track's sampler (null clears)",
+            json!({"trackId": id, "sampler": {"oneOf": [{"type": "null"}, {
+                "type": "object", "additionalProperties": false, "required": ["zones"],
+                "properties": {"zones": {"type": "array", "minItems": 1,
+                    "maxItems": crate::MAX_INSTRUMENT_ZONES, "items": instrument_zone()}}}]}}),
+            json!(["trackId", "sampler"]),
+        ),
+        "instrument.setSample" => (
+            "Play one registered sample on every key of an instrument track",
+            json!({"trackId": id, "asset": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}),
+            json!(["trackId", "asset"]),
+        ),
         "transport.play" => ("Start playback", json!({}), json!([])),
         "transport.stop" => ("Stop playback or recording", json!({}), json!([])),
         "transport.record" => ("Start recording on armed tracks", json!({}), json!([])),
@@ -611,6 +624,25 @@ pub fn action(route: &str) -> Option<Action<'_>> {
         arguments: schema,
         scope,
     })
+}
+
+fn instrument_zone() -> Value {
+    let key = json!({"type": "integer", "minimum": 0, "maximum": 127});
+    let range = json!({"type": "array", "items": key, "minItems": 2, "maxItems": 2});
+    let frames = json!({"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2});
+    let ms = json!({"type": "integer", "minimum": 0});
+    json!({"type": "object", "additionalProperties": false, "required": ["asset"], "properties": {
+        "asset": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "rootKey": key, "keyRange": range, "velocityRange": range,
+        "mode": {"enum": ["gated", "oneShot"]},
+        "gain": {"type": "number", "minimum": 0}, "pan": {"type": "number", "minimum": -1, "maximum": 1},
+        "coarseSemitones": {"type": "integer", "minimum": -48, "maximum": 48},
+        "fineCents": {"type": "number", "minimum": -100, "maximum": 100},
+        "trim": frames, "loopPoints": frames, "reverse": {"type": "boolean"},
+        "chokeGroup": {"type": "integer", "minimum": 0, "maximum": 255},
+        "envelope": {"type": "object", "additionalProperties": false, "properties": {
+            "attackMs": ms, "holdMs": ms, "decayMs": ms, "releaseMs": ms,
+            "sustain": {"type": "number", "minimum": 0, "maximum": 1}}}}})
 }
 
 fn fade_schema() -> Value {

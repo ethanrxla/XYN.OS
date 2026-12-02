@@ -172,7 +172,7 @@ fn save_as_copies_assets_and_keeps_missing_plugin_state_on_reopen_and_save() {
     );
     let env = folder.json("Song.xyn/environment.lock.json");
     assert_eq!(env["sampleRate"], 48000);
-    assert_eq!(env["schemaVersion"], 14);
+    assert_eq!(env["schemaVersion"], 15);
     assert_eq!(env["assets"], json!([hash]));
     assert_eq!(
         env["plugins"][0],
@@ -610,7 +610,7 @@ fn root_asset_registration_with_a_legacy_bundle_replays_and_reexports() {
         json!({"path":"Song.xyn"}),
     );
     let saved = folder.json("Song.xyn/project.json");
-    assert_eq!(saved["schemaVersion"], 14);
+    assert_eq!(saved["schemaVersion"], 15);
     assert_eq!(saved["project"]["assets"][&linked]["rootRelative"], true);
     apply(
         &mut resumed,

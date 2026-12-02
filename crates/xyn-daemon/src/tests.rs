@@ -525,7 +525,7 @@ fn schema_twelve_projects_keep_neutral_mixer_defaults() {
     );
     assert_eq!(upgraded.status, Status::Applied);
     let v13: Value = serde_json::from_slice(&fs::read(root.join("Legacy.json")).unwrap()).unwrap();
-    assert_eq!(v13["schemaVersion"], 14);
+    assert_eq!(v13["schemaVersion"], 15);
     assert_eq!(v13["project"], v12["project"]);
 }
 
@@ -741,7 +741,7 @@ fn schema_thirteen_checkpoints_keep_the_post_fader_tap_by_default() {
     apply("upgrade", "project.save", json!({"path":"Legacy.json"}));
     let upgraded: Value =
         serde_json::from_slice(&fs::read(root.join("Legacy.json")).unwrap()).unwrap();
-    assert_eq!(upgraded["schemaVersion"], 14);
+    assert_eq!(upgraded["schemaVersion"], 15);
     assert_eq!(upgraded["project"], legacy["project"]);
 }
 

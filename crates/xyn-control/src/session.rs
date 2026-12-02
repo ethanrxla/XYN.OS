@@ -87,6 +87,29 @@ pub trait EngineControl {
     /// bounded SPSC handoff in `crate::rt` for work that needs the audio callback.
     fn apply(&mut self, command: &Command) -> Result<(), Error>;
 
+    /// Whether this adapter needs the whole project as it will be after `commands` to apply
+    /// them (for example to derive a pattern clip's notes from the model, rather than
+    /// re-implementing note edits). Then the session calls `apply_with_project` or
+    /// `apply_transaction_with_project` instead, at the cost of one project snapshot.
+    fn wants_project(&self, _commands: &[Command]) -> bool {
+        false
+    }
+
+    /// `apply`, with `project` the engine snapshot (as for `restore_project`) of the project
+    /// after the edit. Same contract as `apply`.
+    fn apply_with_project(&mut self, command: &Command, _project: &Value) -> Result<(), Error> {
+        self.apply(command)
+    }
+
+    /// `apply_transaction`, with the snapshot of the project after all the edits.
+    fn apply_transaction_with_project(
+        &mut self,
+        commands: &[Command],
+        _project: &Value,
+    ) -> Result<(), (Option<usize>, Error)> {
+        self.apply_transaction(commands)
+    }
+
     /// Apply all staged edits atomically. On failure the engine is unchanged.
     /// A failed edit is reported with its zero-based command index.
     fn apply_transaction(&mut self, _commands: &[Command]) -> Result<(), (Option<usize>, Error)> {
@@ -892,11 +915,22 @@ impl<E: EngineControl> Session<E> {
         checkpoint::check_history_size(&staged)?;
         let (record, delta) = self.prepare_commands(next, std::slice::from_ref(command))?;
         let location = self.plugin_location_for(command)?;
+        let after = if self.engine.wants_project(std::slice::from_ref(command)) {
+            Some(bundle::engine_payload(
+                &staged,
+                self.bundle_origin.as_deref(),
+            )?)
+        } else {
+            None
+        };
         self.call_engine(|engine| {
             if let Some(location) = &location {
                 engine.resolve_plugin(location);
             }
-            engine.apply(command)
+            match &after {
+                Some(project) => engine.apply_with_project(command, project),
+                None => engine.apply(command),
+            }
         })?;
         let changed = staged.transport_metadata_changed(&self.project);
         self.commit_edit(
@@ -921,7 +955,7 @@ impl<E: EngineControl> Session<E> {
     ) -> Result<Option<Value>, Error> {
         let (staged, commands) = self.stage_transaction(request, transaction, None)?;
         let (record, delta) = self.prepare_commands(next, &commands)?;
-        self.apply_engine_transaction(&commands)?;
+        self.apply_engine_transaction(&commands, &staged)?;
         let changed = staged.transport_metadata_changed(&self.project);
         self.commit_edit(staged, None, &commands);
         let outcome = self.finish_journal(next, record);

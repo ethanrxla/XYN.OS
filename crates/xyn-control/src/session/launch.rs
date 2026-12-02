@@ -185,7 +185,7 @@ impl<E: EngineControl> Session<E> {
         }
         checkpoint::check_history_size(&staged)?;
         let (record, delta) = self.prepare_commands(next, &commands)?;
-        self.apply_engine_transaction(&commands)?;
+        self.apply_engine_transaction(&commands, &staged)?;
         self.commit_edit(staged, None, &commands);
         let outcome = self.finish_journal(next, record);
         self.events.publish(next, EventKind::Model, delta, None);
