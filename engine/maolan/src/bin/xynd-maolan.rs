@@ -4,10 +4,15 @@
 //! local socket `xyn`, `xyn-tui` and `xyn-control-mcp` use, exactly as `xynd` does, and the
 //! session drives a Maolan engine that plays through the chosen ALSA device (PipeWire's by
 //! default). `xynd` stays the silent stand-in: same daemon, `NullEngine`.
+//!
+//! The XynOS Settings window's audio choice, `$XDG_CONFIG_HOME/xyn/audio.json`, overrides the
+//! device flags; if the engine refuses it, the flags are used and the reason is reported in
+//! `$XDG_RUNTIME_DIR/xyn/audio-status.json` (see `xyn_engine_maolan::settings`).
 
 use std::{env, ffi::OsString, io, path::PathBuf, process::ExitCode};
 
 use xyn_daemon::{DaemonConfig, DaemonError, run};
+use xyn_engine_maolan::settings::{AudioSettings, AudioStatus, SETTINGS_FILE, STATUS_FILE};
 use xyn_engine_maolan::{Backend, DeviceConfig, MaolanEngine};
 
 const USAGE: &str = "usage: xynd-maolan [--projects ABSOLUTE-DIR] [--engine-dir ABSOLUTE-DIR] \
@@ -104,6 +109,83 @@ fn engine_dir(chosen: Option<PathBuf>) -> Result<PathBuf, DaemonError> {
     Ok(state.join("xyn/maolan"))
 }
 
+/// `$XDG_CONFIG_HOME/xyn`, where the Settings window keeps its choices.
+fn settings_dir() -> Result<PathBuf, DaemonError> {
+    match env::var_os("XDG_CONFIG_HOME") {
+        Some(dir) => absolute(dir.into(), "XDG_CONFIG_HOME"),
+        None => Ok(home()?.join(".config")),
+    }
+    .map(|dir| dir.join("xyn"))
+}
+
+/// Start the engine on the Settings window's choice if there is one, and on the service's own
+/// device if that choice is refused, so a bad choice never leaves the window with no service to
+/// change it through. Returns the engine, whether the window's choice is the one in use, and why
+/// it was not.
+fn open_engine(
+    flags: &DeviceConfig,
+    engine_dir: &std::path::Path,
+    projects: &std::path::Path,
+) -> Result<(MaolanEngine, DeviceConfig, bool, Option<String>), DaemonError> {
+    let audio_error = |err: xyn_engine_maolan::BackendError| {
+        DaemonError::from(io::Error::other(format!("audio engine: {err}")))
+    };
+    let chosen = settings_dir()
+        .and_then(|dir| AudioSettings::load(&dir.join(SETTINGS_FILE)).map_err(DaemonError::Config));
+    let refused = match chosen {
+        Ok(None) => None,
+        Ok(Some(settings)) => {
+            let device = settings.over(flags);
+            match MaolanEngine::start(device.clone(), engine_dir, projects) {
+                Ok(engine) => return Ok((engine, device, true, None)),
+                Err(err) => Some(format!("{}: {err}", device.device)),
+            }
+        }
+        Err(err) => Some(err.to_string()),
+    };
+    if let Some(why) = &refused {
+        eprintln!(
+            "xynd-maolan: the Settings window's audio choice was not used ({why}); opening {}",
+            flags.device
+        );
+    }
+    let engine = MaolanEngine::start(flags.clone(), engine_dir, projects).map_err(audio_error)?;
+    Ok((engine, flags.clone(), false, refused))
+}
+
+/// Write what the engine opened for the Settings window, and keep its underrun count current
+/// from a thread of its own (once a second, only when it changed).
+fn report(engine: &MaolanEngine, status: AudioStatus, runtime_dir: &std::path::Path) {
+    let path = runtime_dir.join(STATUS_FILE);
+    // The daemon insists its runtime directory is owner-only, so make it that way if this is first.
+    let made =
+        std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)
+            .create(runtime_dir);
+    if let Err(err) = made.and_then(|()| status.write(&path)) {
+        eprintln!("xynd-maolan: cannot write {}: {err}", path.display());
+        return;
+    }
+    let counters = engine.backend().shared_counters();
+    let spawned = std::thread::Builder::new()
+        .name("xyn-audio-status".into())
+        .spawn(move || {
+            let mut status = status;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let underruns = counters.xruns.load(std::sync::atomic::Ordering::Relaxed);
+                if underruns != status.underruns {
+                    status.underruns = underruns;
+                    if status.write(&path).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("xynd-maolan: no underrun count: {err}");
+    }
+}
+
 fn start() -> Result<(), DaemonError> {
     let Some(options) = parse(env::args_os().skip(1))? else {
         return Ok(());
@@ -112,13 +194,21 @@ fn start() -> Result<(), DaemonError> {
     let engine_dir = engine_dir(options.engine_dir)?;
     // Registered asset paths are relative to the project store root.
     std::fs::create_dir_all(&config.projects_root)?;
-    let engine = MaolanEngine::start(options.device.clone(), &engine_dir, &config.projects_root)
-        .map_err(|err| io::Error::other(format!("audio engine: {err}")))?;
+    let (engine, device, from_settings, refused) =
+        open_engine(&options.device, &engine_dir, &config.projects_root)?;
     let info = engine.backend().device();
+    let status = AudioStatus::new(
+        &device,
+        info,
+        engine.backend().midi_inputs(),
+        from_settings,
+        refused,
+    );
+    report(&engine, status, &config.runtime_dir);
     eprintln!(
         "xynd-maolan: {} on {} ({} Hz, {} frames); socket {}, projects {}",
         xyn_engine_maolan::MAOLAN_VERSION,
-        options.device.device,
+        device.device,
         info.sample_rate_hz,
         info.period_frames,
         config.runtime_dir.join("control.sock").display(),

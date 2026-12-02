@@ -22,6 +22,10 @@ pub struct DeviceConfig {
     pub sample_rate_hz: u32,
     pub period_frames: usize,
     pub nperiods: usize,
+    /// Raw MIDI devices (`/dev/snd/midiC1D0`) to open as inputs once the audio device is open.
+    /// One that will not open is reported by `MaolanBackend::midi_inputs` and does not stop the
+    /// engine.
+    pub midi_inputs: Vec<String>,
 }
 
 impl Default for DeviceConfig {
@@ -33,6 +37,7 @@ impl Default for DeviceConfig {
             sample_rate_hz: 48_000,
             period_frames: 1024,
             nperiods: 2,
+            midi_inputs: Vec::new(),
         }
     }
 }

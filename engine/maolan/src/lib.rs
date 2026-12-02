@@ -12,6 +12,7 @@
 mod adapter;
 pub mod backend;
 pub mod maolan;
+pub mod settings;
 mod source;
 mod state;
 
@@ -22,7 +23,7 @@ mod tests;
 
 pub use adapter::Adapter;
 pub use backend::{Backend, BackendError, DeviceConfig, DeviceInfo};
-pub use maolan::{MAOLAN_VERSION, MaolanBackend};
+pub use maolan::{MAOLAN_VERSION, MaolanBackend, MidiInput};
 
 /// The adapter over one in-process Maolan engine.
 pub type MaolanEngine = Adapter<MaolanBackend>;
