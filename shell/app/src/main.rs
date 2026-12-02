@@ -46,7 +46,7 @@ use xyn_shell_core::chrome::{self, Chrome, Facts, Press};
 use xyn_shell_core::desk::Desk;
 use xyn_shell_core::hint::{Line, Now, Over, action, describe};
 use xyn_shell_core::keys::{Chord, Key as KeyName, Keys, scope};
-use xyn_shell_core::mixer::{Mixer, Refresh, db_to_fader};
+use xyn_shell_core::mixer::{Mixer, Refresh, db_to_fader, fader_to_db};
 use xyn_shell_core::paint::{
     Anchor, Colour, Control, Design, Face, Hit, Layout, Rect as PaintRect, Shape, Sheet,
 };
@@ -247,17 +247,18 @@ impl Shell {
         let mut shell = Self::with(opened.unwrap_or_else(Mixer::demo));
         // The windows open where they were left (`~/.config/xyn/windows.json`).
         shell.saved = config_dir().map(|dir| dir.join("windows.json"));
-        // The keys: XynOS's, with the person's own in `keys.json` over them. `keys.default.json` beside it lists
-        // every binding the shell has, to start a `keys.json` from.
+        // The keys: XynOS's, with the person's own in `shell-keys.json` over them (not `keys.json`, which is the
+        // terminal client's, in another form). `shell-keys.default.json` beside it lists every binding the shell
+        // has, to start one from.
         if let Some(dir) = config_dir() {
             let _ = std::fs::create_dir_all(&dir);
-            let _ = std::fs::write(dir.join("keys.default.json"), Keys::xynos().to_json());
-            if let Ok(text) = std::fs::read_to_string(dir.join("keys.json")) {
+            let _ = std::fs::write(dir.join("shell-keys.default.json"), Keys::xynos().to_json());
+            if let Ok(text) = std::fs::read_to_string(dir.join("shell-keys.json")) {
                 let (keys, wrong) = Keys::with_overrides(&text);
                 if !wrong.is_empty() {
                     shell
                         .mixer
-                        .tell(format!("keys.json: left out {}", wrong.join("; ")));
+                        .tell(format!("shell-keys.json: left out {}", wrong.join("; ")));
                 }
                 shell.keys = keys;
             }
@@ -376,12 +377,27 @@ impl Shell {
             Window::Playlist => {
                 let was = self.scrolled.playlist_zoom.get();
                 let zoom = (was * across).clamp(ZOOM.0, ZOOM.1);
+                // From the view as it is shown, which may be scrolled less than was asked once zooming out
+                // made the timeline narrower.
+                let content = chrome::content(window, self.windows.frame(window));
                 let (left, top) = self.scrolled.playlist.get();
+                let shown = |arrangement: &xyn_shell_core::playlist::Arrangement, left: f32| {
+                    View {
+                        left,
+                        top,
+                        width: content.w,
+                        height: content.h,
+                    }
+                    .clamped(arrangement)
+                };
+                self.arrangement.zoom = was;
+                let view = shown(&self.arrangement, left);
                 // The bar under the pointer, then where it lands at the new width.
-                let bars = (x + left - HEAD) / (BAR_WIDTH * was);
-                let left = HEAD + bars * BAR_WIDTH * zoom - x;
+                let bars = (x + view.left - HEAD) / (BAR_WIDTH * was);
+                self.arrangement.zoom = zoom;
+                let view = shown(&self.arrangement, HEAD + bars * BAR_WIDTH * zoom - x);
                 self.scrolled.playlist_zoom.set(zoom);
-                self.scrolled.playlist.set((left.max(0.0), top));
+                self.scrolled.playlist.set((view.left, view.top));
             }
             Window::PianoRoll => {
                 let (was_x, was_y) = self.scrolled.roll_zoom.get();
@@ -586,7 +602,13 @@ impl Shell {
                 let Some(strip) = self.mixer.strips().get(index) else {
                     return Task::none();
                 };
-                let (id, from) = (strip.id.clone(), db_to_fader(strip.held.gain_db));
+                // A level past the fader's travel (set from the terminal) is left alone by a turn further out,
+                // and a turn back brings it to the travel's end.
+                let gain = strip.held.gain_db;
+                if (gain < fader_to_db(0.0) && by < 0.0) || (gain > fader_to_db(1.0) && by > 0.0) {
+                    return Task::none();
+                }
+                let (id, from) = (strip.id.clone(), db_to_fader(gain));
                 let now = Instant::now();
                 let drag = match &self.wheeled {
                     Some((was, drag, at))

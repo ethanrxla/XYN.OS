@@ -265,7 +265,7 @@ impl Keys {
         Ok(())
     }
 
-    /// The XynOS bindings with the person's own over them: `keys.json`, an object of scopes, each an object of
+    /// The XynOS bindings with the person's own over them: `shell-keys.json`, an object of scopes, each an object of
     /// chords and targets, as `{"global": {"F8": "view:browser"}, "playlist": {"Wheel": "view:zoom.x"}}`. A line
     /// that does not read is left out and named in the list returned, so one typo does not lose the rest.
     pub fn with_overrides(json: &str) -> (Self, Vec<String>) {
@@ -273,12 +273,12 @@ impl Keys {
         let mut wrong = Vec::new();
         let read: serde_json::Value = match serde_json::from_str(json) {
             Ok(read) => read,
-            Err(why) => return (keys, vec![format!("keys.json does not read: {why}")]),
+            Err(why) => return (keys, vec![format!("shell-keys.json does not read: {why}")]),
         };
         let Some(scopes) = read.as_object() else {
             return (
                 keys,
-                vec!["keys.json is not an object of scopes".to_owned()],
+                vec!["shell-keys.json is not an object of scopes".to_owned()],
             );
         };
         for (scope, lines) in scopes {
@@ -299,7 +299,7 @@ impl Keys {
         (keys, wrong)
     }
 
-    /// Every binding as `keys.json` writes it, for a person to start their own file from.
+    /// Every binding as `shell-keys.json` writes it, for a person to start their own file from.
     pub fn to_json(&self) -> String {
         let mut out = serde_json::Map::new();
         for scope in scope::ALL {

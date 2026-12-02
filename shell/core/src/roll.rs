@@ -306,16 +306,23 @@ impl Sheet {
             return Some(Spot::Velocity(near, velocity));
         }
         let tick = ((x - KEYS + view.left) / self.beat() * TICKS_PER_BEAT as f32).max(0.0);
-        let pitch =
-            127 - (((y - TOOLBAR - RULER + view.top) / self.key_h()).floor() as i32).clamp(0, 127);
-        let pitch = pitch as u8;
+        // Below the last key, when the keys are zoomed small enough to leave room, is no pitch.
+        let row = ((y - TOOLBAR - RULER + view.top) / self.key_h()).floor() as i32;
+        if !(0..=127).contains(&row) {
+            return None;
+        }
+        let pitch = (127 - row) as u8;
         // The last note drawn is on top, so it is found first.
         for (index, note) in self.notes().iter().enumerate().rev() {
             let from = note.start as f32;
             let to = from + self.shown_width(note.length) / self.beat() * TICKS_PER_BEAT as f32;
             if note.pitch == pitch && tick >= from && tick < to {
-                let right = self.x_of(view, to);
-                return Some(Spot::Note(index, right - x <= EDGE));
+                // A narrow note keeps most of itself for moving: the edge is a third of it at most.
+                let (left, right) = (self.x_of(view, from), self.x_of(view, to));
+                return Some(Spot::Note(
+                    index,
+                    right - x <= EDGE.min((right - left) / 3.0),
+                ));
             }
         }
         let snap = SNAPS[roll.snap].1;
@@ -1083,6 +1090,40 @@ mod tests {
             .unwrap();
         assert_eq!(notes(&mixer, &key).len(), 2);
         assert_eq!(mixer.project()["patterns"].as_object().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn zoomed_out_a_narrow_note_still_moves_and_below_the_keys_is_nothing() {
+        let mut mixer = Mixer::demo_without_clips();
+        let key = kick(&mixer);
+        let mut roll = Roll::default();
+        let rack = Rack::of(&mixer, Some(&key));
+        roll.apply(&mut mixer, &rack, Edit::Add { tick: 0, pitch: 0 })
+            .unwrap();
+        let rack = Rack::of(&mixer, Some(&key));
+        let mut sheet = Sheet::of(&mixer, &rack);
+        sheet.zoom = (0.25, 0.25);
+        let view = View {
+            left: 0.0,
+            top: 0.0,
+            width: 1400.0,
+            height: 2000.0,
+        };
+        let row = TOOLBAR + RULER + 127.0 * sheet.key_h() + sheet.key_h() / 2.0;
+        // The note's left pixel moves it, its right one stretches it.
+        let (left, right) = (sheet.x_of(view, 0.0), sheet.x_of(view, 240.0));
+        assert_eq!(
+            sheet.spot(&roll, view, left + 0.5, row),
+            Some(Spot::Note(0, false))
+        );
+        assert_eq!(
+            sheet.spot(&roll, view, right - 0.5, row),
+            Some(Spot::Note(0, true))
+        );
+        // Under the lowest key, above the velocity lane, no note is made.
+        let below = TOOLBAR + RULER + 128.0 * sheet.key_h() + 4.0;
+        assert!(below < view.height - LANE);
+        assert_eq!(sheet.spot(&roll, view, left + 40.0, below), None);
     }
 
     #[test]

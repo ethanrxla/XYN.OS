@@ -136,12 +136,14 @@ impl canvas::Program<Message> for Rack<'_> {
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let at = cursor.position_in(bounds)?;
                 // Over a level knob the wheel turns it; elsewhere it scrolls, as the keymap says.
+                // A gesture the knob does not take (Shift, or sideways) scrolls the rack as anywhere else.
                 match shell.rack.spot(view, at.x, at.y) {
                     Some(rack::Spot::Level(index)) => {
-                        let message = turn(shell, index, delta)?;
-                        return Some(canvas::Action::publish(message).and_capture());
+                        if let Some(message) = turn(shell, index, delta) {
+                            return Some(canvas::Action::publish(message).and_capture());
+                        }
                     }
-                    Some(rack::Spot::Pan(_)) => {
+                    Some(rack::Spot::Pan(index)) if turn(shell, index, delta).is_some() => {
                         return Some(
                             canvas::Action::publish(Message::Told("Pan has no engine call yet"))
                                 .and_capture(),
