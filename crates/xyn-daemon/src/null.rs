@@ -24,8 +24,9 @@ impl EngineControl for NullEngine {
         &mut self,
         _mode: &xyn_protocol::PlayMode,
         _project: &serde_json::Value,
-    ) -> Result<(), Error> {
-        Ok(())
+    ) -> Result<TransportState, Error> {
+        self.transport.position_ticks = 0;
+        Ok(self.transport)
     }
 
     fn apply(&mut self, command: &Command) -> Result<(), Error> {

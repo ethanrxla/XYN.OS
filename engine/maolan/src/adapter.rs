@@ -268,9 +268,25 @@ impl<B: Backend> Adapter<B> {
 
     /// Move the engine to what `song` sounds like in the current play mode; on success it is
     /// the new song state.
+    /// When the edit took the previewed instrument track away, falls back to song mode, as
+    /// the session does; unchanged on failure.
     fn move_to(&mut self, song: &Mirror) -> Result<(), Error> {
-        let target = self.shape(song)?;
-        self.move_engine(&target)?;
+        let before = self.play_mode.clone();
+        if let PlayMode::Pattern { track_id, .. } = &self.play_mode
+            && !song
+                .tracks
+                .get(track_id)
+                .is_some_and(|track| track.kind == TrackKind::Instrument)
+        {
+            self.play_mode = PlayMode::Song;
+        }
+        let moved = self
+            .shape(song)
+            .and_then(|target| self.move_engine(&target));
+        if let Err(err) = moved {
+            self.play_mode = before;
+            return Err(err);
+        }
         self.song = song.clone();
         Ok(())
     }
@@ -569,9 +585,20 @@ impl<B: Backend> Adapter<B> {
     }
 
     /// `move_to`, with the pattern-mode preview taken from `project`; unchanged on failure.
+    /// A project without the previewed pattern falls back to song mode.
     fn move_with_preview(&mut self, song: &Mirror, project: &Value) -> Result<(), Error> {
-        let before = std::mem::replace(&mut self.preview, preview_of(&self.play_mode, project));
-        self.move_to(song).inspect_err(|_| self.preview = before)
+        let before = (self.play_mode.clone(), self.preview.clone());
+        if let PlayMode::Pattern { pattern_id, .. } = &self.play_mode
+            && project
+                .get("patterns")
+                .and_then(|patterns| patterns.get(pattern_id))
+                .is_none()
+        {
+            self.play_mode = PlayMode::Song;
+        }
+        self.preview = preview_of(&self.play_mode, project);
+        self.move_to(song)
+            .inspect_err(|_| (self.play_mode, self.preview) = before)
     }
 
     fn sample_rate(&self) -> u32 {
@@ -676,7 +703,7 @@ impl<B: Backend> EngineControl for Adapter<B> {
 
     /// Switch between the playlist and one looped pattern, and start from the top as FL Studio
     /// does. On a refusal the mode, the engine and the position are unchanged.
-    fn set_play_mode(&mut self, mode: &PlayMode, project: &Value) -> Result<(), Error> {
+    fn set_play_mode(&mut self, mode: &PlayMode, project: &Value) -> Result<TransportState, Error> {
         self.ready()?;
         let song = Mirror::from_snapshot(project, &self.context())?;
         let before = (self.play_mode.clone(), self.preview.clone());
@@ -691,7 +718,7 @@ impl<B: Backend> EngineControl for Adapter<B> {
             Err(err) if err.leaves_state_unknown() => return Err(self.fail(&err)),
             Err(err) => tracing::warn!(%err, "play mode switched; playhead not moved"),
         }
-        Ok(())
+        Ok(self.transport)
     }
 
     /// The adapter loads the Xyn Sampler itself (`MaolanBackend::load_instrument`).

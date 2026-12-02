@@ -864,6 +864,15 @@ fn parse_track(track: &Value) -> Result<TrackState, Error> {
             sampler
                 .validate()
                 .map_err(|why| error(ErrorCode::InvalidArgument, why))?;
+            // The sampler plug-in this adapter ships reads only the basic zone fields (its
+            // state refuses any other), so say which one it cannot play yet.
+            if let Some(field) = sampler
+                .zones
+                .iter()
+                .find_map(|zone| zone.plugin_only_field())
+            {
+                return Err(unsupported(&format!("{field} in a sampler zone")));
+            }
             Some(sampler)
         }
     };

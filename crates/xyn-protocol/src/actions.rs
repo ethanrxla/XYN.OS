@@ -596,6 +596,12 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             editable.iter().filter(|field| field["required"][0] != "gainDb").collect::<Vec<_>>() }});
         schema["anyOf"] = json!(editable);
     }
+    if route == "transport.setPlayMode" {
+        schema["if"] = json!({"properties":{"mode":{"const":"pattern"}}});
+        schema["then"] = json!({"required":["patternId","trackId"]});
+        schema["else"] =
+            json!({"not":{"anyOf":[{"required":["patternId"]},{"required":["trackId"]}]}});
+    }
     if route == "pattern.notesInRange" {
         schema["dependentRequired"] = json!({"cursor":["expectedRevision"]});
     }
@@ -998,4 +1004,18 @@ fn audio_clip_remove_schema_and_wire_require_only_the_clip_id() {
     );
     assert!(decode(json!({})).is_err());
     assert!(decode(json!({"clipId":id,"trackId":id})).is_err());
+}
+
+#[test]
+fn set_play_mode_schema_ties_the_ids_to_pattern_mode() {
+    let schema = action("transport.setPlayMode").unwrap().arguments;
+    assert_eq!(
+        schema["if"],
+        json!({"properties":{"mode":{"const":"pattern"}}})
+    );
+    assert_eq!(schema["then"]["required"], json!(["patternId", "trackId"]));
+    assert_eq!(
+        schema["else"],
+        json!({"not":{"anyOf":[{"required":["patternId"]},{"required":["trackId"]}]}})
+    );
 }

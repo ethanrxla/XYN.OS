@@ -117,12 +117,14 @@ pub trait EngineControl {
     /// tick 0 on one instrument track, ignoring the playlist and the loop region, until the
     /// mode changes back. `project` is the engine snapshot of the current project; later edits
     /// keep arriving as usual, and the engine keeps the mode across them and across restores.
-    /// The default refuses, so an engine that cannot play a pattern says so.
+    /// Returns the transport state after the switch (the engine starts from the top, as FL
+    /// Studio does, when it can move the playhead). The default refuses, so an engine that
+    /// cannot play a pattern says so.
     fn set_play_mode(
         &mut self,
         _mode: &xyn_protocol::PlayMode,
         _project: &Value,
-    ) -> Result<(), Error> {
+    ) -> Result<TransportState, Error> {
         Err(error(
             ErrorCode::Unsupported,
             "this engine has no pattern mode",
@@ -481,13 +483,18 @@ impl<E: EngineControl> Session<E> {
             return self.failed(request.request_id, err);
         }
         let response = match self.execute(&request, &command) {
-            Ok(result) => Response {
-                request_id: request.request_id.clone(),
-                revision: self.revision,
-                status: Status::Applied,
-                result,
-                error: None,
-            },
+            Ok(result) => {
+                if !is_query {
+                    self.settle_play_mode();
+                }
+                Response {
+                    request_id: request.request_id.clone(),
+                    revision: self.revision,
+                    status: Status::Applied,
+                    result,
+                    error: None,
+                }
+            }
             Err(err) => self.failed(request.request_id.clone(), err),
         };
         if !is_query {
@@ -854,7 +861,8 @@ impl<E: EngineControl> Session<E> {
                 self.project.check_pattern_preview(pattern_id, track_id)?;
             }
             let payload = bundle::engine_payload(&self.project)?;
-            self.call_engine(|engine| engine.set_play_mode(mode, &payload))?;
+            let acknowledged = self.call_engine(|engine| engine.set_play_mode(mode, &payload))?;
+            self.transport = Some(acknowledged);
             self.play_mode = mode.clone();
             self.revision = next;
             self.publish_transport(next);
@@ -999,6 +1007,24 @@ impl<E: EngineControl> Session<E> {
             self.publish_transport(next);
         }
         Ok(outcome)
+    }
+
+    /// Pattern mode plays its pattern on its instrument track. When an edit, undo, restore or
+    /// open takes either away, fall back to song mode (the engine does the same as it applies
+    /// the change) and say so. O(log patterns + log tracks).
+    fn settle_play_mode(&mut self) {
+        if let xyn_protocol::PlayMode::Pattern {
+            pattern_id,
+            track_id,
+        } = &self.play_mode
+            && self
+                .project
+                .check_pattern_preview(pattern_id, track_id)
+                .is_err()
+        {
+            self.play_mode = xyn_protocol::PlayMode::Song;
+            self.publish_transport(self.revision);
+        }
     }
 
     /// Publish the latest acknowledged mode and the committed timeline metadata.
