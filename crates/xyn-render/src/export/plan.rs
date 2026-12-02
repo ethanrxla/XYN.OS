@@ -294,6 +294,7 @@ impl Zone {
                 release: envelope
                     .release_ms
                     .map_or(zone.envelope.release, Duration::from_millis),
+                ..zone.envelope
             };
         }
         Ok(zone)
