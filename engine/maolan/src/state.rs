@@ -454,6 +454,15 @@ fn check_playable(sha256: &str, asset: &AssetState, cx: &Context<'_>) -> Result<
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"));
+    let stored_by_hash = asset.path.file_name().is_some_and(|name| name == sha256);
+    if !is_wav && (asset.scoped || stored_by_hash) {
+        // A bundle stores assets under their hash, with no extension, and Maolan 0.4.29 picks its
+        // seekable WAV reader by file name. Playing them needs a `.wav` link the adapter owns.
+        return Err(unsupported(&format!(
+            "an asset stored inside a project bundle without a .wav name ({})",
+            asset.path.display()
+        )));
+    }
     if !is_wav {
         return Err(unsupported(&format!(
             "a source that is not a .wav file ({})",

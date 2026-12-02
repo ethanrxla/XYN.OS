@@ -16,16 +16,23 @@ use crate::{
 };
 
 impl<E: EngineControl> Session<E> {
-    pub(super) fn project_context(&self, bundle: bool) -> ProjectContext {
+    pub(super) fn project_context(&self, bundle: Option<&str>) -> ProjectContext {
+        let project_root = self
+            .store
+            .as_deref()
+            .and_then(|store| store.asset_root())
+            .map(ToOwned::to_owned);
+        let asset_root = project_root.as_ref().map(|root| match bundle {
+            Some(path) => root.join(path),
+            None => root.clone(),
+        });
         ProjectContext {
-            asset_root: self
-                .store
-                .as_deref()
-                .and_then(|store| store.asset_root())
-                .map(ToOwned::to_owned),
-            bundle,
+            asset_root,
+            bundle: bundle.is_some(),
+            project_root,
         }
     }
+
     /// O(instances log descriptors + assets). Unavailable build details remain null.
     pub(super) fn environment(&self, project: &Project) -> Result<Vec<u8>, Error> {
         let plugins: Vec<_> = project
@@ -114,9 +121,9 @@ impl<E: EngineControl> Session<E> {
         checkpoint::check_open_model_size(&saved.project)?;
         self.mark_missing(&mut saved.project);
         let origin = self.bundle_origin.as_deref();
-        let payload = engine_payload(&saved.project, origin)?;
+        let payload = engine_payload(&saved.project)?;
         let locations = self.restore_plugin_locations(&saved.project);
-        let context = self.project_context(origin.is_some());
+        let context = self.project_context(origin);
         self.call_engine(|engine| {
             super::plugins::restore_with_plugins(engine, &payload, &context, &locations, true)
         })?;
@@ -207,18 +214,9 @@ impl<E: EngineControl> Session<E> {
     }
 }
 
-pub(super) fn engine_payload(project: &Project, origin: Option<&str>) -> Result<Value, Error> {
+pub(super) fn engine_payload(project: &Project) -> Result<Value, Error> {
     let mut model = project_payload(project)?;
     project.decorate_missing_plugins(&mut model, true);
-    if let Some(origin) = origin {
-        for (hash, path, root_relative) in project.asset_paths() {
-            if !root_relative {
-                let asset = &mut model["assets"][hash];
-                asset["path"] = rooted_asset_path(Some(origin), path, false).into();
-                asset["rootRelative"] = true.into();
-            }
-        }
-    }
     Ok(model)
 }
 

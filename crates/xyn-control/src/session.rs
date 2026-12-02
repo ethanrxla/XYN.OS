@@ -42,8 +42,11 @@ const PAGE_STRING_BYTES: usize = 4096;
 /// Host-selected location for the asset paths in a restored model.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProjectContext {
+    /// Base for asset paths that are relative to the attached project.
     pub asset_root: Option<PathBuf>,
     pub bundle: bool,
+    /// Base for assets marked rootRelative in the snapshot.
+    pub project_root: Option<PathBuf>,
 }
 
 /// Engine adapter called exclusively on the control thread.
@@ -755,7 +758,7 @@ impl<E: EngineControl> Session<E> {
                 Self::save_project,
             )?;
             if changes_attachment {
-                let context = self.project_context(self.bundle_origin.is_some());
+                let context = self.project_context(self.bundle_origin.as_deref());
                 self.engine.project_context_changed(&context);
             }
             self.events.publish(
@@ -778,7 +781,7 @@ impl<E: EngineControl> Session<E> {
         if matches!(command, Command::ProjectNew(_)) {
             let project = Project::default();
             let payload = project_payload(&project)?;
-            let context = self.project_context(false);
+            let context = self.project_context(None);
             self.call_engine(|engine| {
                 engine.restore_project_with_context(&payload, &context, true)
             })?;
@@ -844,9 +847,9 @@ impl<E: EngineControl> Session<E> {
                 .target(undo)
                 .ok_or_else(|| error(ErrorCode::NotFound, "history is empty"))?;
             checkpoint::check_history_size(target)?;
-            let payload = bundle::engine_payload(target, self.bundle_origin.as_deref())?;
+            let payload = bundle::engine_payload(target)?;
             let locations = self.restore_plugin_locations(target);
-            let context = self.project_context(self.bundle_origin.is_some());
+            let context = self.project_context(self.bundle_origin.as_deref());
             let edit = if undo {
                 Edit::Undo {
                     project: target,
@@ -984,9 +987,9 @@ impl<E: EngineControl> Session<E> {
                 );
                 session.mark_missing(&mut recovered.project);
                 let origin = active.files.is_bundle().then_some(active.path.as_str());
-                let payload = bundle::engine_payload(&recovered.project, origin)?;
+                let payload = bundle::engine_payload(&recovered.project)?;
                 let locations = session.restore_plugin_locations(&recovered.project);
-                let context = session.project_context(origin.is_some());
+                let context = session.project_context(origin);
                 let offline = match session.call_engine(|engine| {
                     plugins::restore_with_plugins(engine, &payload, &context, &locations, true)
                 }) {

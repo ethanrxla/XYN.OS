@@ -36,6 +36,7 @@ let
         ../../crates/xyn-recall
         ../../crates/xyn-render
         ../../crates/xyn-sampler
+        ../../crates/xyn-take
         ../../crates/xyn-trace
         (lib.fileset.difference ./. (
           lib.fileset.unions [

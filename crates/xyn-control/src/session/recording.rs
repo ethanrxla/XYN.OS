@@ -51,7 +51,7 @@ impl<E: EngineControl> Session<E> {
 
     fn import_recorded_take(&mut self, take: &FinishedTake) -> Result<Option<String>, Error> {
         self.require_writer()?;
-        let root = self.project_context(false).asset_root.ok_or_else(|| {
+        let root = self.project_context(None).asset_root.ok_or_else(|| {
             error(
                 ErrorCode::Unsupported,
                 "recording import requires project storage",
@@ -130,7 +130,7 @@ impl<E: EngineControl> Session<E> {
     /// Run before accepting clients, with the daemon's writer lock held.
     /// The take library only creates recovered copies in the recording directory.
     pub fn salvage_recordings(&self) {
-        let Some(root) = self.project_context(false).asset_root else {
+        let Some(root) = self.project_context(None).asset_root else {
             return;
         };
         let directory = root.join("takes");
