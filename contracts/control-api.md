@@ -137,7 +137,8 @@ The server checks permission before dispatch or receipt lookup. Denials return
 `PERMISSION_DENIED` with the missing capability and current revision. Recording
 also requires an armed track and a writable project. Stop a pending
 recording before opening another project, starting a new project, or
-restoring a snapshot. Every successful Stop collects any completed takes. `project.new` restores the
+restoring a snapshot. Every successful Stop collects any completed takes.
+`project.new` restores the
 empty model before dropping the old file handle and clearing history, and ends
 subscriptions with the same boundary as open. Its work is bounded by the old
 model and history released on success.
@@ -949,7 +950,8 @@ with pending edits. A successful checkpoint clears the covered journal
 without changing the revision. A failed automatic checkpoint reports a
 `project` event with `command: "project.checkpoint"`, `status: "failed"`
 and `journalWarning`, and retries at most once every five seconds while
-the attachment has pending records or a published checkpoint still needs journal cleanup. `project.saveAs` exports a portable
+the attachment has pending records or a published checkpoint still needs journal cleanup.
+`project.saveAs` exports a portable
 copy and leaves the active attachment in `active.json` unchanged.
 
 #### Library routes

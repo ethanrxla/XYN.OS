@@ -489,7 +489,7 @@ fn mixer_fields_survive_transaction_history_checkpoint_and_events() {
         json!({"trackId":TRACK,"fxOff":false,"colour":null}),
     );
     let unheld = apply("unheld", "project.get", json!({})).result.unwrap();
-    assert!(unheld["tracks"][TRACK].get("colour").is_none());
+    assert_eq!(unheld["tracks"][TRACK].get("colour"), Some(&Value::Null));
     assert_eq!(unheld["tracks"][TRACK]["effects"][FX]["bypass"], false);
 }
 
@@ -727,10 +727,9 @@ fn schema_thirteen_checkpoints_keep_the_post_fader_tap_by_default() {
     )
     .unwrap();
     apply("open", "project.open", json!({"path":"Legacy.json"}));
-    assert!(
-        apply("state", "project.get", json!({})).result.unwrap()["tracks"][OTHER]
-            .get("meterTap")
-            .is_none()
+    assert_eq!(
+        apply("state", "project.get", json!({})).result.unwrap()["tracks"][OTHER]["meterTap"],
+        "postFader"
     );
     apply(
         "tap",
