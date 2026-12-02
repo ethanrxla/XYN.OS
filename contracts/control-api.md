@@ -817,6 +817,44 @@ output budget.
 
 #### Mixer fields
 
+`project.get` returns every strip's mixer settings, including these neutral values.
+
+| Track field | Neutral value |
+|---|---|
+| `pan`, `stereoSeparation` | `0` |
+| `phaseInvert`, `swapLR`, `fxOff`, `solo`, `soloSafe` | `false` |
+| `colour` | `null` |
+| `displayOrder` | `0` |
+| `meterTap` | `"postFader"` |
+| `input` | `null` |
+
+`track.create` accepts optional `colour` and `displayOrder` with the same
+validation as `track.set`. Colour is a `#RRGGBB` string or `null`. Order is a
+signed 32-bit integer. Both are part of the create's single undo step.
+
+`track.reorder` takes `{"trackIds":[...]}` with every non-master track,
+including buses and returns, exactly once. It sets dense `displayOrder` values
+`0` through `n-1` in one reversible edit. A missing, unknown, repeated, or master
+track ID returns `INVALID_ARGUMENT`. The master keeps its existing order.
+
+`track.setInput` takes `{"trackId":"...","input":{"kind":"hardware","channels":[0,1]}}`
+for an audio track. The two values are zero-based unsigned 16-bit hardware
+channel indices in left-to-right order. An explicit `input: null` clears the
+assignment. Schema 16 stores this assignment with journal and undo support.
+It is stored and is not yet used by the live engine. An instrument, bus, or
+master reports `input: null`. The pattern playback thread owns instrument input.
+
+Effect instances in `project.get` include `displayName` from the registered
+manifest, the plug-in registry's descriptor name if the manifest is absent, or
+the descriptor ID if both names are unavailable.
+
+The CLI exposes the routes through `xyn call ROUTE JSON` and `xyn --help`.
+MCP uses the same action schemas. XynScript supports
+`track.create("Vocals", colour="#BC5577", displayOrder=2)`,
+`track.reorder(channel2, channel1)`, and `track.setInput(channel1, 0, 1)`
+or `track.setInput(channel1, null)`. The TUI shows strip colour and order and
+includes key actions for track creation, hardware input and reordering.
+
 `track.set` accepts `solo`, `soloSafe`, `pan` (−1 to 1),
 `inputMonitor` (`off`, `auto`, `on`), `colour` (`#RRGGBB` or
 null), `displayOrder`, `rowHeight` (20–512, default 36), `folded`,

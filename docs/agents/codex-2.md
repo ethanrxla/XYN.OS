@@ -511,3 +511,15 @@ paths. Block W ends at prompt 43.
 - Match the event filter to the nine kinds in the shared action registry.
 - Fix the fact-boundary recovery in Codex 1's xyn-take crate because it affects import.
 - Maolan audioClip.remove remains part of prompt 44.
+
+## Prompt 43a: window fields
+
+- Project reads materialize neutral mixer fields and resolve effect names from
+  manifests, registry descriptors, and descriptor IDs.
+- Track creation accepts colour and order. Reorder validates a complete
+  non-master permutation. Audio input assignments are stored in schema 16.
+- CLI and MCP use the native action registry. XynScript and the TUI use the
+  same edit routes. The adapter continues to use its current capture input.
+- Schema 13 and 15 projects read neutral defaults and save under schema 16.
+  No new dependencies. Revert the window-fields commit to roll back code.
+  Export a copy before downgrading a project saved under schema 16.

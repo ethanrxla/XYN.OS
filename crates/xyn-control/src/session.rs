@@ -730,6 +730,11 @@ impl<E: EngineControl> Session<E> {
             }
             let mut snapshot = project_payload(&self.project)?;
             self.project.decorate_missing_plugins(&mut snapshot, false);
+            self.project.decorate_track_view(&mut snapshot, |id| {
+                self.manifests
+                    .display_name(id)
+                    .or_else(|| self.libraries.display_name(id))
+            });
             let (undo, redo) = self.history.depth();
             snapshot["undoDepth"] = undo.into();
             snapshot["redoDepth"] = redo.into();
@@ -985,21 +990,7 @@ impl<E: EngineControl> Session<E> {
         self.check_asset(command, None)?;
         checkpoint::check_history_size(&staged)?;
         let (record, delta) = self.prepare_commands(next, std::slice::from_ref(command))?;
-        let location = self.plugin_location_for(command)?;
-        let after = if self.engine.wants_project(std::slice::from_ref(command)) {
-            Some(bundle::engine_payload(&staged)?)
-        } else {
-            None
-        };
-        self.call_engine(|engine| {
-            if let Some(location) = &location {
-                engine.resolve_plugin(location);
-            }
-            match &after {
-                Some(project) => engine.apply_with_project(command, project),
-                None => engine.apply(command),
-            }
-        })?;
+        self.apply_engine_edit(command, &staged)?;
         let changed = staged.transport_metadata_changed(&self.project);
         self.commit_edit(
             staged,
