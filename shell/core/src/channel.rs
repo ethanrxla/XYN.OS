@@ -1151,9 +1151,17 @@ pub fn asset_file(path: &Path, root: Option<&Path>) -> PathBuf {
 /// the session resolves them: an asset a portable save copied into a `.xyn` bundle (no `rootRelative`) lives inside
 /// the bundle the project was opened from.
 pub fn audio_assets(project: &Value) -> Vec<(String, PathBuf)> {
+    assets_in(project, |bundle| {
+        projects_root().is_some_and(|root| asset_file(bundle, Some(&root)).is_dir())
+    })
+}
+
+/// [`audio_assets`], with `is_bundle` saying whether a `.xyn` project path is a bundle directory (a bare checkpoint
+/// file of that name keeps its assets where they are registered).
+fn assets_in(project: &Value, is_bundle: impl Fn(&Path) -> bool) -> Vec<(String, PathBuf)> {
     let bundle = project["projectPath"]
         .as_str()
-        .filter(|path| path.ends_with(".xyn"));
+        .filter(|path| path.ends_with(".xyn") && is_bundle(Path::new(path)));
     let mut out: Vec<(String, PathBuf)> = project["assets"]
         .as_object()
         .map(|assets| {
@@ -3080,18 +3088,17 @@ mod tests {
                 linked.clone(): {"path": "kicks/808.wav", "rootRelative": true, "sampleRate": 48_000, "frames": 10},
             },
         });
-        let assets = audio_assets(&project);
-        assert!(assets.contains(&(
-            hash.clone(),
-            PathBuf::from(format!("Song.xyn/assets/{hash}"))
-        )));
+        let assets = assets_in(&project, |_| true);
+        let inside = PathBuf::from(format!("Song.xyn/assets/{hash}"));
+        let registered = PathBuf::from(format!("assets/{hash}"));
+        assert!(assets.contains(&(hash.clone(), inside)));
         assert!(assets.contains(&(linked, PathBuf::from("kicks/808.wav"))));
-        // A plain project's assets stay where they are.
+        // A bare checkpoint file named .xyn, and a plain project, keep their assets where they are registered.
+        let bare = assets_in(&project, |_| false);
+        assert!(bare.contains(&(hash.clone(), registered.clone())));
         let mut plain = project.clone();
         plain["projectPath"] = json!("Song");
-        assert!(
-            audio_assets(&plain).contains(&(hash.clone(), PathBuf::from(format!("assets/{hash}"))))
-        );
+        assert!(assets_in(&plain, |_| true).contains(&(hash, registered)));
     }
 
     #[test]
