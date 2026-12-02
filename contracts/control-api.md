@@ -72,7 +72,9 @@ Send `events.subscribe` with optional `fromSequence` and `kinds`. The
 first frame is the applied response with the current revision and
 `result.sequence`. Later frames contain `{sequence, revision, type, payload}`.
 The framing limit is 1 MiB. Session sequences start at one. Subscribers may
-filter for `model`, `transport`, `history` and `project`. Resync markers are
+filter for `model`, `transport`, `history`, `project`, `engine`, `render`,
+`meters`, `record.take` and `record.warning`. Each kind may appear at most
+once. Resync markers are
 always delivered. Daemon shutdown sends the terminal `shutdown` marker
 regardless of the event filter. Subscription is available on read-only
 projects.
@@ -616,7 +618,9 @@ the descriptor, parameters, bypass setting and state reference. The missing
 marker belongs to the current host and does not enter the checkpoint.
 
 `project.audit` reports missing, changed or moved registered assets and
-missing plugin instances. Moved files are located by SHA-256 among regular
+`missingPlugins`. A missing instrument includes `trackId` and `pluginId`.
+A missing effect additionally includes `instanceId`. Moved files are located
+by SHA-256 among regular
 siblings, inspecting at most 4,096 directory entries. Audit returns up to
 16 inspected entries per page. Continue with `nextCursor` and the same
 revision. Healthy inspected assets are omitted, so a page may be empty.
@@ -1037,6 +1041,10 @@ state. The peak readout follows the latest metering snapshot when
 available. Its meter feed is opt-in at 30 Hz.
 
 #### Recorded takes
+
+`project.open`, `project.new` and `project.snapshot.restore` return `BUSY`
+while a recording is pending. Stop collects the takes in the current
+project before a replacement can proceed.
 
 An engine that acknowledges recording returns closed files after its
 next successful stop, through EngineControl::recording_finished.
