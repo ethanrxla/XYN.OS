@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use xyn_cli::{Result, SocketClient, fresh_id};
 use xyn_model::GainDb;
+use xyn_protocol::{EngineHealth, EngineStatus};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +22,18 @@ pub struct Track {
     pub armed: bool,
     #[serde(default)]
     pub muted: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub phase_invert: bool,
+    #[serde(default, rename = "swapLR")]
+    pub swap_lr: bool,
+    #[serde(default)]
+    pub stereo_separation: f32,
+    #[serde(default)]
+    pub fx_off: bool,
     effect_chain: Vec<String>,
     effects: BTreeMap<String, Effect>,
 }
@@ -50,6 +63,12 @@ pub enum Action {
     Gain(f32),
     ToggleMute,
     ToggleArm,
+    ToggleSolo,
+    Pan(f32),
+    TogglePhase,
+    ToggleSwap,
+    Separation(f32),
+    ToggleFx,
     Insert(String),
     /// Remove one effect, named by IDs captured when the user chose it.
     Remove {
@@ -66,6 +85,8 @@ pub struct Mixer {
     pub tracks: BTreeMap<String, Track>,
     pub patterns: BTreeMap<String, Pattern>,
     transport_snapshot: TransportBar,
+    pub engine_status: Option<EngineStatus>,
+    pub meter_peaks: BTreeMap<String, f64>,
     pub selected: usize,
     revision: u64,
 }
@@ -77,6 +98,8 @@ impl Mixer {
             tracks: BTreeMap::new(),
             patterns: BTreeMap::new(),
             transport_snapshot: TransportBar::default(),
+            engine_status: None,
+            meter_peaks: BTreeMap::new(),
             selected: 0,
             revision: 0,
         };
@@ -97,6 +120,7 @@ impl Mixer {
             serde_json::from_value(model["patterns"].take())?
         };
         let transport = TransportBar::from_snapshot(&model, response.revision)?;
+        self.engine_status = serde_json::from_value(model["engineStatus"].take())?;
         self.patterns = patterns;
         self.transport_snapshot = transport;
         let previous = self.tracks.keys().nth(self.selected).cloned();
@@ -111,6 +135,15 @@ impl Mixer {
 
     pub fn take_transport_snapshot(&mut self) -> TransportBar {
         std::mem::take(&mut self.transport_snapshot)
+    }
+
+    pub fn engine_label(&self) -> String {
+        match self.engine_status.as_ref().map(|status| &status.health) {
+            None => "Engine status unavailable".into(),
+            Some(EngineHealth::Running) => "Engine running".into(),
+            Some(EngineHealth::Degraded { reason }) => format!("Engine degraded · {reason}"),
+            Some(EngineHealth::Failed { reason }) => format!("Engine failed · {reason}"),
+        }
     }
 
     pub fn select(&mut self, delta: isize) {
@@ -196,6 +229,21 @@ fn edit(id: &str, track: &Track, action: Action) -> Result<Option<(&'static str,
         }
         Action::ToggleMute => ("track.set", json!({"trackId":id,"muted":!track.muted})),
         Action::ToggleArm => ("track.set", json!({"trackId":id,"arm":!track.armed})),
+        Action::ToggleSolo => ("track.set", json!({"trackId":id,"solo":!track.solo})),
+        Action::Pan(delta) => (
+            "track.set",
+            json!({"trackId":id,"pan":((track.pan + delta) * 10.0).round().clamp(-10.0,10.0)/10.0}),
+        ),
+        Action::TogglePhase => (
+            "track.set",
+            json!({"trackId":id,"phaseInvert":!track.phase_invert}),
+        ),
+        Action::ToggleSwap => ("track.set", json!({"trackId":id,"swapLR":!track.swap_lr})),
+        Action::Separation(delta) => (
+            "track.set",
+            json!({"trackId":id,"stereoSeparation":((track.stereo_separation+delta)*10.0).round().clamp(-10.0,10.0)/10.0}),
+        ),
+        Action::ToggleFx => ("track.set", json!({"trackId":id,"fxOff":!track.fx_off})),
         Action::Insert(plugin) => (
             "fx.add",
             json!({"trackId":id,"instanceId":fresh_id()?,"pluginId":plugin}),

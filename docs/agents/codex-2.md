@@ -321,3 +321,119 @@ Stopped at the end of block E3, before block F.
 - Nix and VM verification and the unit switch are pending with Claude.
   Revert `dcda1eb` to roll back and preserve the project checkpoints and
   journals. Block N is complete. Stopped before Block O.
+
+### Chain 33 done
+
+- Branch `codex/c2-engine-health`, implementation `054831d`.
+- Added engine status and restart, a 10 Hz control-thread poll, immediate
+  error refresh and typed edit refusal. Restart restores the committed
+  snapshot and leaves a failed restore blocked.
+- Formatting, Clippy with warnings denied, locked build and 475 locked
+  workspace tests passed. Six opt-in codec tests and one subprocess entry
+  point are ignored by the top-level suite. The socket test checked idle
+  health events, apply failure, reads and save, restart and restore failure.
+- No package, licence or schema changes. Nix and VM checks are pending
+  with Claude. Revert the implementation to roll back.
+
+### Chain 34 done
+
+- Branch `codex/c2-render-routes`, implementation `a747d7f`.
+- Maps the project snapshot to a render plan and runs the existing
+  `xyn-render` binary off the control thread. Mix and stems publish in a
+  new relative directory. Job events report progress and completion.
+  Cancellation through staging leaves the final path untouched.
+- The current model has no sampler-zone configuration. Callers supply
+  one registered asset per instrument track in `samplerAssets`. The
+  adapter reports unsupported audio behavior by track and requires an
+  explicit plug-in bypass flag.
+- Formatting, Clippy with warnings denied, locked build and 476 locked
+  workspace tests passed, with the same seven ignored entries as prompt
+  33. The live socket smoke test verified deterministic mix bytes, sampler
+  stems, control requests during rendering, typed refusal and cancellation.
+- Added direct uses of the existing `xyn-render`, `xyn-sampler` and
+  `tempfile` 3.27.0 (MIT or Apache-2.0). No new locked versions or
+  schema changes. Nix packaging and VM checks are pending with Claude.
+  Revert the implementation to roll back and retain published exports.
+
+### Chain 35 done
+
+- Branch `codex/c2-mixer-fields`, implementation `bf7073c`.
+- Added the track and bus fields from the track design, including all four
+  strip extras. Main outputs participate in routing cycle validation.
+  Per-insert mix and track-wide FX-off preserve individual bypass flags.
+  The reference mixer shows soloed and solo-safe paths and effective
+  insert latency. Unsupported offline strip features report the track ID.
+- Formatting, Clippy with warnings denied, locked build and 478 locked
+  workspace tests passed, with seven ignored entries. The daemon socket
+  tests cover transactions, model events, undo, redo, save and reopen,
+  schema 12 migration, a routing cycle and soloed and solo-safe buses.
+  The live renderer smoke test also passed on this branch.
+- Project schema 13. No dependency or licence changes. Nix and VM checks
+  are pending with Claude. Revert the implementation and use a schema 12
+  checkpoint with its sidecars to roll back to the previous build.
+
+### Chain 36 done
+
+- Branch `codex/c2-meter-stream`, implementation `9723c20`.
+- Imported Codex 1's MeterBus commit `8fb7720` from
+  `codex/c1-meter-bus`. The daemon drains one consumer on the control
+  thread and shares one replaceable snapshot with opt-in subscribers.
+  Per-client rate and socket readiness limit delivery, outside event
+  replay and the reliable queues. Track and bus taps persist in schema 14.
+- Formatting, Clippy with warnings denied, locked build and 486 locked
+  workspace tests passed, with seven ignored entries. The tests verify
+  10 Hz and 60 Hz clients, bounded latest-value delivery, concurrent
+  project queries, meter-slot contention, schema 13 migration and tap
+  persistence. The built CLI, TUI and render smoke tests passed.
+- Added direct uses of the workspace `xyn-meter` crate (AGPL-3.0-or-later).
+  No external versions or licences changed. Nix packaging, VM and live
+  adapter validation are pending with Claude. Revert the implementation
+  and keep a schema 13 checkpoint and matching sidecars for rollback.
+  Block O is complete. Stopped before Block P.
+
+### Block P review fixes (32b–36a)
+
+Implementation `abba366` on `codex/c2-meter-stream` after merging main.
+Startup can serve a recovered checkpoint with its graph offline. Engine
+restart emits a transport reset and preview observes the health gate.
+Render scratch is private and project-local. MIDI lanes, range limits and
+render request sizes have regression coverage. Mixer tool schemas, bus
+latency and muted-solo stem traversal use the corrected rules. Formatting,
+workspace Clippy and the changed crates' library tests passed.
+
+### Chain 37 done
+
+Implementation `1a97a32` on `codex/c2-library-routes`.
+Added the eight scoped library routes and restore-time plugin inventory.
+The route fixtures verified Recall export and sampler registration, Trace
+and Patch reads, scan queuing, the agent profile and missing descriptors.
+Workspace Clippy with warnings denied passed. Registry discovery and live
+PipeWire adapters remain host work. Existing workspace library packages
+are AGPL-3.0-or-later. No schema or external package changes. Revert the
+implementation to roll back.
+
+### Chain 38 done
+
+Implementation `1b9a514` on `codex/c2-daemon-parity`. Merged main through
+`8867895` and carried the final recovery and schema regressions from
+`codex/c2-meter-stream` through `codex/c2-library-routes`.
+
+The CLI lists and dispatches each native route. XynScript can call one
+route with typed JSON, including a streaming subscription. The terminal
+reads acknowledged mixer values and shows the current engine status and
+meter peaks. The pseudo-terminal fixture held a solo acknowledgment and
+verified that the display updated only after it arrived.
+
+Rust 1.99.1 formatting, workspace Clippy with warnings denied, and locked
+workspace build passed. The final locked workspace suite passed 505 tests
+with zero failures and seven ignored entries. CLI, XynScript, TUI and
+offline-render socket smoke tests passed. No project schema change.
+Revert the parity implementation to remove the new client views and forms.
+
+Maolan's standalone Nix package requires a source-set and lockfile
+refresh. Cargo metadata on a source mirror of the package's file set
+fails at the absent `xyn-meter` manifest. The Maolan lockfile also
+predates the daemon's new workspace dependencies. Claude owns that
+package and live-engine, PipeWire, Nix and VM verification.
+
+Block P and the Codex 2 chain are complete.

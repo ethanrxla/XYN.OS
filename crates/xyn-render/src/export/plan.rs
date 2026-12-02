@@ -65,6 +65,12 @@ struct Channel {
     #[serde(default)]
     solo: bool,
     #[serde(default)]
+    phase_invert: bool,
+    #[serde(default, rename = "swapLR")]
+    swap_lr: bool,
+    #[serde(default)]
+    stereo_separation: f32,
+    #[serde(default)]
     inserts: Vec<Insert>,
 }
 
@@ -423,6 +429,9 @@ impl Channel {
             pan_automation: self.pan_automation.into_iter().map(Into::into).collect(),
             mute: self.mute,
             solo: self.solo,
+            phase_invert: self.phase_invert,
+            swap_lr: self.swap_lr,
+            stereo_separation: self.stereo_separation,
             inserts: self
                 .inserts
                 .into_iter()

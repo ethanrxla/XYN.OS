@@ -103,12 +103,13 @@ impl<E: EngineControl> Session<E> {
         checkpoint::check_open_model_size(&saved.project)?;
         self.mark_missing(&mut saved.project);
         let payload = engine_payload(&saved.project)?;
-        self.engine.restore_open_project(&payload)?;
+        self.call_engine(|engine| engine.restore_open_project(&payload))?;
         self.project = saved.project;
         self.active_file = None;
         self.history = History::default();
         self.launches = super::launch::LaunchSchedule::default();
         self.revision = next;
+        self.reset_meters();
         self.events
             .opened(next, json!({"command":"project.snapshot.restore"}));
         Ok(Some(
@@ -177,7 +178,9 @@ impl<E: EngineControl> Session<E> {
 
     pub(super) fn mark_missing(&self, project: &mut Project) {
         project.mark_missing_plugins(|id| {
-            self.manifests.has_descriptor(id) || self.engine.has_plugin_descriptor(id)
+            self.manifests.has_descriptor(id)
+                || self.libraries.has_descriptor(id)
+                || self.engine.has_plugin_descriptor(id)
         });
     }
 }

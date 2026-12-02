@@ -4,6 +4,7 @@ mod checkpoint;
 mod events;
 mod history;
 mod journal;
+pub mod libraries;
 mod manifests;
 pub mod mcp;
 mod preview;
@@ -13,4 +14,4 @@ mod session;
 pub mod storage;
 pub mod unix;
 
-pub use session::{EngineControl, Session};
+pub use session::{EngineControl, MeterTrack, Session};

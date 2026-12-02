@@ -99,7 +99,11 @@ impl Lifecycle {
             .save_attached_project()
             .map_err(DaemonError::Project)?;
         Self::log_warning(result.as_ref());
-        self.remember(session)?;
+        // A missing remembered checkpoint leaves no live handle. Retain
+        // its name unless a client explicitly changes the attachment.
+        if session.attached_project().is_some() {
+            self.remember(session)?;
+        }
         if let Some(warning) = result
             .as_ref()
             .and_then(|value| value["journalWarning"].as_str())

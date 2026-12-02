@@ -25,6 +25,7 @@ impl EngineControl for NullEngine {
             Command::FxAdd(_)
                 | Command::FxSetParam(_)
                 | Command::FxBypass(_)
+                | Command::FxSetMix(_)
                 | Command::FxSetParamValue(_)
         ) {
             return Err(unavailable("xynd has no plugin host"));

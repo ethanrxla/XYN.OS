@@ -4,6 +4,9 @@ Drives `maolan-engine` 0.4.29 behind `xyn_control::EngineControl` ([ADR 004](../
 so the session, and every client on the control socket, can make sound. Lifted from the D04 spike
 (`spikes/maolan/src/maolan.rs`). Wiring plan task C2.
 
+The engine is patched: `vendor/maolan-engine` is 0.4.29 from crates.io plus the XynOS patches listed
+in its `XYN-PATCHES.md` (so far J, track stereo width and channel swap), offered upstream first.
+
 It is its own Cargo workspace with its own `Cargo.lock`: Maolan needs ALSA and JACK headers, which
 Codex Cloud does not have, so it stays out of the main workspace.
 

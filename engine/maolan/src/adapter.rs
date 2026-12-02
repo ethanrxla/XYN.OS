@@ -111,7 +111,7 @@ impl<B: Backend> Adapter<B> {
             Some(why) => Err(error(
                 ErrorCode::IoError,
                 format!(
-                    "the Maolan engine stopped answering ({why}); reopen the project to restart it"
+                    "the Maolan engine stopped answering ({why}); reopen the project or run engine.restart"
                 ),
             )),
         }
@@ -354,8 +354,8 @@ impl<B: Backend> Adapter<B> {
     fn restart(&mut self) -> Result<(), Error> {
         self.backend.restart().map_err(|err| self.fail(&err))?;
         self.live = Live::fresh();
-        self.transport.mode = TransportMode::Stopped;
-        self.transport.position_ticks = 0;
+        // A fresh engine starts at its initial tempo, stopped at zero, like a new adapter.
+        self.transport = TransportState::default();
         self.failed = None;
         tracing::info!("engine restarted");
         Ok(())
@@ -367,6 +367,10 @@ impl<B: Backend> Adapter<B> {
 }
 
 impl<B: Backend> EngineControl for Adapter<B> {
+    fn restart(&mut self) -> Result<(), Error> {
+        Adapter::restart(self)
+    }
+
     fn apply(&mut self, command: &Command) -> Result<(), Error> {
         self.ready()?;
         let target = self
