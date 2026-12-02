@@ -9,7 +9,9 @@
 //! middle and the meters are empty, since the engine reports no levels yet. Only `--demo` draws the mockup's look.
 
 use serde_json::{Value, json};
-use xyn_protocol::{Error, ErrorCode, MAX_PATTERN_STEPS, Response, Status, TICKS_PER_BEAT};
+use xyn_protocol::{
+    Error, ErrorCode, MAX_PATTERN_STEPS, MAX_TRANSACTION_COMMANDS, Response, Status, TICKS_PER_BEAT,
+};
 
 use crate::desk::Desk;
 
@@ -129,6 +131,9 @@ pub struct Mixer {
     demo: bool,
     /// Whether anything was asked of the session yet, so that the bar says nothing before the first change.
     acted: bool,
+    /// Every track's mute from before the last solo, by id, to put back when it ends. Kept after an unsolo, so
+    /// that an Undo that brings the solo back can still end it.
+    soloed: Option<Vec<(String, bool)>>,
 }
 
 /// What a refresh found.
@@ -704,6 +709,7 @@ impl Mixer {
             brush: None,
             demo: false,
             acted: false,
+            soloed: None,
         };
         let project = mixer.desk.snapshot()?;
         mixer.apply(&project)?;
@@ -846,9 +852,95 @@ impl Mixer {
     }
 
     pub fn toggle_mute(&mut self, index: usize) -> Result<(), Refusal> {
+        // A light changed by hand makes the lights the person's own again: a solo no longer remembers them.
+        self.soloed = None;
         let muted = !self.strips.get(index).is_some_and(|strip| strip.held.muted);
         let args = json!({"trackId": self.id(index)?, "muted": muted});
         self.change(args)
+    }
+
+    /// Solos a track as FL Studio's right-click on a mute light does, with the mutes the session holds (it has no
+    /// solo of its own): every other track is muted and this one heard. Solo it again and every track's light goes
+    /// back to what it was before the solo; solo another and the solo moves to it. A mute pressed by hand forgets
+    /// the solo. A solo is on while, of the
+    /// tracks it knew, exactly one is heard: a track made since is left as it is, and an Undo that brings the
+    /// solo's lights back brings the solo back. The busses, returns and master are left as they are. One step for
+    /// undo, or one for every 32 tracks changed (the most a transaction holds).
+    pub fn solo(&mut self, index: usize) -> Result<(), Refusal> {
+        let tracks: Vec<(String, bool)> = self
+            .strips
+            .iter()
+            .filter(|strip| matches!(strip.look.kind, Kind::Instrument | Kind::Audio))
+            .map(|strip| (strip.id.clone(), strip.held.muted))
+            .collect();
+        let id = self.id(index)?.to_owned();
+        if !self
+            .strips
+            .get(index)
+            .is_some_and(|strip| matches!(strip.look.kind, Kind::Instrument | Kind::Audio))
+        {
+            return Err(Refusal {
+                code: ErrorCode::InvalidArgument,
+                message: "Only a track can be soloed".to_owned(),
+                cycle_path: Vec::new(),
+            });
+        }
+        let before = self.soloed.take().unwrap_or_default();
+        let known = |track: &String| before.iter().any(|(old, _)| old == track);
+        let mut heard = tracks
+            .iter()
+            .filter(|(track, muted)| known(track) && !muted)
+            .map(|(track, _)| track.clone());
+        let soloing = match (heard.next(), heard.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        };
+        let (wanted, before, label): (Vec<(String, bool)>, _, _) = match soloing {
+            Some(heard) if heard == id => {
+                let wanted = tracks
+                    .iter()
+                    .map(|(track, muted)| {
+                        let was = before.iter().find(|(old, _)| old == track);
+                        (track.clone(), was.map_or(*muted, |(_, was)| *was))
+                    })
+                    .collect();
+                (wanted, before, "Unsolo")
+            }
+            soloing => {
+                // A solo that moves keeps the lights from before the first; tracks made since join as they are.
+                let mut before = if soloing.is_some() {
+                    before
+                } else {
+                    Vec::new()
+                };
+                for (track, muted) in &tracks {
+                    if !before.iter().any(|(old, _)| old == track) {
+                        before.push((track.clone(), *muted));
+                    }
+                }
+                let wanted = tracks
+                    .iter()
+                    .map(|(track, _)| (track.clone(), *track != id))
+                    .collect();
+                (wanted, before, "Solo")
+            }
+        };
+        let edits: Vec<(&str, Value)> = tracks
+            .iter()
+            .zip(&wanted)
+            .filter(|((_, muted), (_, want))| muted != want)
+            .map(|(_, (track, want))| ("track.set", json!({"trackId": track, "muted": want})))
+            .collect();
+        for part in edits.chunks(MAX_TRANSACTION_COMMANDS) {
+            self.act_together(label, part)?;
+        }
+        self.soloed = Some(before);
+        Ok(())
+    }
+
+    /// Sets a fader back to 0 dB, as FL Studio's reset does.
+    pub fn reset_fader(&mut self, index: usize) -> Result<(), Refusal> {
+        self.set_gain_db(index, 0.0, None)
     }
 
     /// Makes a new audio track, named after its place, and selects it. Audio, because it is the kind every engine
@@ -1293,6 +1385,129 @@ mod tests {
             .iter()
             .map(|strip| strip.held.clone())
             .collect()
+    }
+
+    #[test]
+    fn a_solo_mutes_the_other_tracks_and_a_second_puts_the_lights_back() {
+        let mut mixer = Mixer::demo_without_clips();
+        let tracks: Vec<usize> = (0..mixer.strips().len())
+            .filter(|&at| matches!(mixer.strips()[at].look.kind, Kind::Instrument | Kind::Audio))
+            .collect();
+        let chosen = tracks[1];
+        let lights = |mixer: &Mixer| -> Vec<bool> {
+            tracks
+                .iter()
+                .map(|&at| mixer.strips()[at].held.muted)
+                .collect()
+        };
+        let before = lights(&mixer);
+        mixer.solo(chosen).expect("the session applies the mutes");
+        for &at in &tracks {
+            assert_eq!(mixer.strips()[at].held.muted, at != chosen, "{at}");
+        }
+        mixer.solo(chosen).expect("the session applies the mutes");
+        assert_eq!(lights(&mixer), before);
+        // One step for undo each.
+        mixer.undo().unwrap();
+        assert!(mixer.strips()[tracks[0]].held.muted);
+        let master = mixer
+            .strips()
+            .iter()
+            .position(|strip| strip.look.kind == Kind::Master)
+            .unwrap();
+        assert!(mixer.solo(master).is_err());
+    }
+
+    #[test]
+    fn an_unsolo_puts_back_the_mutes_from_before_and_a_solo_moves() {
+        let mut mixer = Mixer::demo_without_clips();
+        let tracks: Vec<usize> = (0..mixer.strips().len())
+            .filter(|&at| matches!(mixer.strips()[at].look.kind, Kind::Instrument | Kind::Audio))
+            .collect();
+        let (quiet, kick, snare) = (tracks[0], tracks[1], tracks[2]);
+        if !mixer.strips()[quiet].held.muted {
+            mixer.toggle_mute(quiet).unwrap();
+        }
+        let before: Vec<bool> = tracks
+            .iter()
+            .map(|&at| mixer.strips()[at].held.muted)
+            .collect();
+        mixer.solo(kick).unwrap();
+        mixer.solo(snare).unwrap();
+        for &at in &tracks {
+            assert_eq!(mixer.strips()[at].held.muted, at != snare, "{at}");
+        }
+        mixer.solo(snare).unwrap();
+        let after: Vec<bool> = tracks
+            .iter()
+            .map(|&at| mixer.strips()[at].held.muted)
+            .collect();
+        assert_eq!(after, before, "the lights are as they were before the solo");
+        assert!(
+            mixer.strips()[quiet].held.muted,
+            "a track muted before stays muted"
+        );
+    }
+
+    #[test]
+    fn a_solo_survives_a_new_track_and_an_undone_unsolo() {
+        let mut mixer = Mixer::demo_without_clips();
+        let tracks = |mixer: &Mixer| -> Vec<usize> {
+            (0..mixer.strips().len())
+                .filter(|&at| {
+                    matches!(mixer.strips()[at].look.kind, Kind::Instrument | Kind::Audio)
+                })
+                .collect()
+        };
+        let lights = |mixer: &Mixer, of: &[usize]| -> Vec<bool> {
+            of.iter().map(|&at| mixer.strips()[at].held.muted).collect()
+        };
+        let first = tracks(&mixer);
+        let before = lights(&mixer, &first);
+        let kick = mixer.strips()[first[1]].id.clone();
+        let at = |mixer: &Mixer, id: &str| mixer.strips().iter().position(|s| s.id == id).unwrap();
+        mixer.solo(at(&mixer, &kick)).unwrap();
+        // A track made while soloed is heard, and stays as it is when the solo ends.
+        mixer.add_track().unwrap();
+        mixer.solo(at(&mixer, &kick)).unwrap();
+        let now = tracks(&mixer);
+        let made = *now
+            .iter()
+            .find(|at| !first.contains(at))
+            .unwrap_or(now.last().unwrap());
+        assert!(!mixer.strips()[made].held.muted);
+        let old: Vec<usize> = now.iter().copied().filter(|&t| t != made).collect();
+        assert_eq!(lights(&mixer, &old), before);
+        // Undo brings the solo back; the next right-click ends it again.
+        mixer.undo().unwrap();
+        mixer.solo(at(&mixer, &kick)).unwrap();
+        assert_eq!(lights(&mixer, &old), before);
+    }
+
+    #[test]
+    fn a_solo_reaches_more_tracks_than_a_transaction_holds() {
+        let mut mixer = Mixer::demo_without_clips();
+        for _ in 0..MAX_TRANSACTION_COMMANDS + 2 {
+            mixer.add_track().unwrap();
+        }
+        let tracks: Vec<usize> = (0..mixer.strips().len())
+            .filter(|&at| matches!(mixer.strips()[at].look.kind, Kind::Instrument | Kind::Audio))
+            .collect();
+        let chosen = *tracks.last().unwrap();
+        let before: Vec<bool> = tracks
+            .iter()
+            .map(|&at| mixer.strips()[at].held.muted)
+            .collect();
+        mixer.solo(chosen).expect("the mutes go in parts");
+        for &at in &tracks {
+            assert_eq!(mixer.strips()[at].held.muted, at != chosen, "{at}");
+        }
+        mixer.solo(chosen).unwrap();
+        let after: Vec<bool> = tracks
+            .iter()
+            .map(|&at| mixer.strips()[at].held.muted)
+            .collect();
+        assert_eq!(after, before);
     }
 
     #[test]
