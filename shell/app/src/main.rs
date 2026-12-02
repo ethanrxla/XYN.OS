@@ -177,6 +177,8 @@ struct Shell {
     /// The transport as last read, and when.
     transport: Transport,
     heard: Instant,
+    /// The mixer's play mode switches the playhead last started from.
+    switches: u64,
     sprites: HashMap<(Sheet, u32, u32), image::Handle>,
     /// The part that does not move, cut into layers, and a cache for each layer.
     layers: Vec<Vec<Shape>>,
@@ -333,6 +335,7 @@ impl Shell {
             arrangement,
             transport,
             heard: Instant::now(),
+            switches: 0,
             sprites,
             layers: Vec::new(),
             caches: Vec::new(),
@@ -923,7 +926,9 @@ impl Shell {
     /// Takes the transport the session last reported; the playhead runs on from it while playing.
     fn listen(&mut self) {
         let transport = Transport::of(self.mixer.project());
-        if transport != self.transport {
+        // A switch of play mode starts the playhead again from 0, though the transport may read the same.
+        if transport != self.transport || self.mixer.switches() != self.switches {
+            self.switches = self.mixer.switches();
             self.transport = transport;
             self.heard = Instant::now();
         }
@@ -2959,7 +2964,17 @@ mod tests {
             ("Pattern mode", Some("L"))
         );
         assert!(line.rest.starts_with("Off"), "{}", line.rest);
+        // Playing five seconds into the song, a switch starts the playhead again from 0, though the transport the
+        // session reports reads the same as at Play; looping, it comes back round within the pattern.
+        let _ = shell.update(Message::Play);
+        shell.heard -= std::time::Duration::from_secs(5);
+        assert!(shell.playhead() > 9000.0);
         let _ = shell.update(sent[1].clone());
+        assert!(shell.playhead() < 960.0, "{}", shell.playhead());
+        assert!(shell.transport.wrap > 0);
+        shell.heard -= std::time::Duration::from_secs(60);
+        assert!(shell.playhead() < shell.transport.wrap as f64);
+        let _ = shell.update(Message::Stop);
         assert_eq!(
             shell.mixer.play_mode().map(|(id, _)| id),
             Some(first.clone())

@@ -127,6 +127,8 @@ pub struct Mixer {
     told: Option<String>,
     /// The pattern a press on an empty part of the playlist places: the last one placed or made.
     brush: Option<String>,
+    /// Play mode switches made from here (`Mixer::switches`).
+    switches: u64,
     /// Whether this is the mockup's demo project (`--demo`), the only case where the look is the mockup's.
     demo: bool,
     /// Whether anything was asked of the session yet, so that the bar says nothing before the first change.
@@ -715,6 +717,7 @@ impl Mixer {
             project: Value::Null,
             told: None,
             brush: None,
+            switches: 0,
             demo: false,
             acted: false,
             soloed: None,
@@ -974,8 +977,15 @@ impl Mixer {
         self.act("transport.play", json!({}))
     }
 
-    /// Starts recording on the armed tracks.
+    /// Starts recording on the armed tracks, in song mode only (see [`Mixer::play_pattern`]).
     pub fn record(&mut self) -> Result<(), Refusal> {
+        if self.play_mode().is_some() {
+            return Err(Error {
+                code: ErrorCode::InvalidArgument,
+                message: "Recording works in song mode: press SONG first".to_owned(),
+                cycle_path: Vec::new(),
+            });
+        }
         self.act("transport.record", json!({}))
     }
 
@@ -987,11 +997,13 @@ impl Mixer {
         self.act("transport.seek", json!({"tick": tick}))
     }
 
-    /// The pattern a press on an empty bar places: the one last placed or made, else the session's last by id.
+    /// The picker's pattern: in pattern mode the one the session loops, else the one last placed, made or picked,
+    /// else the session's last by id.
     pub fn brush(&self) -> Option<String> {
         let patterns = self.project["patterns"].as_object();
-        self.brush
-            .clone()
+        self.play_mode()
+            .map(|(pattern, _)| pattern)
+            .or_else(|| self.brush.clone())
             .filter(|id| patterns.is_some_and(|patterns| patterns.contains_key(id)))
             .or_else(|| patterns.and_then(|patterns| patterns.keys().next_back().cloned()))
     }
@@ -1043,13 +1055,14 @@ impl Mixer {
         };
         let at = order.iter().position(|id| *id == now).unwrap_or(0) as i64;
         let next = (at + i64::from(step)).clamp(0, order.len() as i64 - 1) as usize;
-        if order[next] == now {
+        let next = order[next].clone();
+        if next == now {
             return Ok(());
         }
-        self.brush = Some(order[next].clone());
         if self.play_mode().is_some() {
-            return self.play_pattern();
+            return self.loop_pattern(next);
         }
+        self.brush = Some(next);
         Ok(())
     }
 
@@ -1107,22 +1120,46 @@ impl Mixer {
     /// FL Studio's PAT: loops the picker's pattern on its instrument track ([`Mixer::pattern_track`]).
     pub fn play_pattern(&mut self) -> Result<(), Refusal> {
         let pattern = self.brush().ok_or_else(no_pattern)?;
+        self.loop_pattern(pattern)
+    }
+
+    /// Loops a pattern on its track. The picker takes it only once the session has.
+    fn loop_pattern(&mut self, pattern: String) -> Result<(), Refusal> {
+        // Maolan writes a take at each pass of a loop and hands only the last to the session, so a recording and
+        // pattern mode are kept apart until loop takes come through whole.
+        if self.project["transport"]["mode"].as_str() == Some("recording") {
+            return Err(Error {
+                code: ErrorCode::InvalidArgument,
+                message: "Stop recording before switching to pattern mode".to_owned(),
+                cycle_path: Vec::new(),
+            });
+        }
         let track = self.pattern_track(&pattern).ok_or_else(|| Error {
             code: ErrorCode::NotFound,
             message: "Pattern mode plays on an instrument track, and the project has none"
                 .to_owned(),
             cycle_path: Vec::new(),
         })?;
-        self.brush = Some(pattern.clone());
         self.act(
             "transport.setPlayMode",
             json!({"mode": "pattern", "patternId": pattern, "trackId": track}),
-        )
+        )?;
+        self.brush = Some(pattern);
+        self.switches += 1;
+        Ok(())
     }
 
     /// FL Studio's SONG: plays the playlist.
     pub fn play_song(&mut self) -> Result<(), Refusal> {
-        self.act("transport.setPlayMode", json!({"mode": "song"}))
+        self.act("transport.setPlayMode", json!({"mode": "song"}))?;
+        self.switches += 1;
+        Ok(())
+    }
+
+    /// How many times the play mode was switched from here. Each switch moves the playhead to 0, even when the
+    /// transport the session reports reads the same as before.
+    pub fn switches(&self) -> u64 {
+        self.switches
     }
 
     /// Places a pattern on a track at a tick: the brush, the pattern last placed or made, or a new empty pattern one
@@ -1680,7 +1717,21 @@ mod tests {
             mixer.step_brush(1).unwrap();
         }
         assert_eq!(mixer.brush().as_ref(), order.last());
+        // A recording waits for song mode.
+        let refusal = mixer.record().unwrap_err();
+        assert!(refusal.message.contains("song mode"), "{}", refusal.message);
+        // The picker shows and steps from the pattern the session loops, whatever it last picked here (a shell
+        // opened on a session already in pattern mode picked nothing).
+        mixer.step_brush(-(order.len() as i32)).unwrap();
+        let looped = mixer.play_mode().unwrap().0;
+        assert_eq!(looped, order[0]);
+        mixer.brush = None;
+        assert_eq!(mixer.brush(), Some(looped));
+        mixer.step_brush(1).unwrap();
+        assert_eq!(mixer.play_mode().unwrap().0, order[1]);
+        let switches = mixer.switches();
         mixer.play_song().unwrap();
+        assert_eq!(mixer.switches(), switches + 1);
         assert_eq!(mixer.play_mode(), None);
         // In song mode the picker only picks.
         mixer.step_brush(-1).unwrap();

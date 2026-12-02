@@ -51,6 +51,22 @@ pub struct Transport {
     pub recording: bool,
     pub position: u64,
     pub bpm: f32,
+    /// In pattern mode, the pattern's length in ticks: the engine loops it from 0, so the playhead wraps there.
+    /// 0 in song mode.
+    pub wrap: u64,
+}
+
+/// The length in ticks of the pattern pattern mode loops, from the session's `playMode`; 0 in song mode.
+fn pattern_loop(project: &Value) -> u64 {
+    let mode = &project["playMode"];
+    if mode["mode"].as_str() != Some("pattern") {
+        return 0;
+    }
+    let steps = mode["patternId"]
+        .as_str()
+        .and_then(|id| project["patterns"][id]["steps"].as_array())
+        .map_or(1, |steps| steps.len().max(1));
+    steps as u64 * u64::from(TICKS_PER_BEAT / 4)
 }
 
 impl Transport {
@@ -65,6 +81,7 @@ impl Transport {
             recording: mode == "recording",
             position: transport["positionTicks"].as_u64().unwrap_or(0),
             bpm: transport["bpm"].as_f64().unwrap_or(tempo) as f32,
+            wrap: pattern_loop(project),
         }
     }
 
@@ -75,7 +92,12 @@ impl Transport {
         } else {
             0.0
         };
-        self.position as f64 + run
+        let at = self.position as f64 + run;
+        if self.wrap > 0 {
+            at % self.wrap as f64
+        } else {
+            at
+        }
     }
 
     /// The playhead as the mockup's counter writes it: bar, beat and tick in the beat, `001:01:000`, the bar and beat
@@ -1182,9 +1204,17 @@ mod tests {
             recording: false,
             position: 960,
             bpm: 120.0,
+            wrap: 0,
         };
         // Two beats a second at 120.
         assert_eq!(playing.at(1.0), 960.0 * 3.0);
+        // Looping a one-bar pattern, the playhead comes back round to the bar's start.
+        let looping = Transport {
+            wrap: 3840,
+            ..playing
+        };
+        assert_eq!(looping.at(2.0), 960.0 + 3840.0 - 3840.0);
+        assert_eq!(looping.at(1.5), 960.0 + 2880.0 - 3840.0);
         let stopped = Transport {
             playing: false,
             ..playing
