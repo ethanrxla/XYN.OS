@@ -1294,6 +1294,14 @@ impl Channel {
         Some(self.settings.state(self.sample.as_ref()?))
     }
 
+    /// The zone as `instrument.set` takes it: the plug-in's zone, naming its sound by the asset's hash alone (the
+    /// engine finds the file from the hash when it loads the sampler).
+    pub fn model_zone(&self) -> Option<Value> {
+        let mut zone = self.state()?;
+        zone.as_object_mut()?.remove("asset");
+        Some(zone)
+    }
+
     /// What the hint line says of a part of the window.
     pub fn hint(&self, hit: Hit) -> Hint {
         match hit {
@@ -2501,6 +2509,9 @@ mod tests {
         let hint = channel.hint(Hit::Control(Control::Attack));
         assert_eq!(hint.name, "Volume envelope attack");
         assert_eq!(hint.value.as_deref(), Some("0 ms"));
+        let zone = channel.model_zone().unwrap();
+        assert!(zone.get("asset").is_none());
+        assert_eq!(zone["sha256"], "0".repeat(64));
     }
 
     #[test]
