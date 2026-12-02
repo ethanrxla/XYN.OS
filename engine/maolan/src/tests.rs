@@ -1355,3 +1355,41 @@ fn switching_modes_reports_the_playhead_at_the_top() {
     );
     assert_eq!(rig.model()["transport"]["positionTicks"], 0);
 }
+
+#[test]
+fn an_instrument_sound_inside_a_bundle_is_refused_not_misread() {
+    let root = scratch();
+    let sha = write_tone(&root.join("kick.wav"), 48_000, 480);
+    let fake: Shared = Rc::new(RefCell::new(Fake::default()));
+    let mut adapter = Adapter::new(fake.clone(), &root);
+    let snapshot = |path: &str, root_relative: bool| {
+        json!({
+            "tracks": {
+                DEFAULT_MASTER_ID: master_track(),
+                KEYS: {"kind": "instrument", "name": "Keys", "armed": false, "gainDb": 0.0,
+                       "effects": {}, "effectChain": [],
+                       "sampler": {"zones": [{"sha256": sha}]}},
+            },
+            "assets": {&sha: {"path": path, "rootRelative": root_relative,
+                              "sampleRate": 48000, "frames": 480}},
+            "audioClips": {},
+            "tempoMap": TempoMap::default(),
+        })
+    };
+    // A bundle path: the plug-in would be handed a file under the store root instead.
+    let err = adapter
+        .restore_project(&snapshot(&format!("assets/{sha}"), false))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unsupported, "{err:?}");
+    assert!(err.message.contains("bundle"), "{}", err.message);
+    assert!(fake.borrow_mut().take_calls().is_empty());
+    // A legacy plain project whose file under the root has the sound's bytes plays.
+    adapter
+        .restore_project(&snapshot("kick.wav", false))
+        .unwrap();
+    assert!(
+        fake.borrow().tracks[&format!("xyn-{KEYS}")]
+            .instrument
+            .is_some()
+    );
+}

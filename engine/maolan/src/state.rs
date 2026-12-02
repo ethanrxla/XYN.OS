@@ -563,13 +563,14 @@ impl Mirror {
             mirror.insert_clip(id.clone(), clip, cx)?;
         }
         for track in mirror.tracks.values() {
-            for asset in track.sampler.iter().flat_map(SamplerDefinition::assets) {
-                if !mirror.assets.contains_key(asset) {
+            for sha256 in track.sampler.iter().flat_map(SamplerDefinition::assets) {
+                let Some(asset) = mirror.assets.get(sha256) else {
                     return Err(error(
                         ErrorCode::NotFound,
-                        format!("an instrument zone plays unregistered asset {asset}"),
+                        format!("an instrument zone plays unregistered asset {sha256}"),
                     ));
-                }
+                };
+                check_scoped_sound(sha256, asset, cx)?;
             }
         }
         for pattern in xyn_control::placed_patterns(snapshot)? {
@@ -594,6 +595,24 @@ impl Mirror {
         }
         Ok(mirror)
     }
+}
+
+/// The sampler plug-in reads any format it decodes, so a sound needs none of the WAV rules
+/// below. A path that is not root-relative is as for audio clips: it names the sound only when
+/// the file under the root has its exact bytes; otherwise it lies inside a project bundle, whose
+/// location the engine interface does not carry yet. O(file bytes) once per file version.
+fn check_scoped_sound(sha256: &str, asset: &AssetState, cx: &Context<'_>) -> Result<(), Error> {
+    if asset.scoped
+        && !cx
+            .sources
+            .inspect(&asset.path)
+            .is_ok_and(|inspected| inspected.sha256 == sha256)
+    {
+        return Err(unsupported(
+            "an instrument sound stored inside a project bundle",
+        ));
+    }
+    Ok(())
 }
 
 /// The engine plays at the device rate. Maolan would resample the source, but the model's clip
