@@ -945,7 +945,7 @@ fn instrument_sound_survives_history_checkpoint_and_crash_replay() {
         "project.open",
         json!({"path":"Song.json"}),
     );
-    let sampler = |session: &mut Session<Engine>, id| {
+    let sampler = |session: &mut Session<Engine>, id: &str| {
         apply(session, id, "project.get", json!({}))["tracks"][AVAILABLE]["sampler"].clone()
     };
     assert!(sampler(&mut session, "old").is_null());
