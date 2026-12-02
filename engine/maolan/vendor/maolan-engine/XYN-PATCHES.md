@@ -10,6 +10,8 @@ contains every patch, delete this directory and the `[patch]` entry and move the
 |---|---|---|---|
 | J: stereo width and channel swap | `message.rs`, `track/mod.rs`, `track/process.rs`, `engine/topology.rs`, `engine/runtime.rs`, `engine/history.rs` | The XynOS mixer strip's swap L/R and stereo separation play live (`Action::TrackSwapChannels`, `Action::TrackStereoWidth`) | `upstream/maolan/pr-j-stereo-width-swap.md`, not posted |
 
+| K: keep muted recording taps current | track/process.rs, track/mod.rs | Solo disables playback of other strips while armed tracks still capture each cycle | Regression and patch in XynOS PR #138, pending upstream submission |
+
 Check after any change. The repository's root workspace sits above this directory, so run
 Maolan's own tests on a copy (Linux):
 

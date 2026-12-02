@@ -19,11 +19,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
 };
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use xyn_control::{EngineControl, FinishedTake, PlacedPattern, ProjectContext, WaveEncoding};
 use xyn_protocol::{
     Command, Error, ErrorCode, PlayMode, Tempo, TransportCommand, TransportMode, TransportState,
@@ -145,15 +146,28 @@ fn needs_project(command: &Command) -> bool {
 /// here too (`contracts/control-api.md`, Recorded takes).
 pub const TAKES_DIR: &str = "takes";
 
+#[derive(Debug)]
+struct WavAlias(PathBuf);
+
+impl Drop for WavAlias {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        if let Some(parent) = self.0.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
+}
+
 /// The engine adapter. Called only on the session's control thread.
 #[derive(Debug)]
 pub struct Adapter<B> {
     backend: B,
     asset_root: PathBuf,
     host_root: PathBuf,
-    /// Private temporary directories containing each verified hash-named WAV link.
     wav_dir: PathBuf,
-    wav_links: BTreeMap<(PathBuf, String), tempfile::TempDir>,
+    wav_links: BTreeMap<(PathBuf, String), WavAlias>,
+    /// A stable private base. Maolan caches streams by filename even after a clip is removed.
+    wav_cache: Option<tempfile::TempDir>,
     project_generation: u64,
     /// The open project bundle's folder, which its assets' paths are relative to; `None` for a
     /// plain project (`ProjectContext`).
@@ -204,6 +218,7 @@ impl<B: Backend> Adapter<B> {
             midi_dir: asset_root.join(".xyn-daemon").join("midi"),
             wav_dir: asset_root.clone(),
             wav_links: BTreeMap::new(),
+            wav_cache: None,
             host_root: asset_root.clone(),
             asset_root,
             project_generation: 0,
@@ -640,9 +655,8 @@ impl<B: Backend> Adapter<B> {
         self.live.mirror.tracks.insert(target_id.clone(), live);
     }
 
-    /// Prepare new engine filenames before touching the graph. Unchanged sources use the
-    /// inspection cache. Each link has its own owner-only directory, so equal hashes from
-    /// different bundles can coexist while an open or rollback is in flight.
+    /// Prepare WAV aliases before touching the graph, in O(clips) lookups plus any uncached
+    /// source inspection. The same source path and hash get the same engine filename on undo.
     fn prepare_wav_links(&mut self, target: &Mirror) -> Result<(), Error> {
         let mut staged = BTreeMap::new();
         for clip in target.clips.values() {
@@ -655,22 +669,7 @@ impl<B: Backend> Adapter<B> {
             if self.wav_links.contains_key(&key) || staged.contains_key(&key) {
                 continue;
             }
-            let stage = || -> io::Result<tempfile::TempDir> {
-                let source = asset.path.canonicalize()?;
-                if self.sources.inspect(&source)?.sha256 != *hash {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "source hash changed",
-                    ));
-                }
-                let dir = tempfile::Builder::new()
-                    .prefix("xyn-wav-")
-                    .permissions(std::fs::Permissions::from_mode(0o700))
-                    .tempdir_in(&self.wav_dir)?;
-                symlink(source, dir.path().join(format!("{hash}.wav")))?;
-                Ok(dir)
-            };
-            let dir = stage().map_err(|err| {
+            let alias = self.stage_wav_alias(&asset.path, hash).map_err(|err| {
                 error(
                     ErrorCode::LoadFailed,
                     format!(
@@ -679,17 +678,46 @@ impl<B: Backend> Adapter<B> {
                     ),
                 )
             })?;
-            staged.insert(key, dir);
+            staged.insert(key, alias);
         }
         self.wav_links.extend(staged);
         Ok(())
     }
 
+    fn stage_wav_alias(&mut self, path: &Path, hash: &str) -> io::Result<WavAlias> {
+        let source = path.canonicalize()?;
+        if self.sources.inspect(&source)?.sha256 != hash {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source hash changed",
+            ));
+        }
+        if self.wav_cache.is_none() {
+            self.wav_cache = Some(
+                tempfile::Builder::new()
+                    .prefix("xyn-wav-")
+                    .permissions(std::fs::Permissions::from_mode(0o700))
+                    .tempdir_in(&self.wav_dir)?,
+            );
+        }
+        let cache = self.wav_cache.as_ref().expect("WAV cache directory");
+        let path_hash = Sha256::digest(path.as_os_str().as_encoded_bytes());
+        let parent = cache.path().join(format!("{path_hash:x}"));
+        match std::fs::DirBuilder::new().mode(0o700).create(&parent) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+        let alias = parent.join(format!("{hash}.wav"));
+        symlink(source, &alias)?;
+        Ok(WavAlias(alias))
+    }
+
     fn audio_load(&self, mirror: &Mirror, id: &str) -> ClipLoad {
         let mut load = mirror.clip_load(id);
         let hash = &mirror.clips[id].asset_sha256;
-        if let Some(dir) = self.wav_links.get(&(load.path.clone(), hash.clone())) {
-            load.path = dir.path().join(format!("{hash}.wav"));
+        if let Some(alias) = self.wav_links.get(&(load.path.clone(), hash.clone())) {
+            load.path.clone_from(&alias.0);
         }
         load
     }

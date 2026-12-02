@@ -423,14 +423,18 @@ impl TrackData {
     ) -> usize {
         self.apply_transport_sample_snapshot();
         if !self.output_enabled() {
-            let frames = self.compute_process_frames();
-            for out in audio_outputs.iter_mut() {
+            if let Some(out) = metronome_output.take() {
                 out.fill(0.0);
             }
-            if let Some(out) = metronome_output {
-                out.fill(0.0);
+            // Mute gates playback. An armed recording still needs its current
+            // input tap, which the output stage fills while writing silence.
+            if !(self.armed() && self.rt.record_tap_enabled) {
+                let frames = self.compute_process_frames();
+                for out in audio_outputs.iter_mut() {
+                    out.fill(0.0);
+                }
+                return frames;
             }
-            return frames;
         }
         // The output stage resolves the metronome source port through the
         // audio-route cache; the synthesized side buffer must be published

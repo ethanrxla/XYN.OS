@@ -5,7 +5,7 @@ so the session, and every client on the control socket, can make sound. Lifted f
 (`spikes/maolan/src/maolan.rs`). Wiring plan task C2.
 
 The engine is patched: `vendor/maolan-engine` is 0.4.29 from crates.io plus the XynOS patches listed
-in its `XYN-PATCHES.md` (so far J, track stereo width and channel swap), offered upstream first.
+in its `XYN-PATCHES.md` (stereo width, channel swap, and muted recording taps), offered upstream first.
 
 It is its own Cargo workspace with its own `Cargo.lock`: Maolan needs ALSA and JACK headers, which
 Codex Cloud does not have, so it stays out of the main workspace.
@@ -133,7 +133,8 @@ runs at `SCHED_FIFO` with its memory locked; `daos-smoke` checks both.
 
 - **Bundles.** `project.saveAs` writes a portable `.xyn` bundle with assets copied by hash.
   The adapter uses the engine's session directory for temporary `.wav` links to verified bundled
-  sources. It removes links when the graph releases them. Live edits and history use the same
+  sources. It removes links when the graph releases them and restores the same engine filenames
+  on undo, so Maolan can reuse its cached streams. Live edits and history use the same
   project context and verify the source as needed.
 - **Meters.** The Maolan client exposes output peaks. Full Xyn meter frames need pre- and post-fader
   sample peak, RMS, true peak and clip count. Upstream must expose these values or a control-thread

@@ -2154,6 +2154,16 @@ fn a_portable_audio_bundle_uses_a_private_verified_wav_alias() {
             & 0o777,
         0o700
     );
+    for _ in 0..3 {
+        rig.ok("audioClip.remove", json!({"clipId":CLIP}));
+        assert!(link.symlink_metadata().is_err());
+        rig.ok("project.undo", json!({}));
+        // Maolan's surviving track caches streams by this engine filename.
+        assert_eq!(
+            rig.fake.borrow().tracks[&format!("xyn-{A}")].clips[0].path,
+            link
+        );
+    }
     rig.ok("project.new", json!({}));
     assert!(link.symlink_metadata().is_err());
     write_sine(&source, 48_000, 4_800, 180.0);

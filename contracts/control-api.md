@@ -832,6 +832,7 @@ equal-power law. An unset pan is centred, about 3.01 dB down per channel
 relative to the previous live level. Phase inversion, channel swap and
 stereo separation are held across history, open, restart and crash recovery.
 Solo adds a mute to other strips while preserving their own mute settings.
+Armed tracks keep capturing live input while the strip is muted.
 Solo-safe tracks keep their own mute, and solo leaves the master's mute alone.
 The hardware master accepts gain and mute. Maolan refuses master pan and
 non-neutral phase, swap or separation settings before changing the engine.

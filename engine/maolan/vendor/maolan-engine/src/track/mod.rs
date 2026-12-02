@@ -1643,6 +1643,24 @@ mod tests {
     }
 
     #[test]
+    fn muted_armed_track_keeps_recording_new_input_in_each_cycle() {
+        let mut track = Track::new("t".to_string(), 1, 1, 0, 0, 8, 48_000.0);
+        track.set_input_monitor(vec![false]);
+        track.set_disk_monitor(vec![true]);
+        track.armed.store(true, Ordering::Relaxed);
+        track.rt.record_tap_enabled = true;
+        track.set_output_enabled(false);
+
+        for input in [[0.5, -0.25], [-0.25, 0.125]] {
+            let mut samples = [0.0; 8];
+            samples[..2].copy_from_slice(&input);
+            track.process_with_audio_input_blocks(&[&samples]);
+            assert_eq!(track.rt.record_tap_outs[0], samples);
+            assert_eq!(track.last_audio_outputs()[0], [0.0; 8]);
+        }
+    }
+
+    #[test]
     fn record_tap_falls_back_to_direct_input_when_no_internal_route_exists() {
         let mut track = Track::new("t".to_string(), 1, 1, 0, 0, 8, 48_000.0);
         track.set_input_monitor(vec![false]);

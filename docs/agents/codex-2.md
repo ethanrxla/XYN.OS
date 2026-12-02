@@ -565,3 +565,6 @@ was unavailable for opening their drafts. Stopped at the end of block W4.
 - The Maolan Cargo workspace now directly uses the already-locked xyn-render and
   tempfile 3.27.0 dependencies. tempfile is MIT OR Apache-2.0. The Maolan Nix
   source list already includes xyn-render. No change to the Maolan vendor pin.
+- PR #138 review fixes keep the Maolan recording tap active when solo mutes an
+  armed track and reuse stable private WAV aliases when Maolan caches a stream.
+  The small recording-tap patch is listed in the vendored Maolan patch notes.
