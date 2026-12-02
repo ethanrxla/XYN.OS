@@ -28,6 +28,7 @@ let
         ../../crates/xyn-daemon
         ../../crates/xyn-media
         ../../crates/xyn-meter
+        ../../crates/xyn-midi-file
         ../../crates/xyn-midi-sched
         ../../crates/xyn-model
         ../../crates/xyn-plugin-lab
@@ -36,6 +37,7 @@ let
         ../../crates/xyn-recall
         ../../crates/xyn-render
         ../../crates/xyn-sampler
+        ../../crates/xyn-take
         ../../crates/xyn-trace
         (lib.fileset.difference ./. (
           lib.fileset.unions [
