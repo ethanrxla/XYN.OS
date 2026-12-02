@@ -191,9 +191,12 @@ pub(crate) fn render(zone: &SamplerZone) -> Result<SamplerZone, &'static str> {
             // pitch shift then speeds it up again by `pitch`.
             StretchMode::Resample => resample(part, ch, factor),
             StretchMode::Stretch => {
+                // Short enough that both the input and WSOLA's output hold several grains, so a
+                // short trim pitched down still reads all of its input.
+                let shortest = len.min((len as f64 * target * pitch) as usize);
                 let window = (zone.sample_rate as usize / 25)
                     .max(64)
-                    .min(len / 2)
+                    .min(shortest / 4)
                     .max(16);
                 let long = wsola(part, ch, target * pitch, window);
                 resample(&long, ch, 1.0 / pitch)
@@ -594,6 +597,33 @@ mod tests {
         assert!((out.samples.len() as i64 - 4_800).abs() <= 1);
         let period = period_of(&out.samples[600..4200]);
         assert!((period - 50.0).abs() < 1.0, "{period}");
+    }
+
+    #[test]
+    fn a_short_trim_pitched_down_keeps_its_late_sound() {
+        // 25 ms of silence then 25 ms of tone, two octaves down at the same length.
+        let pcm: Arc<[f32]> = (0..2_400)
+            .map(|i| {
+                if i < 1_200 {
+                    0.0
+                } else {
+                    (i as f32 * 0.3).sin()
+                }
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let mut zone = SamplerZone::new(pcm, Channels::Mono, 48_000);
+        zone.effects.stretch = TimeStretch {
+            mode: StretchMode::Stretch,
+            pitch_cents: -2400.0,
+            ..TimeStretch::default()
+        };
+        let out = render(&zone).unwrap();
+        assert!((out.samples.len() as i64 - 2_400).abs() <= 1);
+        let late = out.samples[1_400..]
+            .iter()
+            .fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(late > 0.3, "{late}");
     }
 
     #[test]

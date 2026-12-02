@@ -1705,19 +1705,26 @@ impl Channel {
                     return Some(Hit::TuneLoop);
                 }
                 if WAVE.grown(4.0).holds(x, y) {
-                    let near = |f: f32| (WAVE.x + f * WAVE.w - x).abs() <= 5.0;
+                    // Trim markers are taken in the top half (their labels' side) and loop markers in the bottom
+                    // half, so each can be picked when they meet. Of a start and end on one spot, the side of
+                    // the press chooses: right for the end, left for the start.
                     let s = &self.settings;
-                    let mut markers =
-                        vec![(Marker::TrimStart, s.trim.0), (Marker::TrimEnd, s.trim.1)];
-                    if s.loop_on {
+                    let ((start, from), (end, to)) = if y < WAVE.y + WAVE.h / 2.0 || !s.loop_on {
+                        ((Marker::TrimStart, s.trim.0), (Marker::TrimEnd, s.trim.1))
+                    } else {
                         let (ls, le) = s.loop_span();
-                        markers.insert(0, (Marker::LoopEnd, le));
-                        markers.insert(0, (Marker::LoopStart, ls));
-                    }
-                    if let Some((marker, _)) = markers.iter().find(|(_, f)| near(*f)) {
-                        return Some(Hit::Marker(*marker));
-                    }
-                    return Some(Hit::Wave);
+                        ((Marker::LoopStart, ls), (Marker::LoopEnd, le))
+                    };
+                    let gap = |f: f32| (WAVE.x + f * WAVE.w - x).abs();
+                    let marker = match (gap(from) <= 5.0, gap(to) <= 5.0) {
+                        (true, true) if x >= WAVE.x + to * WAVE.w => Some(end),
+                        (true, true) if x <= WAVE.x + from * WAVE.w => Some(start),
+                        (true, true) => Some(if gap(from) < gap(to) { start } else { end }),
+                        (true, false) => Some(start),
+                        (false, true) => Some(end),
+                        (false, false) => None,
+                    };
+                    return Some(marker.map_or(Hit::Wave, Hit::Marker));
                 }
                 if NOTE.holds(x, y) {
                     return Some(Hit::Note);
@@ -1971,7 +1978,7 @@ impl Channel {
                 colour,
             });
         }
-        let line = |out: &mut Vec<Shape>, f: f32, colour: Colour, label: &str| {
+        let line = |out: &mut Vec<Shape>, f: f32, colour: Colour, label: &str, low: bool| {
             let x = WAVE.x + f.clamp(0.0, 1.0) * WAVE.w;
             out.push(Shape::Line {
                 points: vec![(x, WAVE.y), (x, WAVE.y + WAVE.h)],
@@ -1983,22 +1990,29 @@ impl Channel {
                 face: Face::Label700,
                 size: 9.0,
                 colour,
-                at: (x + 3.0, WAVE.y + 7.0),
+                at: (
+                    x + 3.0,
+                    if low {
+                        WAVE.y + WAVE.h - 7.0
+                    } else {
+                        WAVE.y + 7.0
+                    },
+                ),
                 anchor: Anchor::Start,
                 up: false,
             });
         };
         if self.sample.is_some() && p.error.is_none() {
             let s = &self.settings;
-            line(out, s.trim.0, design.text, "S");
-            line(out, s.trim.1, design.text, "E");
+            line(out, s.trim.0, design.text, "S", false);
+            line(out, s.trim.1, design.text, "E", false);
             if s.loop_on {
                 let (ls, le) = s.loop_span();
-                line(out, ls, design.play, "L");
-                line(out, le, design.play, "L");
+                line(out, ls, design.play, "L", true);
+                line(out, le, design.play, "L", true);
             }
             if self.settings.start_offset > 0.0 {
-                line(out, p.start, design.info, "O");
+                line(out, p.start, design.info, "O", false);
             }
         }
 
@@ -2564,7 +2578,7 @@ mod tests {
         channel.drag_marker(Marker::LoopEnd, 0.5);
         assert!(channel.settings.loop_on);
         assert_eq!(
-            channel.hit(WAVE.x + WAVE.w / 2.0, WAVE.y + 50.0),
+            channel.hit(WAVE.x + WAVE.w / 2.0, WAVE.y + WAVE.h - 10.0),
             Some(Hit::Marker(Marker::LoopEnd))
         );
         assert!(channel.tune_loop().unwrap().starts_with("Loop end moved"));
@@ -2627,6 +2641,34 @@ mod tests {
         assert!(s.trim.0 <= ls && ls <= le && le <= s.trim.1, "{s:?}");
         assert_eq!(s.loop_points, (ls, le));
         assert!(channel.preview.error.is_none());
+    }
+
+    #[test]
+    fn markers_on_one_spot_can_each_be_picked() {
+        let mut channel = channel();
+        channel.press(Control::LoopOn, false);
+        assert!(channel.settings.loop_on);
+        channel.drag_marker(Marker::TrimStart, 0.8);
+        let (ls, le) = channel.settings.loop_span();
+        assert_eq!((ls, le), (0.8, 0.8));
+        let x = WAVE.x + 0.8 * WAVE.w;
+        let (top, bottom) = (WAVE.y + 10.0, WAVE.y + WAVE.h - 10.0);
+        assert_eq!(
+            channel.hit(x - 2.0, top),
+            Some(Hit::Marker(Marker::TrimStart))
+        );
+        assert_eq!(
+            channel.hit(x + 2.0, bottom),
+            Some(Hit::Marker(Marker::LoopEnd))
+        );
+        assert_eq!(
+            channel.hit(x - 2.0, bottom),
+            Some(Hit::Marker(Marker::LoopStart))
+        );
+        // The loop end, picked, moves out again.
+        channel.drag_marker(Marker::TrimEnd, 1.0);
+        channel.drag_marker(Marker::LoopEnd, 0.9);
+        assert_eq!(channel.settings.loop_span(), (0.8, 0.9));
     }
 
     #[test]
