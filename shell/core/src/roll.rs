@@ -750,14 +750,18 @@ impl Sheet {
             (Tool::Draw, false) => "No pattern here yet: the first note drawn makes one",
             (Tool::Delete, _) => "Click a note to delete it",
         };
-        if view.width > SNAP_X + SNAP_W + 420.0 {
+        if view.width > SNAP_X + SNAP_W + 470.0 {
             text(
                 &mut out,
                 help,
                 Face::Label600,
                 11.0,
                 design.text_muted,
-                (view.width - 10.0, TOOLBAR / 2.0),
+                // Clear of the window's fill and close buttons at the bar's right end.
+                (
+                    view.width - 10.0 - 2.0 * crate::windows::BUTTON - 4.0,
+                    TOOLBAR / 2.0,
+                ),
                 Anchor::End,
             );
         }

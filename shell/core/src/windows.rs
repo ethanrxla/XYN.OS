@@ -91,6 +91,15 @@ impl Window {
         }
     }
 
+    /// The height of its title bar, which moves it. The channel rack's header and the piano roll's tool bar are their title bars.
+    pub fn title(self) -> f32 {
+        match self {
+            Self::ChannelRack => crate::rack::HEADER,
+            Self::PianoRoll => crate::roll::TOOLBAR,
+            _ => TITLE,
+        }
+    }
+
     /// Whether its corner resizes it. The mixer's strips and panel are drawn at fixed sizes, so it only moves.
     pub fn resizable(self) -> bool {
         self != Self::Mixer
@@ -309,7 +318,7 @@ impl Windows {
             .rev()
             .find(|placed| placed.open && placed.rect.holds(x, y))?;
         let rect = placed.rect;
-        let zone = if y < rect.y + TITLE {
+        let zone = if y < rect.y + placed.window.title() {
             let right = rect.x + rect.w;
             if x >= right - 4.0 - BUTTON {
                 Zone::Close
@@ -333,7 +342,7 @@ impl Windows {
     pub fn buttons(&self, window: Window) -> (Rect, Rect) {
         let rect = self.frame(window);
         let right = rect.x + rect.w - 4.0;
-        let y = rect.y + (TITLE - BUTTON) / 2.0;
+        let y = rect.y + (window.title() - BUTTON) / 2.0;
         (
             Rect::new(right - BUTTON, y, BUTTON, BUTTON),
             Rect::new(right - 2.0 * BUTTON, y, BUTTON, BUTTON),
@@ -478,9 +487,7 @@ fn keep_on(mut rect: Rect, workspace: Rect) -> Rect {
     rect.h = rect.h.min(workspace.h);
     let (left, right) = (workspace.x, workspace.x + workspace.w);
     rect.x = rect.x.clamp(left - rect.w + KEEP, right - KEEP);
-    rect.y = rect
-        .y
-        .clamp(workspace.y, workspace.y + workspace.h - TITLE);
+    rect.y = rect.y.clamp(workspace.y, workspace.y + workspace.h - TITLE);
     rect
 }
 

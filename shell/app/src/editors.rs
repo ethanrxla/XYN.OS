@@ -2,16 +2,14 @@
 //! and `xyn_shell_core::roll`, and turning presses into the shell's messages. What a press does to the project is
 //! done in the core, through the session (`Rack::press_step`, `Roll::apply`).
 
-use std::cell::Cell;
-
 use iced::widget::canvas::{self, Geometry};
-use iced::{Event, Rectangle, Renderer, Theme, keyboard, mouse, window};
+use iced::{Event, Rectangle, Renderer, Theme, mouse, window};
 use xyn_shell_core::hint::Over;
 use xyn_shell_core::mixer::db_to_fader;
 use xyn_shell_core::rack::{self, View};
 use xyn_shell_core::roll::{self, Drag, Edit, SNAPS, Tool, dragged};
 
-use crate::{FRAME, Message, Shell, hover};
+use crate::{FRAME, Message, Shell, hover, modifiers};
 
 /// How far a level knob turns for a pixel of drag: the whole way in 120 pixels.
 const KNOB_TRAVEL: f32 = 120.0;
@@ -24,33 +22,23 @@ fn wheel(delta: &mouse::ScrollDelta) -> (f32, f32) {
     }
 }
 
-thread_local! {
-    static SHIFT: Cell<bool> = const { Cell::new(false) };
-}
-
 /// The channel rack's canvas.
 #[derive(Debug)]
 pub struct Rack<'a> {
     pub shell: &'a Shell,
 }
 
-/// The rack's own state: how far it is scrolled, a level knob held (where it started and the press's height),
-/// and what the pointer was last over.
+/// The rack's own state: a level knob held (where it started and the press's height), and what the pointer was
+/// last over. How far it is scrolled is the shell's (`Shell::rack_view`).
 #[derive(Debug, Default)]
 pub struct RackState {
-    scrolled: (f32, f32),
     knob: Option<(f32, f32)>,
     over: Option<Over>,
 }
 
 impl Rack<'_> {
-    fn view(&self, scrolled: (f32, f32), bounds: Rectangle) -> View {
-        self.shell.rack.clamped(View {
-            left: scrolled.0,
-            top: scrolled.1,
-            width: bounds.width,
-            height: bounds.height,
-        })
+    fn view(&self, bounds: Rectangle) -> View {
+        self.shell.rack_view(bounds.width, bounds.height)
     }
 }
 
@@ -65,7 +53,7 @@ impl canvas::Program<Message> for Rack<'_> {
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
         let shell = self.shell;
-        let view = self.view(state.scrolled, bounds);
+        let view = self.view(bounds);
         match event {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if let Some((from, y)) = state.knob {
@@ -116,7 +104,7 @@ impl canvas::Program<Message> for Rack<'_> {
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 cursor.position_in(bounds)?;
                 let (x, y) = wheel(delta);
-                let (x, y) = if SHIFT.with(Cell::get) {
+                let (x, y) = if modifiers().shift() {
                     (y, 0.0)
                 } else {
                     (x, y)
@@ -126,12 +114,8 @@ impl canvas::Program<Message> for Rack<'_> {
                     top: view.top - y,
                     ..view
                 });
-                state.scrolled = (moved.left, moved.top);
+                shell.scrolled.rack.set((moved.left, moved.top));
                 Some(canvas::Action::request_redraw().and_capture())
-            }
-            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                SHIFT.with(|shift| shift.set(modifiers.shift()));
-                None
             }
             _ => None,
         }
@@ -147,7 +131,8 @@ impl canvas::Program<Message> for Rack<'_> {
     ) -> Vec<Geometry> {
         let shell = self.shell;
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let view = self.view(state.scrolled, bounds);
+        let _ = state;
+        let view = self.view(bounds);
         shell.paint(&mut frame, &shell.rack.shapes(&shell.mixer, view));
         vec![frame.into_geometry()]
     }
@@ -186,27 +171,35 @@ pub struct Roll<'a> {
     pub shell: &'a Shell,
 }
 
-/// The roll's own state: how far it is scrolled (none until it is first drawn, when it goes to the notes), a
-/// note held (where the press was, and the drag so far), and what the pointer was last over.
+/// The roll's own state: a note held (where the press was, and the drag so far), and what the pointer was last
+/// over. How far it is scrolled is the shell's.
 #[derive(Debug, Default)]
 pub struct RollState {
-    scrolled: Option<(f32, f32)>,
     held: Option<Held>,
     over: Option<Over>,
 }
 
 impl Roll<'_> {
-    fn view(&self, scrolled: Option<(f32, f32)>, bounds: Rectangle) -> View {
-        let sheet = &self.shell.sheet;
-        let view = View {
-            left: 0.0,
-            top: 0.0,
-            width: bounds.width,
-            height: bounds.height,
-        };
-        let (left, top) = scrolled.unwrap_or((0.0, sheet.first_top(view)));
-        sheet.clamped(View { left, top, ..view })
+    fn view(&self, bounds: Rectangle) -> View {
+        roll_view(self.shell, bounds.width, bounds.height)
     }
+}
+
+/// The piano roll's view at this size, scrolled as it was left (to the notes, the first time).
+pub fn roll_view(shell: &Shell, width: f32, height: f32) -> View {
+    let sheet = &shell.sheet;
+    let view = View {
+        left: 0.0,
+        top: 0.0,
+        width,
+        height,
+    };
+    let (left, top) = shell
+        .scrolled
+        .roll
+        .get()
+        .unwrap_or((0.0, sheet.first_top(view)));
+    sheet.clamped(View { left, top, ..view })
 }
 
 impl canvas::Program<Message> for Roll<'_> {
@@ -222,7 +215,7 @@ impl canvas::Program<Message> for Roll<'_> {
         let shell = self.shell;
         let sheet = &shell.sheet;
         let roll = &shell.roll;
-        let view = self.view(state.scrolled, bounds);
+        let view = self.view(bounds);
         match event {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if let Some(held) = &mut state.held {
@@ -301,7 +294,7 @@ impl canvas::Program<Message> for Roll<'_> {
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 cursor.position_in(bounds)?;
                 let (x, y) = wheel(delta);
-                let (x, y) = if SHIFT.with(Cell::get) {
+                let (x, y) = if modifiers().shift() {
                     (y, 0.0)
                 } else {
                     (x, y)
@@ -311,12 +304,8 @@ impl canvas::Program<Message> for Roll<'_> {
                     top: view.top - y,
                     ..view
                 });
-                state.scrolled = Some((moved.left, moved.top));
+                shell.scrolled.roll.set(Some((moved.left, moved.top)));
                 Some(canvas::Action::request_redraw().and_capture())
-            }
-            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                SHIFT.with(|shift| shift.set(modifiers.shift()));
-                None
             }
             Event::Window(window::Event::RedrawRequested(now)) if state.held.is_some() => {
                 Some(canvas::Action::request_redraw_at(*now + FRAME))
@@ -335,7 +324,7 @@ impl canvas::Program<Message> for Roll<'_> {
     ) -> Vec<Geometry> {
         let shell = self.shell;
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let view = self.view(state.scrolled, bounds);
+        let view = self.view(bounds);
         // Inside the dead zone a release only selects, so no move is shown either.
         let drag = state
             .held

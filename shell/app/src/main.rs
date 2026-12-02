@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, LineCap, LineJoin, Path, Stroke, path};
 use iced::widget::text::{LineHeight, Shaping};
-use iced::widget::{Stack, container, image, scrollable};
+use iced::widget::{Stack, container, image, pin, scrollable};
 use iced::{
     Background, Color, Element, Event, Font, Length, Point, Radians, Rectangle, Renderer, Size,
     Subscription, Task, Theme, Vector, alignment, font, keyboard, mouse, window,
@@ -51,8 +51,9 @@ use xyn_shell_core::paint::{
     Anchor, Colour, Control, Design, Face, Hit, Layout, Rect as PaintRect, Shape, Sheet,
 };
 use xyn_shell_core::playlist::{Arrangement, Spot, Transport, View};
-use xyn_shell_core::rack::{Key, Pane, Rack};
+use xyn_shell_core::rack::{Key, Rack};
 use xyn_shell_core::roll::{Edit, Roll, Sheet as Notes, Tool};
+use xyn_shell_core::windows::{Window, Windows, Zone};
 
 mod editors;
 
@@ -112,8 +113,23 @@ enum Message {
     Unhover(Over),
     /// A key was pressed that no widget took: the keymap says what it does.
     Key(Chord),
-    /// Shows the playlist, the channel rack or the piano roll over the mixer.
-    Pane(Pane),
+    /// Opens a window in front, brings it forward, or closes it if it is in front (the F keys).
+    Show(Window),
+    /// Shows or hides the browser.
+    Browser,
+    /// A press in a window that is not in front: it comes forward once the press is let go.
+    Focus(Window),
+    /// A press on a window's title bar or resize corner, at this point of the page.
+    WindowPress(f32, f32),
+    /// The held title bar or corner was dragged here.
+    WindowDrag(f32, f32),
+    WindowRelease,
+    /// Fills the workspace with a window, or puts it back.
+    Fill(Window),
+    /// Closes every window (F12).
+    CloseAll,
+    /// Puts every window back where the layout first has it.
+    ResetWindows,
     /// A rack row's channel button: the piano roll edits its pattern. Pressed again, the piano roll opens.
     Choose(usize),
     /// A step of a rack row: (row, step).
@@ -138,9 +154,7 @@ struct Shell {
     /// The window's frame from the layout mockup, and its layers under and over the playlist, each cached.
     chrome: Chrome,
     under: Vec<Vec<Shape>>,
-    over: Vec<Vec<Shape>>,
     under_caches: Vec<canvas::Cache>,
-    over_caches: Vec<canvas::Cache>,
     /// How much the 1920 by 1080 page is scaled to fill the window.
     scale: f32,
     /// The track whose fader is held, and the number of its drag. By id, since a refresh may move its strip.
@@ -160,8 +174,17 @@ struct Shell {
     hovered: Option<Over>,
     /// Which chord does which action: what the shell acts on and the hint line shows.
     keys: Keys,
-    /// What is shown over the mixer.
-    pane: Pane,
+    /// The windows: which are open, where, and which is in front.
+    windows: Windows,
+    /// Each open window's frame, cut into layers, under and over its content, with their caches.
+    window_layers: Vec<Layers>,
+    /// How far each editor is scrolled. Kept here rather than in its canvas, since a window brought forward
+    /// moves its canvas in the stack and Iced makes a moved canvas's state anew.
+    scrolled: Scrolled,
+    /// When a title bar was last pressed, for a double press.
+    titled: Cell<Option<(Window, Instant)>>,
+    /// Where the window arrangement is kept between runs.
+    saved: Option<std::path::PathBuf>,
     /// The channel rack and the row the piano roll edits, by its key so that it stays chosen across refreshes.
     rack: Rack,
     focus: Option<Key>,
@@ -205,7 +228,18 @@ fn fonts() -> Vec<Vec<u8>> {
 impl Shell {
     fn new() -> Self {
         let opened = OPENED.lock().ok().and_then(|mut opened| opened.take());
-        Self::with(opened.unwrap_or_else(Mixer::demo))
+        let mut shell = Self::with(opened.unwrap_or_else(Mixer::demo));
+        // The windows open where they were left (`~/.config/xyn/windows.json`).
+        shell.saved = config_dir().map(|dir| dir.join("windows.json"));
+        if let Some(text) = shell
+            .saved
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+        {
+            shell.windows = Windows::load(&text);
+            shell.relayer();
+        }
+        shell
     }
 
     fn with(mixer: Mixer) -> Self {
@@ -250,9 +284,7 @@ impl Shell {
             caches: Vec::new(),
             chrome: Chrome::default(),
             under: Vec::new(),
-            over: Vec::new(),
             under_caches: Vec::new(),
-            over_caches: Vec::new(),
             scale: 1.0,
             held: None,
             shape,
@@ -264,7 +296,11 @@ impl Shell {
             polled: Cell::new(Instant::now()),
             hovered: None,
             keys: Keys::xynos(),
-            pane: Pane::default(),
+            windows: Windows::new(),
+            window_layers: Vec::new(),
+            scrolled: Scrolled::default(),
+            titled: Cell::new(None),
+            saved: None,
             rack,
             focus: None,
             roll: Roll::default(),
@@ -288,16 +324,49 @@ impl Shell {
             playing: self.transport.playing,
             recording: self.transport.recording,
             bpm: f64::from(self.transport.bpm),
-            pane: self.pane,
+            windows: &self.windows,
         });
         self.under = layered(std::mem::take(&mut self.chrome.under));
-        self.over = layered(std::mem::take(&mut self.chrome.over));
         self.under_caches
             .resize_with(self.under.len(), canvas::Cache::new);
-        self.over_caches
-            .resize_with(self.over.len(), canvas::Cache::new);
-        for cache in self.under_caches.iter().chain(&self.over_caches) {
+        for cache in &self.under_caches {
             cache.clear();
+        }
+        self.window_layers = self
+            .chrome
+            .windows
+            .iter_mut()
+            .map(Layers::of)
+            .collect();
+    }
+
+    /// The channel rack's view at this size, scrolled as it was left.
+    fn rack_view(&self, width: f32, height: f32) -> xyn_shell_core::rack::View {
+        let (left, top) = self.scrolled.rack.get();
+        self.rack.clamped(xyn_shell_core::rack::View {
+            left,
+            top,
+            width,
+            height,
+        })
+    }
+
+    /// The layers of an open window's frame.
+    fn layers(&self, window: Window) -> Option<&Layers> {
+        self.window_layers
+            .iter()
+            .find(|layers| layers.window == window)
+    }
+
+    /// Writes the window arrangement where the next run reads it.
+    fn save_windows(&self) {
+        if let Some(path) = &self.saved {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(why) = std::fs::write(path, self.windows.save()) {
+                eprintln!("the window arrangement could not be saved: {why}");
+            }
         }
     }
 
@@ -316,7 +385,7 @@ impl Shell {
                 return Task::none();
             }
             Message::Key(chord) => {
-                return match self.keys.target(chord).and_then(Self::act) {
+                return match self.keys.target(chord).and_then(|target| self.act(target)) {
                     Some(message) => self.update(message),
                     None => Task::none(),
                 };
@@ -362,13 +431,76 @@ impl Shell {
                 Ok(())
             }
             Message::AddTrack => self.mixer.add_track(),
-            Message::Pane(pane) => {
-                self.pane = pane;
+            Message::Show(window) => {
+                self.windows.toggle(window);
+                self.save_windows();
+                Ok(())
+            }
+            Message::Browser => {
+                self.windows.toggle_browser();
+                self.save_windows();
+                Ok(())
+            }
+            Message::Focus(window) => {
+                if self.windows.front() != Some(window) {
+                    self.windows.focus(window);
+                    self.save_windows();
+                }
+                Ok(())
+            }
+            Message::WindowPress(x, y) => {
+                match self.windows.press(x, y) {
+                    Some((window, Zone::Title)) => {
+                        // A second press on the same title bar within a third of a second fills the workspace.
+                        let now = Instant::now();
+                        let double = self.titled.get().is_some_and(|(was, at)| {
+                            was == window && now.duration_since(at) < DOUBLE
+                        });
+                        if double {
+                            self.windows.release();
+                            self.windows.toggle_maximize(window);
+                            self.titled.set(None);
+                        } else {
+                            self.titled.set(Some((window, now)));
+                        }
+                    }
+                    Some((window, Zone::Close)) => self.windows.close(window),
+                    Some((window, Zone::Maximize)) => self.windows.toggle_maximize(window),
+                    _ => {}
+                }
+                self.save_windows();
+                Ok(())
+            }
+            Message::WindowDrag(x, y) => {
+                if !self.windows.drag_to(x, y) {
+                    return Task::none();
+                }
+                Ok(())
+            }
+            Message::WindowRelease => {
+                if self.windows.release() {
+                    self.save_windows();
+                }
+                Ok(())
+            }
+            Message::Fill(window) => {
+                self.windows.toggle_maximize(window);
+                self.save_windows();
+                Ok(())
+            }
+            Message::CloseAll => {
+                self.windows.close_all();
+                self.save_windows();
+                Ok(())
+            }
+            Message::ResetWindows => {
+                self.windows.reset();
+                self.save_windows();
                 Ok(())
             }
             Message::Choose(line) => {
                 if self.rack.focus == Some(line) {
-                    self.pane = Pane::Roll;
+                    self.windows.focus(Window::PianoRoll);
                 }
                 self.focus = self.rack.key(&self.mixer, line);
                 if let Some(index) = self.rack.lines.get(line).and_then(|row| row.strip) {
@@ -388,7 +520,9 @@ impl Shell {
                 Ok(())
             }
             // The keys for the selected note act only while the piano roll is shown.
-            Message::Roll(Edit::Transpose(_) | Edit::RemoveSelected) if self.pane != Pane::Roll => {
+            Message::Roll(Edit::Transpose(_) | Edit::RemoveSelected)
+                if self.windows.front() != Some(Window::PianoRoll) =>
+            {
                 Ok(())
             }
             Message::Roll(edit) => match self.roll.apply(&mut self.mixer, &self.rack, edit) {
@@ -487,13 +621,18 @@ impl Shell {
 
     /// What an action of the keymap does in the shell, by its target id. An action the shell does not have yet
     /// does nothing (the keymap presets bind more than the shell has).
-    fn act(target: &str) -> Option<Message> {
+    fn act(&self, target: &str) -> Option<Message> {
         match target {
             action::TRANSPORT_TOGGLE => Some(Message::Toggle),
             action::UNDO => Some(Message::Undo),
-            action::ARRANGE => Some(Message::Pane(Pane::Playlist)),
-            action::CHANNEL_RACK => Some(Message::Pane(Pane::Rack)),
-            action::PIANO_ROLL => Some(Message::Pane(Pane::Roll)),
+            action::ARRANGE => Some(Message::Show(Window::Playlist)),
+            action::CHANNEL_RACK => Some(Message::Show(Window::ChannelRack)),
+            action::PIANO_ROLL => Some(Message::Show(Window::PianoRoll)),
+            action::MIXER => Some(Message::Show(Window::Mixer)),
+            action::BROWSER => Some(Message::Browser),
+            action::CLOSE_ALL => Some(Message::CloseAll),
+            action::RESET_WINDOWS => Some(Message::ResetWindows),
+            action::FILL => self.windows.front().map(Message::Fill),
             action::TOOL_DRAW => Some(Message::Roll(Edit::Tool(Tool::Draw))),
             action::TOOL_DELETE => Some(Message::Roll(Edit::Tool(Tool::Delete))),
             action::NOTE_DELETE => Some(Message::Roll(Edit::RemoveSelected)),
@@ -513,6 +652,7 @@ impl Shell {
             rack: &self.rack,
             sheet: &self.sheet,
             roll: &self.roll,
+            windows: &self.windows,
         };
         let hint = describe(self.hovered?, now)?;
         Some(Line::of(&hint, &self.keys))
@@ -567,6 +707,7 @@ impl Shell {
         // A project wider than the window scrolls sideways; the canvases still get the pointer in their own
         // coordinates, so what a press is on does not change.
         scrollable(stacked.push(part(None)))
+            .id(STRIPS_SCROLL)
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new()
                     .width(SCROLL)
@@ -580,65 +721,57 @@ impl Shell {
     /// The window as the layout mockup draws it, on a 1920 by 1080 page scaled to the window: the frame, the
     /// playlist in its window, and the mixer floating over it with its strips and the selected track's panel.
     fn view(&self) -> Element<'_, Message> {
+        // A window may be dragged partly off the page, so its content is pinned at its place, which may be less
+        // than nothing.
         fn place(content: Element<'_, Message>, at: PaintRect) -> Element<'_, Message> {
-            container(content)
-                .padding(iced::Padding {
-                    top: at.y,
-                    left: at.x,
-                    right: 0.0,
-                    bottom: 0.0,
-                })
-                .width(Length::Fixed(at.x + at.w))
-                .height(Length::Fixed(at.y + at.h))
-                .into()
+            pin(content).position(Point::new(at.x, at.y)).into()
         }
         let frame = |part: Part| {
             Canvas::new(Framed { shell: self, part })
                 .width(Length::Fixed(chrome::WIDTH))
                 .height(Length::Fixed(chrome::HEIGHT))
         };
+        let sized = |at: PaintRect| (Length::Fixed(at.w.max(0.0)), Length::Fixed(at.h.max(0.0)));
         let mut page = Stack::new();
         for layer in 0..self.under.len() {
             page = page.push(frame(Part::Under(layer)));
         }
         page = page.push(frame(Part::Counter));
-        // The playlist's window holds the playlist, or the piano roll in its place; the channel rack floats over
-        // the playlist where the mockup has it.
-        let sized = |at: PaintRect| (Length::Fixed(at.w), Length::Fixed(at.h));
-        let (wide, high) = sized(chrome::PLAYLIST);
-        let roll = self.pane == Pane::Roll;
-        let main: Element<'_, Message> = if roll {
-            // The piano roll stops above the mixer window, so that its velocity lane is never under it.
-            let (wide, high) = sized(chrome::ROLL);
-            Canvas::new(editors::Roll { shell: self })
-                .width(wide)
-                .height(high)
-                .into()
-        } else {
-            Canvas::new(Playlist { shell: self })
-                .width(wide)
-                .height(high)
-                .into()
-        };
-        page = page.push(place(
-            main,
-            if roll { chrome::ROLL } else { chrome::PLAYLIST },
-        ));
-        if self.pane == Pane::Rack {
-            let (wide, high) = sized(chrome::RACK);
-            page = page.push(place(
-                Canvas::new(editors::Rack { shell: self })
+        page = page.push(frame(Part::Presses));
+        // The open windows, back to front. Each keeps the pointer from those behind it (`Part::Shield`), draws its
+        // frame, its content, and over them its title bar's buttons and the presses on its frame (`Part::Handle`).
+        for placed in self.windows.shown() {
+            let window = placed.window;
+            let Some(layers) = self.layers(window) else {
+                continue;
+            };
+            page = page.push(frame(Part::Shield(window)));
+            for layer in 0..layers.back.len() {
+                page = page.push(frame(Part::Back(window, layer)));
+            }
+            let at = chrome::content(window, placed.rect);
+            let (wide, high) = sized(at);
+            let content: Element<'_, Message> = match window {
+                Window::Playlist => Canvas::new(Playlist { shell: self })
                     .width(wide)
                     .height(high)
                     .into(),
-                chrome::RACK,
-            ));
+                Window::ChannelRack => Canvas::new(editors::Rack { shell: self })
+                    .width(wide)
+                    .height(high)
+                    .into(),
+                Window::PianoRoll => Canvas::new(editors::Roll { shell: self })
+                    .width(wide)
+                    .height(high)
+                    .into(),
+                Window::Mixer => self.strips(),
+            };
+            page = page.push(place(content, at));
+            for layer in 0..layers.front.len() {
+                page = page.push(frame(Part::Front(window, layer)));
+            }
+            page = page.push(frame(Part::Handle(window)));
         }
-        for layer in 0..self.over.len() {
-            page = page.push(frame(Part::Over(layer)));
-        }
-        page = page.push(frame(Part::Presses));
-        page = page.push(place(self.strips(), chrome::STRIPS));
         // The hint line, in the menu row's sunk display.
         page = page.push(place(
             hint::line(self.hint(), self.mixer.status()),
@@ -1019,15 +1152,72 @@ impl canvas::Program<Message> for Strips<'_> {
 /// A part of the window's frame (`xyn_shell_core::chrome`).
 #[derive(Debug, Clone, Copy)]
 enum Part {
-    /// A layer of the frame under the playlist.
+    /// A layer of the frame under every window: the toolbar, the browser, the status bar.
     Under(usize),
     /// The counter's figures, drawn every frame while playing.
     Counter,
-    /// A layer of the mixer window, over the playlist.
-    Over(usize),
-    /// Draws nothing: takes the presses on the frame, and every press on the mixer window that its strips do not
-    /// take, so that none reaches the playlist under it.
+    /// Draws nothing: takes the presses on the toolbar, the browser and the status bar, and follows the
+    /// modifier keys for the wheel.
     Presses,
+    /// Draws nothing: keeps every press, the wheel and the pointer that a window's content does not take from
+    /// what lies behind the window.
+    Shield(Window),
+    /// A layer of a window's frame under its content.
+    Back(Window, usize),
+    /// A layer of a window's frame over its content: its title bar's buttons and resize corner.
+    Front(Window, usize),
+    /// Draws nothing: a window's title bar (moves it), its buttons, its corner (resizes it) and the presses on its
+    /// frame. A press anywhere in it brings it forward once let go.
+    Handle(Window),
+}
+
+/// An open window's frame, cut into layers, with a cache for each.
+#[derive(Debug)]
+struct Layers {
+    window: Window,
+    back: Vec<Vec<Shape>>,
+    front: Vec<Vec<Shape>>,
+    back_caches: Vec<canvas::Cache>,
+    front_caches: Vec<canvas::Cache>,
+}
+
+impl Layers {
+    fn of(frame: &mut chrome::Frame) -> Self {
+        let back = layered(std::mem::take(&mut frame.back));
+        let front = layered(std::mem::take(&mut frame.front));
+        Self {
+            window: frame.window.expect("a window's frame names it"),
+            back_caches: back.iter().map(|_| canvas::Cache::new()).collect(),
+            front_caches: front.iter().map(|_| canvas::Cache::new()).collect(),
+            back,
+            front,
+        }
+    }
+}
+
+/// How far the playlist, the channel rack and the piano roll are scrolled (the roll: none until first drawn, when
+/// it goes to the notes).
+#[derive(Debug, Default)]
+struct Scrolled {
+    playlist: Cell<(f32, f32)>,
+    rack: Cell<(f32, f32)>,
+    roll: Cell<Option<(f32, f32)>>,
+}
+
+/// Two presses on a title bar closer than this fill the workspace.
+const DOUBLE: Duration = Duration::from_millis(350);
+
+/// The strips' scrolling area, by name, so that it keeps its place when the mixer is brought forward.
+const STRIPS_SCROLL: &str = "xyn-strips";
+
+thread_local! {
+    /// The modifier keys held, for the wheel and the presses.
+    static MODIFIERS: Cell<keyboard::Modifiers> = const { Cell::new(keyboard::Modifiers::empty()) };
+}
+
+/// The modifier keys held now.
+pub(crate) fn modifiers() -> keyboard::Modifiers {
+    MODIFIERS.with(Cell::get)
 }
 
 struct Framed<'a> {
@@ -1035,53 +1225,40 @@ struct Framed<'a> {
     part: Part,
 }
 
+/// A part's own state: what the pointer was last over, for the hint line, and whether a press began in its window
+/// (`Part::Handle`), to bring it forward when let go.
+#[derive(Debug, Default)]
+struct FrameState {
+    over: Option<Over>,
+    pressed: bool,
+}
+
 impl canvas::Program<Message> for Framed<'_> {
-    /// What the pointer was last over, for the hint line (`Part::Presses` only).
-    type State = Option<Over>;
+    type State = FrameState;
 
     fn update(
         &self,
-        last: &mut Option<Over>,
+        state: &mut FrameState,
         event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
         let shell = self.shell;
         match (self.part, event) {
+            (Part::Presses, Event::Keyboard(keyboard::Event::ModifiersChanged(held))) => {
+                MODIFIERS.with(|modifiers| modifiers.set(*held));
+                None
+            }
             (Part::Presses, Event::Mouse(mouse::Event::CursorMoved { .. })) => {
                 let now = cursor
                     .position_in(bounds)
                     .and_then(|at| shell.chrome.over(at.x, at.y))
                     .map(Over::Bar);
-                hover(last, now)
-            }
-            // The mixer window keeps every other press and the wheel from what lies under it.
-            (
-                Part::Presses,
-                Event::Mouse(
-                    mouse::Event::ButtonPressed(mouse::Button::Right | mouse::Button::Middle)
-                    | mouse::Event::WheelScrolled { .. },
-                ),
-            ) => {
-                let at = cursor.position_in(bounds)?;
-                chrome::MIXER
-                    .holds(at.x, at.y)
-                    .then(canvas::Action::capture)
+                hover(&mut state.over, now)
             }
             (Part::Presses, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))) => {
                 let at = cursor.position_in(bounds)?;
-                let message = match shell.chrome.press(at.x, at.y) {
-                    Some(Press::Play) => Message::Play,
-                    Some(Press::Stop) => Message::Stop,
-                    Some(Press::Record) => Message::Record,
-                    Some(Press::RestartEngine) => Message::RestartEngine,
-                    Some(Press::Pane(pane)) => Message::Pane(pane),
-                    Some(Press::Tell(words)) => Message::Told(words),
-                    None if chrome::MIXER.holds(at.x, at.y) => {
-                        return Some(canvas::Action::capture());
-                    }
-                    None => return None,
-                };
+                let message = press(shell.chrome.press(at.x, at.y)?);
                 Some(canvas::Action::publish(message).and_capture())
             }
             (Part::Counter, Event::Window(window::Event::RedrawRequested(now)))
@@ -1089,13 +1266,71 @@ impl canvas::Program<Message> for Framed<'_> {
             {
                 Some(canvas::Action::request_redraw_at(*now + FRAME))
             }
+            (
+                Part::Shield(window),
+                Event::Mouse(
+                    mouse::Event::ButtonPressed(_)
+                    | mouse::Event::ButtonReleased(_)
+                    | mouse::Event::WheelScrolled { .. },
+                ),
+            ) => {
+                let at = cursor.position_in(bounds)?;
+                let frame = shell.windows.frame(window);
+                frame.holds(at.x, at.y).then(canvas::Action::capture)
+            }
+            (Part::Shield(window), Event::Mouse(mouse::Event::CursorMoved { .. })) => {
+                // Over the window but on nothing of its content: its frame's keys, or nothing.
+                let now = cursor
+                    .position_in(bounds)
+                    .filter(|at| shell.windows.frame(window).holds(at.x, at.y))
+                    .and_then(|at| shell.chrome.over(at.x, at.y))
+                    .map(Over::Bar);
+                hover(&mut state.over, now)
+            }
+            (Part::Handle(window), event) => handle(shell, window, state, event, bounds, cursor),
             _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &FrameState,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        let Some(at) = cursor.position_in(bounds) else {
+            return mouse::Interaction::None;
+        };
+        match self.part {
+            // What lies behind a window does not see the pointer over it.
+            Part::Shield(window) if self.shell.windows.frame(window).holds(at.x, at.y) => {
+                mouse::Interaction::Idle
+            }
+            Part::Handle(window) => match self.shell.windows.dragging() {
+                Some(drag) if drag.window() == window => match drag {
+                    xyn_shell_core::windows::Drag::Move { .. } => mouse::Interaction::Grabbing,
+                    xyn_shell_core::windows::Drag::Resize { .. } => {
+                        mouse::Interaction::ResizingDiagonallyDown
+                    }
+                },
+                Some(_) => mouse::Interaction::None,
+                None => match self.shell.windows.hit(at.x, at.y) {
+                    Some((hit, Zone::Grip)) if hit == window => {
+                        mouse::Interaction::ResizingDiagonallyDown
+                    }
+                    Some((hit, Zone::Close | Zone::Maximize)) if hit == window => {
+                        mouse::Interaction::Pointer
+                    }
+                    _ => mouse::Interaction::None,
+                },
+            },
+            _ => mouse::Interaction::None,
         }
     }
 
     fn draw(
         &self,
-        _state: &Option<Over>,
+        _state: &FrameState,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
@@ -1104,8 +1339,19 @@ impl canvas::Program<Message> for Framed<'_> {
         let shell = self.shell;
         let (cache, shapes) = match self.part {
             Part::Under(layer) => (&shell.under_caches[layer], &shell.under[layer]),
-            Part::Over(layer) => (&shell.over_caches[layer], &shell.over[layer]),
-            Part::Presses => return Vec::new(),
+            Part::Back(window, layer) => {
+                let Some(layers) = shell.layers(window) else {
+                    return Vec::new();
+                };
+                (&layers.back_caches[layer], &layers.back[layer])
+            }
+            Part::Front(window, layer) => {
+                let Some(layers) = shell.layers(window) else {
+                    return Vec::new();
+                };
+                (&layers.front_caches[layer], &layers.front[layer])
+            }
+            Part::Presses | Part::Shield(_) | Part::Handle(_) => return Vec::new(),
             Part::Counter => {
                 let mut frame = Frame::new(renderer, bounds.size());
                 let words = Transport::clock(
@@ -1124,6 +1370,121 @@ impl canvas::Program<Message> for Framed<'_> {
     }
 }
 
+/// The message for a press on the frame.
+fn press(press: Press) -> Message {
+    match press {
+        Press::Play => Message::Play,
+        Press::Stop => Message::Stop,
+        Press::Record => Message::Record,
+        Press::RestartEngine => Message::RestartEngine,
+        Press::Show(window) => Message::Show(window),
+        Press::Browser => Message::Browser,
+        Press::Tell(words) => Message::Told(words),
+    }
+}
+
+/// What a window's handle does with an event: moves and resizes it by its title bar and corner, presses its
+/// buttons and its frame's keys, and brings it forward when a press in it is let go.
+fn handle(
+    shell: &Shell,
+    window: Window,
+    state: &mut FrameState,
+    event: &Event,
+    bounds: Rectangle,
+    cursor: mouse::Cursor,
+) -> Option<canvas::Action<Message>> {
+    let dragging = shell
+        .windows
+        .dragging()
+        .is_some_and(|drag| drag.window() == window);
+    match event {
+        Event::Mouse(mouse::Event::CursorMoved { .. }) if dragging => {
+            // The pointer may leave the page while it drags; it is still followed.
+            let at = cursor.land().position()?;
+            Some(
+                canvas::Action::publish(Message::WindowDrag(at.x - bounds.x, at.y - bounds.y))
+                    .and_capture(),
+            )
+        }
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if dragging => {
+            state.pressed = false;
+            Some(canvas::Action::publish(Message::WindowRelease).and_capture())
+        }
+        Event::Mouse(mouse::Event::ButtonPressed(button)) => {
+            let at = cursor.position_in(bounds)?;
+            let (hit, zone) = shell.windows.hit(at.x, at.y)?;
+            if hit != window {
+                return None;
+            }
+            state.pressed = shell.windows.front() != Some(window);
+            if *button != mouse::Button::Left {
+                return None;
+            }
+            if let Some(press) = shell
+                .chrome
+                .frame(window)
+                .and_then(|_| shell.chrome.press(at.x, at.y))
+            {
+                return Some(canvas::Action::publish(self::press(press)).and_capture());
+            }
+            let on_control = |at: Point| match window {
+                // The rack's header is its title bar, but its swing slider is pressed, not dragged.
+                Window::ChannelRack => {
+                    let content = chrome::content(window, shell.windows.frame(window));
+                    shell
+                        .rack
+                        .spot(
+                            shell.rack_view(content.w, content.h),
+                            at.x - content.x,
+                            at.y - content.y,
+                        )
+                        .is_some()
+                }
+                // So are the piano roll's tools and snap.
+                Window::PianoRoll => {
+                    let content = chrome::content(window, shell.windows.frame(window));
+                    let view = editors::roll_view(shell, content.w, content.h);
+                    shell
+                        .sheet
+                        .spot(&shell.roll, view, at.x - content.x, at.y - content.y)
+                        .is_some()
+                }
+                _ => false,
+            };
+            match zone {
+                Zone::Title if on_control(at) => None,
+                Zone::Title | Zone::Close | Zone::Maximize | Zone::Grip => {
+                    state.pressed = false;
+                    Some(canvas::Action::publish(Message::WindowPress(at.x, at.y)).and_capture())
+                }
+                Zone::Body => None,
+            }
+        }
+        Event::Mouse(mouse::Event::ButtonReleased(_)) if state.pressed => {
+            state.pressed = false;
+            Some(canvas::Action::publish(Message::Focus(window)))
+        }
+        Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+            let at = cursor.position_in(bounds);
+            let now = at
+                .filter(|at| {
+                    shell
+                        .windows
+                        .hit(at.x, at.y)
+                        .is_some_and(|(hit, _)| hit == window)
+                })
+                .and_then(|at| shell.chrome.over(at.x, at.y))
+                .map(Over::Bar);
+            // Only the window's own frame keys: its content names its own controls.
+            if now.is_none() && state.over.is_none() {
+                return None;
+            }
+            hover(&mut state.over, now)
+        }
+        _ => None,
+    }
+}
+
 /// The playlist's canvas. Its own state is how far it is scrolled, and what the pointer was last over.
 #[derive(Debug)]
 struct Playlist<'a> {
@@ -1131,7 +1492,8 @@ struct Playlist<'a> {
 }
 
 impl Playlist<'_> {
-    fn view(&self, scrolled: (f32, f32), bounds: Rectangle) -> View {
+    fn view(&self, bounds: Rectangle) -> View {
+        let scrolled = self.shell.scrolled.playlist.get();
         View {
             left: scrolled.0,
             top: scrolled.1,
@@ -1142,14 +1504,9 @@ impl Playlist<'_> {
     }
 
     /// What the pointer is on, as a press there would find it: the hint line and a press ask the same question.
-    fn under(
-        &self,
-        scrolled: (f32, f32),
-        bounds: Rectangle,
-        cursor: mouse::Cursor,
-    ) -> Option<Spot> {
+    fn under(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Spot> {
         let at = cursor.position_in(bounds)?;
-        let view = self.view(scrolled, bounds);
+        let view = self.view(bounds);
         self.shell
             .arrangement
             .spot(&self.shell.mixer, view, at.x, at.y)
@@ -1157,11 +1514,11 @@ impl Playlist<'_> {
 }
 
 impl canvas::Program<Message> for Playlist<'_> {
-    type State = ((f32, f32), Option<Over>);
+    type State = Option<Over>;
 
     fn update(
         &self,
-        (scrolled, over): &mut ((f32, f32), Option<Over>),
+        over: &mut Option<Over>,
         event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -1169,11 +1526,11 @@ impl canvas::Program<Message> for Playlist<'_> {
         let shell = self.shell;
         match event {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                hover(over, self.under(*scrolled, bounds, cursor).map(Over::Lane))
+                hover(over, self.under(bounds, cursor).map(Over::Lane))
             }
             Event::Mouse(mouse::Event::CursorLeft) => hover(over, None),
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let message = match self.under(*scrolled, bounds, cursor)? {
+                let message = match self.under(bounds, cursor)? {
                     Spot::Seek(tick) => Message::Seek(tick),
                     Spot::Light(index) => Message::Mute(index),
                     Spot::Arm(index) => Message::Arm(index),
@@ -1190,31 +1547,28 @@ impl canvas::Program<Message> for Playlist<'_> {
                     mouse::ScrollDelta::Pixels { x, y } => (*x, *y),
                 };
                 // The wheel scrolls the rows; with Shift, or a wheel that turns sideways, the bars.
-                let sideways = SHIFT.with(Cell::get);
+                let sideways = modifiers().shift();
                 let (x, y) = if sideways { (y, 0.0) } else { (x, y) };
+                let was = self.view(bounds);
                 let view = View {
-                    left: scrolled.0 - x,
-                    top: scrolled.1 - y,
-                    ..self.view(*scrolled, bounds)
+                    left: was.left - x,
+                    top: was.top - y,
+                    ..was
                 }
                 .clamped(&shell.arrangement);
-                *scrolled = (view.left, view.top);
+                shell.scrolled.playlist.set((view.left, view.top));
                 // The pointer stays, the playlist moves under it: the hint line names what is there now.
-                let now = self.under(*scrolled, bounds, cursor).map(Over::Lane);
+                let now = self.under(bounds, cursor).map(Over::Lane);
                 Some(
                     hover(over, now)
                         .unwrap_or_else(canvas::Action::request_redraw)
                         .and_capture(),
                 )
             }
-            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                SHIFT.with(|shift| shift.set(modifiers.shift()));
-                None
-            }
             Event::Window(window::Event::RedrawRequested(now)) => {
                 // A change under a resting pointer (a pattern placed, a track added elsewhere) changes what a
                 // press there does: the hint line follows it.
-                let under = self.under(*scrolled, bounds, cursor).map(Over::Lane);
+                let under = self.under(bounds, cursor).map(Over::Lane);
                 if let Some(changed) = hover(over, under) {
                     return Some(changed);
                 }
@@ -1229,14 +1583,14 @@ impl canvas::Program<Message> for Playlist<'_> {
 
     fn draw(
         &self,
-        (scrolled, _): &((f32, f32), Option<Over>),
+        _over: &Option<Over>,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let shell = self.shell;
-        let view = self.view(*scrolled, bounds);
+        let view = self.view(bounds);
         let mut frame = Frame::new(renderer, bounds.size());
         // Text is not cut at a canvas's edge on its own: a row half out of the view would write its words over the
         // mixer below.
@@ -1250,11 +1604,6 @@ impl canvas::Program<Message> for Playlist<'_> {
         });
         vec![frame.into_geometry()]
     }
-}
-
-thread_local! {
-    /// Whether Shift is held, for the playlist's wheel.
-    static SHIFT: Cell<bool> = const { Cell::new(false) };
 }
 
 fn theme() -> Theme {
@@ -1276,6 +1625,20 @@ fn theme() -> Theme {
 const WAIT: Duration = Duration::from_secs(10);
 
 const USAGE: &str = "usage: xyn-shell [--socket PATH | --demo]";
+
+/// Where the shell keeps its settings: `$XDG_CONFIG_HOME/xyn`, or `~/.config/xyn`.
+fn config_dir() -> Option<std::path::PathBuf> {
+    // The tests never read or write the person's own arrangement.
+    if cfg!(test) {
+        return None;
+    }
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
+        })
+        .map(|dir| dir.join("xyn"))
+}
 
 /// The control service's socket, where the `xyn` command line looks for it too.
 fn default_socket() -> Option<std::path::PathBuf> {
@@ -1486,13 +1849,13 @@ mod tests {
     #[test]
     fn the_rack_and_the_mixer_keep_presses_from_what_lies_under_them() {
         let mut shell = Shell::with(Mixer::demo_without_clips());
-        let _ = shell.update(Message::Pane(Pane::Rack));
+        let _ = shell.update(Message::Show(Window::ChannelRack));
         let tracks = shell.mixer.strips().len();
         let mut sent = Vec::new();
         for (at, button) in [
-            // The rack's title, over the playlist's rows.
-            (Point::new(545.0, 765.0), mouse::Button::Left),
-            (Point::new(545.0, 765.0), mouse::Button::Right),
+            // The rack's foot and its right button, over the playlist's rows.
+            (Point::new(545.0, 1040.0), mouse::Button::Right),
+            (Point::new(1000.0, 1040.0), mouse::Button::Left),
             // The mixer's title bar, over the playlist's lanes.
             (Point::new(1500.0, 676.0), mouse::Button::Right),
         ] {
@@ -1506,8 +1869,6 @@ mod tests {
         }
         assert!(sent.is_empty(), "{sent:?}");
         assert_eq!(shell.mixer.strips().len(), tracks);
-        // The piano roll ends above the mixer window, so none of it is under it.
-        const { assert!(chrome::ROLL.y + chrome::ROLL.h <= chrome::MIXER.y) };
     }
 
     #[test]
@@ -1528,7 +1889,10 @@ mod tests {
             ]);
             sent.extend(ui.into_messages());
         }
-        assert_eq!(acts(sent), [Message::Play]);
+        assert_eq!(
+            acts(sent),
+            [Message::Play, Message::WindowPress(1500.0, 676.0)]
+        );
         let _ = shell.update(Message::Play);
         assert!(shell.transport.playing);
     }
@@ -1672,7 +2036,7 @@ mod tests {
         assert!(!shell.mixer.strips()[last].held.armed);
         let _ = shell.update(Message::Select(last));
         let number = shell.mixer.strips()[last].look.number.clone();
-        let panel_says = shell.over.iter().flatten().any(
+        let panel_says = shell.layers(Window::Mixer).unwrap().back.iter().flatten().any(
             |shape| matches!(shape, Shape::Text { text, .. } if *text == format!("TRACK {number}")),
         );
         assert!(panel_says, "the selected track's panel names it");
@@ -1901,13 +2265,13 @@ mod tests {
         // Space, which the hint names, plays; Ctrl+Z is Undo's.
         let space = Chord::parse("Space").unwrap();
         assert_eq!(
-            Shell::act(shell.keys.target(space).unwrap()),
+            shell.act(shell.keys.target(space).unwrap()),
             Some(Message::Toggle)
         );
         let _ = shell.update(Message::Key(space));
         let undo = Chord::parse("Ctrl+Z").unwrap();
         assert_eq!(
-            Shell::act(shell.keys.target(undo).unwrap()),
+            shell.act(shell.keys.target(undo).unwrap()),
             Some(Message::Undo)
         );
         // Rebound, the key that works and the key the hint line names move together.
@@ -1989,16 +2353,16 @@ mod tests {
 
         /// What the shown pane draws, alone and filling the view it is given: the playlist, the rack or the roll.
         fn pane(&self) -> Element<'_, Message> {
-            match self.pane {
-                Pane::Playlist => self.playlist(),
-                Pane::Rack => Canvas::new(editors::Rack { shell: self })
+            match self.windows.front() {
+                Some(Window::ChannelRack) => Canvas::new(editors::Rack { shell: self })
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .into(),
-                Pane::Roll => Canvas::new(editors::Roll { shell: self })
+                Some(Window::PianoRoll) => Canvas::new(editors::Roll { shell: self })
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .into(),
+                _ => self.playlist(),
             }
         }
     }
@@ -2055,7 +2419,7 @@ mod tests {
         use xyn_shell_core::rack::{HEADER, LIT, ROW, STEP_PITCH, STEPS_X};
         let mut shell = Shell::with(Mixer::demo_without_clips());
         let _ = shell.update(Message::Key(Chord::parse("F6").unwrap()));
-        assert_eq!(shell.pane, Pane::Rack);
+        assert_eq!(shell.windows.front(), Some(Window::ChannelRack));
         let size = Size::new(1240.0, 400.0);
         let kick = row_of(&shell, "Kick");
         let middle = HEADER + 6.0 + kick as f32 * ROW + ROW / 2.0;
@@ -2091,7 +2455,7 @@ mod tests {
         assert_eq!(shell.hint().unwrap().name, "Kick step 1 of 16");
         // A second press on the chosen row's channel button opens the piano roll on it.
         let _ = shell.update(Message::Choose(kick));
-        assert_eq!(shell.pane, Pane::Roll);
+        assert_eq!(shell.windows.front(), Some(Window::PianoRoll));
         assert!(shell.sheet.title.starts_with("Kick"));
     }
 
@@ -2101,8 +2465,11 @@ mod tests {
         let mut shell = Shell::with(Mixer::demo_without_clips());
         let row = row_of(&shell, "808");
         let _ = shell.update(Message::Choose(row));
-        let _ = shell.update(Message::Key(Chord::parse("F7").unwrap()));
-        assert_eq!(shell.pane, Pane::Roll);
+        // A second press on the row's channel button may have opened it already; F7 opens it in front if not.
+        if shell.windows.front() != Some(Window::PianoRoll) {
+            let _ = shell.update(Message::Key(Chord::parse("F7").unwrap()));
+        }
+        assert_eq!(shell.windows.front(), Some(Window::PianoRoll));
         assert!(
             shell.sheet.pattern.is_none(),
             "808 has no pattern yet, and none is made up"
@@ -2187,9 +2554,9 @@ mod tests {
             shell.mixer.project()["patterns"].as_object().unwrap().len(),
             4
         );
-        let _ = shell.update(Message::Pane(Pane::Rack));
+        let _ = shell.update(Message::Show(Window::ChannelRack));
         keep_shot(&shell, "iced-rack");
-        let _ = shell.update(Message::Pane(Pane::Roll));
+        let _ = shell.update(Message::Show(Window::PianoRoll));
         keep_shot(&shell, "iced-roll");
     }
 
@@ -2231,7 +2598,7 @@ mod tests {
         let mut shell = Shell::with(Mixer::demo_without_clips());
         let row = row_of(&shell, "808");
         let _ = shell.update(Message::Choose(row));
-        let _ = shell.update(Message::Pane(Pane::Roll));
+        let _ = shell.update(Message::Focus(Window::PianoRoll));
         // Off the snap: with no snap, a note at tick 100.
         for _ in 0..5 {
             let _ = shell.update(Message::Roll(Edit::Snap));

@@ -19,8 +19,9 @@ use crate::keys::Keys;
 use crate::mixer::{Kind, Mixer, Strip, db_text};
 use crate::paint::{Control, Hit};
 use crate::playlist::{Arrangement, Spot, Transport};
-use crate::rack::{self, Pane, Rack};
+use crate::rack::{self, Rack};
 use crate::roll::{self, Roll, SNAPS, Sheet, Tool, pitch_name};
+use crate::windows::Window;
 
 /// Which control the pointer is on. Each part of the window adds its own variants.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,8 +48,18 @@ pub enum Button {
     AddTrack,
     RestartEngine,
     Undo,
-    /// The keys that show the playlist, the channel rack or the piano roll.
-    Pane(Pane),
+    /// The keys that open, bring forward or close a window.
+    Window(Window),
+    /// The key that shows or hides the browser.
+    Browser,
+    /// A window's title bar: dragged, it moves the window.
+    Title(Window),
+    /// A window's fill button.
+    Fill(Window),
+    /// A window's close button.
+    Close(Window),
+    /// A window's resize corner.
+    Grip(Window),
 }
 
 /// What the hint line says of a control.
@@ -126,6 +137,7 @@ pub struct Now<'a> {
     pub rack: &'a Rack,
     pub sheet: &'a Sheet,
     pub roll: &'a Roll,
+    pub windows: &'a crate::windows::Windows,
 }
 
 /// Keymap target ids of the actions the shell's controls do.
@@ -135,6 +147,14 @@ pub mod action {
     pub const ARRANGE: &str = "view:arrange";
     pub const CHANNEL_RACK: &str = "view:channel-rack";
     pub const PIANO_ROLL: &str = "view:piano-roll";
+    pub const MIXER: &str = "view:mixer";
+    pub const BROWSER: &str = "view:browser";
+    /// FL Studio's F12.
+    pub const CLOSE_ALL: &str = "view:close-all";
+    /// Fills the workspace with the window in front, or puts it back.
+    pub const FILL: &str = "view:window.fill";
+    /// Puts every window back where the layout first has it.
+    pub const RESET_WINDOWS: &str = "view:window.reset";
     pub const TOOL_DRAW: &str = "view:tool.draw";
     pub const TOOL_DELETE: &str = "view:tool.delete";
     /// Not in any preset yet: the XynOS lines bind them for the piano roll.
@@ -258,16 +278,37 @@ pub fn describe(over: Over, now: Now<'_>) -> Option<Hint> {
             Button::Undo => Hint::named("Undo")
                 .does("takes back the last change")
                 .action(action::UNDO),
-            Button::Pane(pane) => {
-                let (name, target) = match pane {
-                    Pane::Playlist => ("Playlist", action::ARRANGE),
-                    Pane::Rack => ("Channel rack", action::CHANNEL_RACK),
-                    Pane::Roll => ("Piano roll", action::PIANO_ROLL),
-                };
-                Hint::named(name)
-                    .does("shows it over the mixer")
-                    .action(target)
-            }
+            Button::Window(window) => Hint::named(window.name())
+                .value(if !now.windows.is_open(window) {
+                    "Closed"
+                } else if now.windows.front() == Some(window) {
+                    "In front"
+                } else {
+                    "Open"
+                })
+                .does("opens it, brings it forward, or closes it if in front")
+                .action(window.action()),
+            Button::Browser => Hint::named("Browser")
+                .value(if now.windows.browser {
+                    "Shown"
+                } else {
+                    "Hidden"
+                })
+                .does("shows or hides the browser")
+                .action(action::BROWSER),
+            Button::Title(window) => Hint::named(format!("{} window", window.name()))
+                .does("drag to move it, double-click to fill the workspace")
+                .action(window.action()),
+            Button::Fill(window) => Hint::named(if now.windows.is_maximized(window) {
+                "Restore"
+            } else {
+                "Fill the workspace"
+            })
+            .action(action::FILL),
+            Button::Close(window) => Hint::named(format!("Close {}", window.name().to_lowercase()))
+                .action(window.action()),
+            Button::Grip(window) => Hint::named(format!("Resize {}", window.name().to_lowercase()))
+                .does("drag the corner"),
         }),
         Over::Rack(spot) => rack_hint(spot, now, mute),
         Over::Roll(spot) => roll_hint(spot, now),
@@ -443,12 +484,14 @@ mod rack_and_roll {
             rack: &rack,
             sheet: &sheet,
             roll: &roll,
+            windows: &crate::windows::Windows::new(),
         };
         let step = describe(Over::Rack(rack::Spot::Step(0, 4)), now).unwrap();
         assert_eq!(step.name, "Kick step 5 of 16");
         assert_eq!(step.value.as_deref(), Some("Off"));
-        let pane = describe(Over::Bar(Button::Pane(Pane::Roll)), now).unwrap();
+        let pane = describe(Over::Bar(Button::Window(Window::PianoRoll)), now).unwrap();
         assert_eq!(pane.action, Some(action::PIANO_ROLL));
+        assert_eq!(pane.value.as_deref(), Some("Closed"));
         let grid = describe(Over::Roll(roll::Spot::Grid(3840 + 960, 60)), now).unwrap();
         assert_eq!(grid.name, "C4 at 2.2.1");
     }
@@ -474,6 +517,7 @@ mod tests {
             rack: &rack,
             sheet: &sheet,
             roll: &roll,
+            windows: &crate::windows::Windows::new(),
         })
     }
 
