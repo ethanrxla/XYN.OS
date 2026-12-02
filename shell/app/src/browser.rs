@@ -370,8 +370,17 @@ impl Shell {
                 Some(id)
             }
         };
-        self.mixer
-            .edit_together(&format!("Add {}", sample.name), &edits)?;
+        // A swap copies the channel's zones as last read: it applies only if the project has not changed since,
+        // so that a newer edit elsewhere is not put back.
+        let label = format!("Add {}", sample.name);
+        if edits
+            .iter()
+            .any(|(command, _)| *command == "instrument.set")
+        {
+            self.mixer.replace_together(&label, &edits)?;
+        } else {
+            self.mixer.edit_together(&label, &edits)?;
+        }
         if let Some(id) = selected {
             // Open channel settings on this channel read it again, so that their next edit does not put the old
             // sample back.
@@ -415,7 +424,7 @@ impl Shell {
 
 /// The edit that puts a sample on an instrument track. A track whose sampler has zones keeps them, with their
 /// keys, envelopes and the rest: only the first zone's sample changes, without the trim and loop points, which
-/// count frames of the old sample. A track with no sampler gets one that plays the sample on every key.
+/// count frames of the old sample (and ping-pong, which needs them). A track with no sampler gets one that plays the sample on every key.
 pub fn swap_sample(
     project: &serde_json::Value,
     track: &str,
@@ -431,6 +440,8 @@ pub fn swap_sample(
                 first.insert("sha256".into(), json!(sha256));
                 first.remove("trim");
                 first.remove("loop_points");
+                // Ping-pong bounces between loop points, which are gone.
+                first.remove("ping_pong");
             }
             (
                 "instrument.set",

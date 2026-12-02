@@ -3729,7 +3729,7 @@ mod tests {
     fn a_sample_dropped_on_a_channel_keeps_its_other_zones_and_settings() {
         let (old, new) = ("a".repeat(64), "b".repeat(64));
         let project = json!({"tracks": {"t": {"sampler": {"zones": [
-            {"sha256": old, "root_key": 36, "trim": [10, 400], "loop_points": [20, 300], "gated": true},
+            {"sha256": old, "root_key": 36, "trim": [10, 400], "loop_points": [20, 300], "ping_pong": true, "gated": true},
             {"sha256": "c".repeat(64), "keys": [40, 40]},
         ]}}, "u": {}}});
         let (command, args) = browser::swap_sample(&project, "t", &new);
