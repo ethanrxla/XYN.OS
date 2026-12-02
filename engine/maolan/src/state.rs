@@ -12,22 +12,33 @@
 //! on the timeline) are accepted with no engine work.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use serde::Deserialize;
-use serde_json::{Map, Value};
-use xyn_protocol::{AudioFades, Command, Error, ErrorCode, SlotContent, SourceTrackKind, TempoMap};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use xyn_control::PlacedPattern;
+use xyn_protocol::{
+    AudioFades, Command, Error, ErrorCode, SamplerDefinition, SlotContent, SourceTrackKind,
+    TempoMap, TempoPoint,
+};
 
 use crate::{
-    backend::{ClipLoad, MASTER_OUTPUT},
+    backend::{ClipKind, ClipLoad, MASTER_OUTPUT},
     source::{Sources, WavProblem},
 };
+
+/// The one instrument plug-in the adapter loads (`xyn-plugin-wrap`).
+pub(crate) const XYN_SAMPLER_PLUGIN_ID: &str = "org.xynos.sampler";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrackKind {
     Audio,
+    /// MIDI in, stereo out, played by the Xyn Sampler when it has a sound.
+    Instrument,
     /// The one master track; it maps onto the engine's hardware output.
     Master,
 }
@@ -38,6 +49,8 @@ pub(crate) struct TrackState {
     pub(crate) gain_db: f32,
     pub(crate) muted: bool,
     pub(crate) armed: bool,
+    /// An instrument track's sound; `None` plays nothing (no plug-in loaded).
+    pub(crate) sampler: Option<SamplerDefinition>,
 }
 
 impl TrackState {
@@ -47,8 +60,28 @@ impl TrackState {
             gain_db: 0.0,
             muted: false,
             armed: false,
+            sampler: None,
         }
     }
+
+    /// A track that exists in the engine as its own track (the master is the hardware output).
+    pub(crate) fn is_engine_track(&self) -> bool {
+        self.kind != TrackKind::Master
+    }
+}
+
+/// A placed pattern as the engine plays it: a Standard MIDI File of the clip's notes, already
+/// cut to the clip and timed by the tempo map, laid at a sample position. Derived from
+/// [`Mirror::patterns`] whenever the patterns or the tempo map change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MidiClip {
+    pub(crate) track_id: String,
+    pub(crate) start_sample: u64,
+    pub(crate) length_samples: u64,
+    /// SHA-256 of `bytes`; the file name, so a changed clip is a new file (Maolan caches clip
+    /// events by name).
+    pub(crate) sha256: String,
+    pub(crate) bytes: Arc<[u8]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +121,12 @@ pub(crate) struct Mirror {
     pub(crate) assets: BTreeMap<String, AssetState>,
     pub(crate) clips: BTreeMap<String, ClipState>,
     pub(crate) tempo_map: TempoMap,
+    /// Pattern clips by clip ID, as the model places them.
+    pub(crate) patterns: BTreeMap<String, PlacedPattern>,
+    /// The pattern clips the engine plays, derived from `patterns` and `tempo_map`.
+    pub(crate) midi_clips: BTreeMap<String, MidiClip>,
+    /// The enabled loop region, in ticks (a disabled loop plays straight through).
+    pub(crate) loop_ticks: Option<(u32, u32)>,
 }
 
 pub(crate) fn error(code: ErrorCode, message: impl Into<String>) -> Error {
@@ -121,6 +160,9 @@ impl Mirror {
             assets: BTreeMap::new(),
             clips: BTreeMap::new(),
             tempo_map: TempoMap::default(),
+            patterns: BTreeMap::new(),
+            midi_clips: BTreeMap::new(),
+            loop_ticks: None,
         }
     }
 
@@ -147,11 +189,70 @@ impl Mirror {
         let clip = &self.clips[clip_id];
         ClipLoad {
             clip_id: clip_id.into(),
+            kind: ClipKind::Audio,
             path: self.assets[&clip.asset_sha256].path.clone(),
             start: clip.start_sample,
             offset: clip.offset_samples,
             length: clip.length_samples,
         }
+    }
+
+    /// What the engine loads for a pattern clip whose MIDI file lives in `midi_dir`.
+    pub(crate) fn midi_load(&self, clip_id: &str, midi_dir: &Path) -> ClipLoad {
+        let clip = &self.midi_clips[clip_id];
+        ClipLoad {
+            clip_id: clip_id.into(),
+            kind: ClipKind::Midi,
+            path: midi_path(midi_dir, &clip.sha256),
+            start: clip.start_sample,
+            offset: 0,
+            length: clip.length_samples,
+        }
+    }
+
+    /// The loop as engine samples, if one is enabled.
+    pub(crate) fn loop_samples(&self, rate: u32) -> Option<(u64, u64)> {
+        let (start, end) = self.loop_ticks?;
+        Some((
+            self.tempo_map.tick_to_sample(start, rate)?,
+            self.tempo_map.tick_to_sample(end, rate)?,
+        ))
+    }
+
+    /// The Xyn Sampler's state document for an instrument track's sound. The model keeps the
+    /// plug-in's own zone shape, keyed by hash; the plug-in also wants each file's absolute
+    /// path, which it opens and checks against the hash.
+    pub(crate) fn instrument_state(&self, sampler: &SamplerDefinition) -> Vec<u8> {
+        let zones: Vec<Value> = sampler
+            .zones
+            .iter()
+            .map(|zone| {
+                let path = &self.assets[&zone.sha256].path;
+                let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+                let mut value = serde_json::to_value(zone).expect("zone data serializes");
+                value
+                    .as_object_mut()
+                    .expect("zone object")
+                    .insert("asset".into(), json!(path));
+                value
+            })
+            .collect();
+        serde_json::to_vec(&json!({"version": 1, "zones": zones})).expect("JSON values serialize")
+    }
+
+    /// Recompute every pattern clip's MIDI file and position. O(pattern events × tempo points).
+    fn derive_midi(&mut self, rate: u32) -> Result<(), Error> {
+        self.midi_clips = self
+            .patterns
+            .values()
+            .map(|pattern| {
+                Ok((
+                    pattern.clip_id.clone(),
+                    midi_clip(pattern, &self.tempo_map, rate)?,
+                ))
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(())
     }
 
     fn track_mut(&mut self, id: &str) -> Result<&mut TrackState, Error> {
@@ -171,16 +272,17 @@ impl Mirror {
     pub(crate) fn apply(&mut self, command: &Command, cx: &Context<'_>) -> Result<(), Error> {
         match command {
             Command::TrackCreate(args) => {
-                if args.kind != SourceTrackKind::Audio {
-                    return Err(unsupported(
-                        "an instrument track (it needs the instrument plug-in boundary)",
-                    ));
-                }
+                let kind = match args.kind {
+                    SourceTrackKind::Audio => TrackKind::Audio,
+                    SourceTrackKind::Instrument => {
+                        check_instrument_plugin(args.plugin_id.as_deref())?;
+                        TrackKind::Instrument
+                    }
+                };
                 if self.tracks.contains_key(&args.track_id) {
                     return Err(error(ErrorCode::InvalidArgument, "track already exists"));
                 }
-                self.tracks
-                    .insert(args.track_id.clone(), TrackState::new(TrackKind::Audio));
+                self.tracks.insert(args.track_id.clone(), TrackState::new(kind));
             }
             Command::TrackRemove(args) => {
                 if self.track_mut(&args.track_id)?.kind == TrackKind::Master {
@@ -191,6 +293,10 @@ impl Mirror {
                 }
                 self.tracks.remove(&args.track_id);
                 self.clips.retain(|_, clip| clip.track_id != args.track_id);
+                self.patterns
+                    .retain(|_, pattern| pattern.track_id != args.track_id);
+                self.midi_clips
+                    .retain(|_, clip| clip.track_id != args.track_id);
             }
             Command::TrackSet(args) => {
                 refuse_unplayed_strip_fields(args)?;
@@ -290,7 +396,19 @@ impl Mirror {
                 self.insert_clip(args.left_clip_id.clone(), left, cx)?;
                 self.insert_clip(args.right_clip_id.clone(), right, cx)?;
             }
-            Command::TempoMapSet(args) => self.tempo_map = args.points.clone(),
+            Command::TempoMapSet(args) => {
+                // Pattern clips sit at ticks, so their samples move with the tempo.
+                self.tempo_map = args.points.clone();
+                self.derive_midi(cx.sample_rate)?;
+            }
+            Command::LoopSet(args) => {
+                self.loop_ticks = args.enabled.then_some((args.start_tick, args.end_tick));
+            }
+            Command::LoopClear(_) => self.loop_ticks = None,
+            Command::AudioClipRemove(args) => {
+                self.clip(&args.clip_id)?;
+                self.clips.remove(&args.clip_id);
+            }
             // Inaudible here: audio clips sit at sample positions, and a meter change does not
             // move any tick in time.
             Command::TempoMapSetMeter(_) => {}
@@ -304,10 +422,13 @@ impl Mirror {
             | Command::SceneRename(_)
             | Command::SceneReorder(_)
             | Command::SlotClear(_)
-            | Command::LoopClear(_)
             | Command::AutomationClear(_)
-            | Command::PatternCreate(_)
-            | Command::PatternSetSteps(_)
+            // A new pattern plays nothing until a clip places it.
+            | Command::PatternCreate(_) => {}
+            // Edits that change what placed patterns or instruments play: the adapter takes the
+            // whole project after them (`Adapter::wants_project`) instead of repeating the
+            // model's rules here.
+            Command::PatternSetSteps(_)
             | Command::PatternSetNotes(_)
             | Command::PatternDuplicate(_)
             | Command::NoteAdd(_)
@@ -317,14 +438,20 @@ impl Mirror {
             | Command::NoteSetVelocity(_)
             | Command::NoteQuantize(_)
             | Command::NoteTranspose(_)
-            | Command::NoteDuplicate(_) => {}
+            | Command::NoteDuplicate(_)
+            | Command::ClipPlace(_)
+            | Command::InstrumentSet(_)
+            | Command::InstrumentSetSample(_)
+            | Command::TrackClone(_) => {
+                return Err(unsupported(
+                    "this edit without the project after it (`EngineControl::wants_project`)",
+                ));
+            }
             Command::SlotSet(args) => match args.content {
                 SlotContent::Stop | SlotContent::NoChange => {}
                 _ => return Err(unsupported("a session slot with a clip or pattern")),
             },
             Command::AudioClipFade(_) => return Err(unsupported("an audio clip fade")),
-            Command::ClipPlace(_) => return Err(unsupported("placing a pattern on the timeline")),
-            Command::TrackClone(_) => return Err(unsupported("track cloning")),
             Command::BusCreate(_) => return Err(unsupported("a bus")),
             Command::SendAdd(_) | Command::SendSet(_) | Command::SendRemove(_) => {
                 return Err(unsupported("a send"));
@@ -338,7 +465,6 @@ impl Mirror {
             | Command::FxRemove(_)
             | Command::FxSetParam(_)
             | Command::FxSetParamValue(_) => return Err(unsupported("a plug-in insert")),
-            Command::LoopSet(_) => return Err(unsupported("loop playback")),
             Command::AutomationSetPoints(_) => return Err(unsupported("automation")),
             Command::SessionCapture(_) => return Err(unsupported("session capture")),
             // Anything new in the protocol is refused until someone maps it here.
@@ -394,15 +520,15 @@ impl Mirror {
         })?;
         for (key, value) in model {
             match key.as_str() {
-                "tracks" | "assets" | "audioClips" | "tempoMap" => {}
+                "tracks" | "assets" | "audioClips" | "tempoMap" | "loop" => {}
+                // Played through `clips`, which `placed_patterns` reads with them.
+                "patterns" | "clips" => {}
                 // Inaudible metadata.
-                "markers" | "sceneOrder" | "patterns" => {}
+                "markers" | "sceneOrder" => {}
                 "scenes" => check_scenes(value)?,
-                "clips" => require_empty(value, "placing a pattern on the timeline")?,
                 "routes" => require_empty(value, "custom routing")?,
                 "sends" => require_empty(value, "a send")?,
                 "automationLanes" => require_empty(value, "automation")?,
-                "loop" => require_empty(value, "loop playback")?,
                 other => require_empty(value, &format!("the project field `{other}`"))?,
             }
         }
@@ -435,6 +561,36 @@ impl Mirror {
         for (id, clip) in object(model.get("audioClips"), "audioClips")? {
             let clip = parse_clip(clip)?;
             mirror.insert_clip(id.clone(), clip, cx)?;
+        }
+        for track in mirror.tracks.values() {
+            for asset in track.sampler.iter().flat_map(SamplerDefinition::assets) {
+                if !mirror.assets.contains_key(asset) {
+                    return Err(error(
+                        ErrorCode::NotFound,
+                        format!("an instrument zone plays unregistered asset {asset}"),
+                    ));
+                }
+            }
+        }
+        for pattern in xyn_control::placed_patterns(snapshot)? {
+            match mirror.tracks.get(&pattern.track_id).map(|track| track.kind) {
+                Some(TrackKind::Instrument) => {}
+                Some(_) => {
+                    return Err(unsupported(
+                        "a pattern clip on a track that is not an instrument track",
+                    ));
+                }
+                None => return Err(error(ErrorCode::NotFound, "pattern clip track not found")),
+            }
+            mirror.patterns.insert(pattern.clip_id.clone(), pattern);
+        }
+        mirror.derive_midi(cx.sample_rate)?;
+        if let Some(region) = model.get("loop").filter(|value| !value.is_null()) {
+            let region = xyn_protocol::LoopRegion::deserialize(region)
+                .map_err(|err| error(ErrorCode::InvalidArgument, err.to_string()))?;
+            mirror.loop_ticks = region
+                .enabled
+                .then_some((region.start_tick, region.end_tick));
         }
         Ok(mirror)
     }
@@ -642,6 +798,8 @@ const TRACK_FIELDS: &[&str] = &[
     "gainDb",
     "effects",
     "effectChain",
+    "pluginId",
+    "sampler",
 ];
 
 fn parse_track(track: &Value) -> Result<TrackState, Error> {
@@ -662,9 +820,8 @@ fn parse_track(track: &Value) -> Result<TrackState, Error> {
         Some("audio") => TrackKind::Audio,
         Some("master") => TrackKind::Master,
         Some("instrument") => {
-            return Err(unsupported(
-                "an instrument track (it needs the instrument plug-in boundary)",
-            ));
+            check_instrument_plugin(fields.get("pluginId").and_then(Value::as_str))?;
+            TrackKind::Instrument
         }
         Some("bus") => return Err(unsupported("a bus")),
         _ => return Err(error(ErrorCode::InvalidArgument, "unknown track kind")),
@@ -677,12 +834,34 @@ fn parse_track(track: &Value) -> Result<TrackState, Error> {
         .and_then(Value::as_f64)
         .ok_or_else(|| error(ErrorCode::InvalidArgument, "track gain missing"))?
         as f32;
+    if kind != TrackKind::Instrument
+        && let Some(field) = ["pluginId", "sampler"]
+            .iter()
+            .find(|field| fields.get(**field).is_some_and(|value| !value.is_null()))
+    {
+        return Err(error(
+            ErrorCode::InvalidArgument,
+            format!("only an instrument track has `{field}`"),
+        ));
+    }
+    let sampler = match fields.get("sampler") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let sampler = SamplerDefinition::deserialize(value)
+                .map_err(|err| error(ErrorCode::InvalidArgument, err.to_string()))?;
+            sampler
+                .validate()
+                .map_err(|why| error(ErrorCode::InvalidArgument, why))?;
+            Some(sampler)
+        }
+    };
     let flag = |name| fields.get(name).and_then(Value::as_bool).unwrap_or(false);
     Ok(TrackState {
         kind,
         gain_db,
         muted: flag("muted"),
         armed: flag("armed"),
+        sampler,
     })
 }
 
@@ -736,5 +915,121 @@ fn parse_clip(clip: &Value) -> Result<ClipState, Error> {
         start_sample: clip.start_sample,
         offset_samples: clip.offset_samples,
         length_samples: clip.length_samples,
+    })
+}
+
+/// An instrument track plays the Xyn Sampler, or nothing when it has no plug-in.
+fn check_instrument_plugin(plugin_id: Option<&str>) -> Result<(), Error> {
+    match plugin_id {
+        None | Some(XYN_SAMPLER_PLUGIN_ID) => Ok(()),
+        Some(other) => Err(unsupported(&format!(
+            "the instrument plug-in `{other}` (only the Xyn Sampler)"
+        ))),
+    }
+}
+
+pub(crate) fn midi_path(dir: &Path, sha256: &str) -> PathBuf {
+    dir.join(format!("{sha256}.mid"))
+}
+
+/// One placed pattern as a MIDI file and a sample range. The file carries the tempo map from
+/// the clip's start, so Maolan times its notes as the timeline does (it rounds each event to
+/// the nearest sample; `TempoMap::tick_to_sample` rounds down, so they agree to one sample).
+/// O(events log events + tempo points).
+pub(crate) fn midi_clip(
+    pattern: &PlacedPattern,
+    tempo: &TempoMap,
+    rate: u32,
+) -> Result<MidiClip, Error> {
+    let beyond = || {
+        error(
+            ErrorCode::InvalidArgument,
+            "pattern clip beyond the timeline",
+        )
+    };
+    let end_tick = pattern
+        .start_tick
+        .checked_add(pattern.length_ticks)
+        .ok_or_else(beyond)?;
+    let start = tempo
+        .tick_to_sample(pattern.start_tick, rate)
+        .ok_or_else(beyond)?;
+    let end = tempo.tick_to_sample(end_tick, rate).ok_or_else(beyond)?;
+    if end <= start {
+        return Err(error(ErrorCode::InvalidArgument, "pattern clip is empty"));
+    }
+
+    // Pair each note-off with the oldest open note of its key and channel, as a synth does.
+    let mut open: BTreeMap<(u8, u8), VecDeque<(u32, u8)>> = BTreeMap::new();
+    let mut notes = Vec::new();
+    for event in &pattern.events {
+        let key = (event.channel, event.key);
+        if event.velocity > 0 {
+            open.entry(key)
+                .or_default()
+                .push_back((event.tick, event.velocity));
+        } else if let Some((on, velocity)) = open.get_mut(&key).and_then(VecDeque::pop_front) {
+            notes.push(xyn_midi_file::Note {
+                start: u64::from(on),
+                length: u64::from(event.tick - on),
+                channel: event.channel,
+                pitch: event.key,
+                velocity,
+            });
+        }
+    }
+    // A note still open at the end sounds to the end of the clip.
+    for ((channel, pitch), ons) in open {
+        for (on, velocity) in ons {
+            notes.push(xyn_midi_file::Note {
+                start: u64::from(on),
+                length: u64::from(pattern.length_ticks - on),
+                channel,
+                pitch,
+                velocity,
+            });
+        }
+    }
+    notes.retain(|note| note.length > 0);
+    notes.sort_by_key(|note| (note.start, note.channel, note.pitch));
+
+    let points: Vec<TempoPoint> = tempo.clone().into();
+    let at_start = points
+        .iter()
+        .rev()
+        .find(|point| point.tick <= pattern.start_tick)
+        .unwrap_or(&points[0]);
+    let tempos = std::iter::once(xyn_midi_file::Tempo {
+        tick: 0,
+        micros_per_quarter: at_start.micros_per_quarter,
+    })
+    .chain(
+        points
+            .iter()
+            .filter(|point| point.tick > pattern.start_tick && point.tick < end_tick)
+            .map(|point| xyn_midi_file::Tempo {
+                tick: u64::from(point.tick - pattern.start_tick),
+                micros_per_quarter: point.micros_per_quarter,
+            }),
+    )
+    .collect();
+    let bytes = xyn_midi_file::write(&[xyn_midi_file::Track {
+        notes,
+        tempos,
+        meters: Vec::new(),
+        end_tick: Some(u64::from(pattern.length_ticks)),
+    }])
+    .map_err(|err| {
+        error(
+            ErrorCode::InvalidArgument,
+            format!("pattern clip MIDI: {err}"),
+        )
+    })?;
+    Ok(MidiClip {
+        track_id: pattern.track_id.clone(),
+        start_sample: start,
+        length_samples: end - start,
+        sha256: format!("{:x}", Sha256::digest(&bytes)),
+        bytes: bytes.into(),
     })
 }
