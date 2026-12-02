@@ -1,8 +1,8 @@
-Effort: high (block W4, prompts 42b, 43 and 43a)
+Effort: high (block W4, prompts 42c, 42b and 43a)
 
 # 42b: review fixes on 39 to 41 (Devin on #122, #123 and #124)
 
-Branch: `codex/c2-review-fixes-9`, from `origin/codex/c2-take-wiring` after `git fetch origin`. Claude pushed two engine/maolan commits to your branches (cc36469 on `c2-engine-context`, 6f05456 on `c2-take-wiring`: `xyn-take` in the adapter's Nix fileset and lock, and hash-named bundle assets refused as bundle assets). Keep them.
+Branch: `codex/c2-review-fixes-9`, from 42c's branch (`codex/c2-clip-edits-main`), which is on `origin/main`. 39 to 41 merged to main via #130, which also merged recording (#125) and patterns (#128) over them; check each finding below against main's code first, and skip (with a note) any that #130's merge fixes already fixed.
 
 39b (#122):
 - Red (`crates/xyn-daemon/src/storage.rs`, `xyn-control` `save_project`): if a checkpoint publishes but clearing the old journal fails, `save_project` installs a fresh zero-record journal marked write-failed, and the next `poll_checkpoint` drops the retry because the record count is zero, so edits stay refused after the disk recovers. Track incomplete journal cleanup separately from the record count and retry it against the already-published checkpoint, keeping writes gated until it succeeds. Test with fault injection: checkpoint succeeds, first cleanup fails, editing resumes after the automatic retry with no manual save.

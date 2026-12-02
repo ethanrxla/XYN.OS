@@ -159,7 +159,7 @@ Codex 1's chains 6 (blocks Q to S), Codex 2's chain 3 (N to P) and Codex 3's cha
 | Agent | Block | Effort | Prompts |
 |---|---|---|---|
 | Codex 2, chain 4 (on Ethan's PC) | W | high | 39, 40, 41: done (c2-review-fixes-8, c2-engine-context, c2-take-wiring) |
-| | W4 | high | 43 clip move, resize and remove; 43a window fields (strip read-back, colour and order at create, `track.reorder`, audio input, effect names) |
+| | W4 | high | 42c 43's clip edits (done on c2-clip-edits) rebuilt on main, dropping Codex 2's 41a (main's #128 owns `instrument.set`); 42b Devin fixes on #122 to #124; 43a window fields (strip read-back, colour and order at create, `track.reorder`, audio input, effect names) |
 | | X | xhigh | 44 strip plays live (pan, phase, swap, width, FX off, solo, meters); merges #105, #121 and the pattern thread's branch first |
 | | X2 | high | 47 parity, contracts, daos-smoke; then Ethan tests |
 | Claude, pattern playback thread | | | 41a instrument sound, 45 instrument tracks, 46 pattern clips, live loop, pattern/song mode (branch `claude/project-thread-0oavtk`, from c2-take-wiring) |

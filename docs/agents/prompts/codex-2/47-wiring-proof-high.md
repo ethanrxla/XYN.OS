@@ -2,7 +2,7 @@ Effort: high (block X2, prompt 47; replaces 42)
 
 # 47: parity, contracts and a VM test for everything in 39 to 44
 
-Branch: `codex/c2-wiring-proof`, from 44's branch (`codex/c2-live-strip`). Fetch and merge `origin/claude/project-thread-0oavtk` first if it moved.
+Branch: `codex/c2-wiring-proof`, from 44's branch (`codex/c2-live-strip`). Fetch and merge `origin/main` first, and `origin/claude/project-thread-0oavtk` if it has commits not in main.
 
 1. Parity for anything 39 to 44 added that 43 didn't cover: CLI, XynScript, TUI, MCP (the `record.take` event in the TUI status line, `plugin.scan` resume or exhausted state, the startup warning in the CLI). `contracts/control-api.md` and the crate READMEs say, for each route, whether the live engine plays it or refuses it, with the refusal text.
 2. Extend `tests/nixos/daos-smoke.nix` (you may edit this file in this prompt; nothing else under `tests/nixos/` or `modules/`):

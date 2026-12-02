@@ -21,19 +21,20 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 | N | xhigh | 31, 32 | done |
 | O | high | 33, 34, 35, 36 | done |
 | P | medium | 37, 38 | done |
-| W | high | 39, 40, 41 | done (branches c2-review-fixes-8, c2-engine-context, c2-take-wiring) |
-| W4 | high | 42b, 43, 43a | next |
+| W | high | 39, 40, 41, 43 | done; 39 to 41 merged to main via #130 (2026-12-02); 43 on c2-clip-edits; 41a run too but superseded by #128 |
+| W4 | high | 42c, 42b, 43a | next |
 | X | xhigh | 44 | not started |
 | X2 | high | 47 (replaces 42) | not started |
 | (Ethan tests) | | | Claude turns what he finds into fix prompts |
 
-Chain 4, the wiring chain (added 2026-12-01, widened the same day at Ethan's ask so the controls work like a real DAOS), is blocks W, W4, X and X2. 41a, 45 and 46 moved to the pattern playback thread (Claude, branch `claude/project-thread-0oavtk`) on 2026-12-02; skip them. The order is 39, 40, 41, 42b, 43, 43a, 44, 47, then Ethan tests. 39 is cut from `origin/codex/c2-daemon-parity` after a fetch (Claude pushed engine/maolan fixes there); each later prompt is cut from the one before.
+Chain 4, the wiring chain (added 2026-12-01, widened the same day at Ethan's ask so the controls work like a real DAOS), is blocks W, W4, X and X2. 41a, 45 and 46 moved to the pattern playback thread (Claude, branch `claude/project-thread-0oavtk`) on 2026-12-02; skip them. The order is 39, 40, 41, 43 (done), then 42c, 42b, 43a, 44, 47, then Ethan tests. From 42c on, everything builds on `origin/main`. 39 is cut from `origin/codex/c2-daemon-parity` after a fetch (Claude pushed engine/maolan fixes there); each later prompt is cut from the one before.
 
 - 39: Devin's findings on #100, #109 and #110.
 - 40: the engine gets the project's asset base and resolved plug-in locations; `audioClip.remove`.
 - 41: finished takes become clips through Codex 1's take import.
 - 41a (moved to the pattern playback thread): an instrument track's sound (sampler definition) lives in the project, `instrument.set`; export reads it.
 - 42b: Devin's findings on #122 to #124 (journal cleanup retry, recording across project switch, take recovery, audit of missing instruments, event filter limit, TUI Tab).
+- 42c: rebuild 43's clip edits on main without your 41a (main's #128 owns `instrument.set`); draft PR into main.
 - 43: `clip.move`, `clip.resize`, `clip.remove`, `audioClip.move`.
 - 43a (block W4): what the window needs: every strip field read back, colour and order at create, `track.reorder`, a track's input, effect display names.
 - 44: the mixer strip plays live in the Maolan adapter: pan, phase, swap, separation (patched Maolan, #121), FX off, solo, meters; clip remove and move.

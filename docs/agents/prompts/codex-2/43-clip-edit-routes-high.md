@@ -1,4 +1,6 @@
-Effort: high (block W4, prompts 42b, 43 and 43a)
+Done on `codex/c2-clip-edits` (2026-12-02); 42c moves it onto main. Don't rerun.
+
+Effort: high (originally block W4)
 
 # 43: move, resize and remove clips
 
