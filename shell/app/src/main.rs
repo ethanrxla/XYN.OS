@@ -2114,7 +2114,7 @@ mod tests {
         );
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            let _ = shell.update(message.clone());
+            let _ = shell.update(*message);
         }
         acts(sent)
     }
