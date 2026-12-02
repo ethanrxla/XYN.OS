@@ -2194,3 +2194,40 @@ fn queued_take_after_failed_stop_and_restart_stays_with_the_original_project() {
     rig.ok("project.open", json!({"path":"Original.json"}));
     assert_eq!(audio_clips(&mut rig).len(), 1);
 }
+
+#[test]
+fn a_refused_bundle_switch_restores_the_previous_live_wav_aliases() {
+    let mut rig = Rig::new();
+    tone_track(&mut rig);
+    let model = rig.model();
+    let hash = &model["audioClips"][CLIP]["assetSha256"];
+    rig.ok(
+        "audioClip.place",
+        json!({"clipId":LEFT,"trackId":A,"assetSha256":hash,
+        "startSample":4800,"offsetSamples":0,"lengthSamples":480}),
+    );
+    rig.ok("project.saveAs", json!({"path":"Original.xyn"}));
+    rig.ok("project.saveAs", json!({"path":"Copy.xyn"}));
+    rig.ok("project.open", json!({"path":"Original.xyn"}));
+    rig.fake.borrow_mut().fail_on(
+        &format!("add_clip xyn-{A} {LEFT}"),
+        BackendError::Rejected("clip refused".into()),
+    );
+    let error = rig.refused("project.open", json!({"path":"Copy.xyn"}));
+    assert_eq!(error.code, ErrorCode::LoadFailed);
+    assert_eq!(rig.model()["projectPath"], "Original.xyn");
+    for clip in &rig.fake.borrow().tracks[&format!("xyn-{A}")].clips {
+        let resolved = std::fs::read_link(&clip.path).unwrap();
+        assert!(
+            resolved.starts_with(rig.root.join("Original.xyn/assets")),
+            "{resolved:?}"
+        );
+    }
+}
+
+#[test]
+fn peak_only_maolan_does_not_advertise_a_full_meter_stream() {
+    let mut adapter = Adapter::new(Fake::default(), scratch());
+    assert!(adapter.meter_bus().is_none());
+    assert!(adapter.meter_track(0).is_none());
+}

@@ -76,6 +76,8 @@ struct Live {
     /// Confirmed mute includes solo gating, whereas the mirror retains the user's mute.
     muted: BTreeSet<String>,
     order: BTreeMap<String, Vec<String>>,
+    /// The exact file the engine opened, even during a partial project switch.
+    audio_loads: BTreeMap<String, ClipLoad>,
     /// Tracks whose live input the engine plays through the strip now. Derived from the input
     /// monitor mode and the arm (`TrackState::hears_input`), but kept as the engine's own
     /// state, because the two fields change in separate requests.
@@ -92,6 +94,7 @@ impl Live {
             mix: BTreeMap::new(),
             muted: BTreeSet::new(),
             order: BTreeMap::new(),
+            audio_loads: BTreeMap::new(),
             monitoring: BTreeSet::new(),
             midi_order: BTreeMap::new(),
             loop_samples: None,
@@ -105,7 +108,11 @@ impl Live {
         self.mirror.tracks.remove(id);
         self.mirror.clips.retain(|_, clip| clip.track_id != id);
         self.mirror.midi_clips.retain(|_, clip| clip.track_id != id);
-        self.order.remove(id);
+        if let Some(clips) = self.order.remove(id) {
+            for clip in clips {
+                self.audio_loads.remove(&clip);
+            }
+        }
         self.midi_order.remove(id);
         self.monitoring.remove(id);
     }
@@ -452,6 +459,7 @@ impl<B: Backend> Adapter<B> {
                     .get_mut(&clip.track_id)
                     .expect("clip on a live audio track")
                     .push(id.clone());
+                self.live.audio_loads.insert(id.clone(), load);
                 self.live.mirror.clips.insert(id.clone(), clip);
             }
         }
@@ -531,8 +539,15 @@ impl<B: Backend> Adapter<B> {
                         ClipKind::Midi => &mut self.live.midi_order,
                     };
                     order.get_mut(&track).expect("track order").remove(index);
-                    self.live.mirror.clips.remove(&id);
-                    self.live.mirror.midi_clips.remove(&id);
+                    match kind {
+                        ClipKind::Audio => {
+                            self.live.mirror.clips.remove(&id);
+                            self.live.audio_loads.remove(&id);
+                        }
+                        ClipKind::Midi => {
+                            self.live.mirror.midi_clips.remove(&id);
+                        }
+                    }
                 }
             }
         }
@@ -696,7 +711,12 @@ impl<B: Backend> Adapter<B> {
     fn clip_matches(&self, id: &str, target: &Mirror) -> bool {
         match (self.live.mirror.clips.get(id), target.clips.get(id)) {
             (Some(live), Some(wanted)) => {
-                live == wanted && self.live.mirror.clip_load(id) == target.clip_load(id)
+                live == wanted
+                    && self
+                        .live
+                        .audio_loads
+                        .get(id)
+                        .is_some_and(|load| *load == self.audio_load(target, id))
             }
             _ => false,
         }
@@ -781,6 +801,7 @@ impl<B: Backend> Adapter<B> {
         };
         match self.rebuild(held, sample) {
             Ok(()) => {
+                self.prune_wav_links();
                 tracing::info!("a fresh engine holds the project");
                 Ok(())
             }
@@ -1245,7 +1266,7 @@ impl<B: Backend> Adapter<B> {
                     self.live.mirror.engine_name(track),
                     clips
                         .iter()
-                        .map(|id| self.audio_load(&self.live.mirror, id))
+                        .map(|id| self.live.audio_loads[id].clone())
                         .collect(),
                 )
             })
