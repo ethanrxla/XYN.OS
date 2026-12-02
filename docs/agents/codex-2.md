@@ -494,3 +494,26 @@ journal, transaction and engine boundaries.
 - clip_edit_schemas_and_wire_distinguish_omitted_and_null_length, cli_clip_subcommands_preserve_coordinates_and_explicit_implicit_length, and clip_and_instrument_script_forms_lower_to_the_native_edit_routes cover client and schema parity.
 - Prompt 41a commit 2cb7a36 passed 16 Windows model and protocol tests, Linux bundle and client tests, and the daemon WAV equality and override fixture. Prompt 43 CI is pending.
 - No dependency or licence changes in 43. Revert the implementation to roll back and retain checkpoint and journal backups together.
+
+## Block W verification
+
+GitHub check and engine-maolan passed on all five code revisions.
+
+| Prompt | Branch | Verified revision | CI |
+|---|---|---|---|
+| 39 | codex/c2-review-fixes-8 | 6c887cf | [46735106012](https://github.com/ethanrxla/XYN.OS/actions/runs/46735106012) |
+| 40 | codex/c2-engine-context | a4b8800 | [46784963236](https://github.com/ethanrxla/XYN.OS/actions/runs/46784963236) |
+| 41 | codex/c2-take-wiring | cf1960f | [46784980929](https://github.com/ethanrxla/XYN.OS/actions/runs/46784980929) |
+| 41a | codex/c2-instrument-sound | d6dbf15 | [46784998385](https://github.com/ethanrxla/XYN.OS/actions/runs/46784998385) |
+| 43 | codex/c2-clip-edits | d7ddd55 | [46785473985](https://github.com/ethanrxla/XYN.OS/actions/runs/46785473985) |
+
+The verified Windows checkout passed Rust formatting and 17 locked
+model and protocol tests. On Linux, workspace formatting, Clippy with
+warnings denied, the locked workspace test suite (534 passed, 7 ignored),
+and the daemon render fixture passed. The standalone Maolan check
+against ALSA null also passed all 28 tests.
+
+The stack includes Codex 1's take importer from PR #95 and Claude's
+Maolan commits cc36469 and 6f05456. The engine context carries the bundle
+asset base and host project root while preserving the legacy snapshot
+paths. Block W ends at prompt 43.
