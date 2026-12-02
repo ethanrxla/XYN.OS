@@ -4,6 +4,7 @@ Effort: high (block X2, prompt 47; replaces 42)
 
 Branch: `codex/c2-wiring-proof`, from 44's branch (`codex/c2-live-strip`). Fetch and merge `origin/main` first, and `origin/claude/project-thread-0oavtk` if it has commits not in main.
 
+0. **Devin yellow on #137 (`crates/xyn-script/src/lowering.rs` ~468):** the `track.` namespace check catches every method, so a script alias named `track` (`let track = channel2; track.route(channel8)`) now fails with "unsupported track action". Only dispatch `create`, `reorder` and `setInput` to `track_action`; add a regression calling an existing mixer method through `let track = channel2`.
 1. Parity for anything 39 to 44 added that 43 didn't cover: CLI, XynScript, TUI, MCP (the `record.take` event in the TUI status line, `plugin.scan` resume or exhausted state, the startup warning in the CLI). `contracts/control-api.md` and the crate READMEs say, for each route, whether the live engine plays it or refuses it, with the refusal text.
 2. Extend `tests/nixos/daos-smoke.nix` (you may edit this file in this prompt; nothing else under `tests/nixos/` or `modules/`):
    - a track with pan hard left: the right channel of the null sink is silent;
