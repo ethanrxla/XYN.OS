@@ -1049,7 +1049,7 @@ mod tests {
 
     #[test]
     fn the_rows_are_the_instrument_and_audio_tracks_in_the_playlists_order_with_no_pattern_yet() {
-        let mixer = Mixer::demo();
+        let mixer = Mixer::demo_without_clips();
         let rack = Rack::of(&mixer, None);
         let names: Vec<&str> = rack
             .lines
@@ -1069,7 +1069,7 @@ mod tests {
 
     #[test]
     fn a_step_lit_on_a_track_with_no_pattern_makes_one_and_places_it() {
-        let mut mixer = Mixer::demo();
+        let mut mixer = Mixer::demo_without_clips();
         let rack = Rack::of(&mixer, None);
         let kick = track_line(&rack, &mixer, "Kick");
         let key = rack.press_step(&mut mixer, kick, 4).unwrap();
@@ -1103,7 +1103,7 @@ mod tests {
 
     #[test]
     fn a_pattern_on_no_track_has_a_row_of_its_own_and_can_be_edited() {
-        let mut mixer = Mixer::demo();
+        let mut mixer = Mixer::demo_without_clips();
         let (_, id) = make_pattern(&mut mixer, None, vec![0; 8], Vec::new()).unwrap();
         let rack = Rack::of(&mixer, Some(&Key::Pattern(id.clone())));
         assert_eq!(rack.lines.len(), rack.loose + 1);
@@ -1118,7 +1118,7 @@ mod tests {
 
     #[test]
     fn a_press_finds_the_step_the_light_and_the_channel_button() {
-        let mixer = Mixer::demo();
+        let mixer = Mixer::demo_without_clips();
         let rack = Rack::of(&mixer, None);
         let view = View {
             left: 0.0,
@@ -1155,7 +1155,7 @@ mod tests {
 
     #[test]
     fn a_new_pattern_goes_after_whatever_is_on_the_track_already() {
-        let mut mixer = Mixer::demo();
+        let mut mixer = Mixer::demo_without_clips();
         let index = mixer
             .strips()
             .iter()
@@ -1169,7 +1169,7 @@ mod tests {
 
     #[test]
     fn a_track_shows_the_pattern_of_its_earliest_clip() {
-        let mut mixer = Mixer::demo();
+        let mut mixer = Mixer::demo_without_clips();
         let index = mixer
             .strips()
             .iter()
@@ -1179,7 +1179,15 @@ mod tests {
         let rack = Rack::of(&mixer, None);
         let line = track_line(&rack, &mixer, "Clap");
         let pattern = rack.lines[line].pattern.as_ref().unwrap();
-        // The playlist's starter pattern: a hit on each beat.
-        assert_eq!(pattern.steps.iter().filter(|&&v| v > 0).count(), 4);
+        let clip = mixer.project()["clips"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        assert_eq!(clip["patternId"], pattern.id.as_str());
+        // The playlist's new pattern: empty, since the shell writes no steps of its own.
+        assert!(pattern.steps.iter().all(|&v| v == 0));
     }
 }

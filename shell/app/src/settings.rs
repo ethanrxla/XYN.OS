@@ -28,7 +28,7 @@ use xyn_shell_core::system::{
     PluginFolder, ShellChoice,
 };
 
-use crate::{Message as Outer, colour, face, hint};
+use crate::{Message as Outer, colour, face};
 
 /// The window's size: FL's settings window, a little wider for the plug-in manager's columns.
 pub const SIZE: Size = Size::new(780.0, 640.0);
@@ -107,7 +107,6 @@ pub enum Message {
     Find,
     Found(Vec<Plugin>),
     Filter(String),
-    Scale(Scale),
 }
 
 const NOT_MANAGED: &str = "This window is not on the XynOS engine service (a demo, or another socket): Apply would restart a service it does not show, so it is off.";
@@ -149,18 +148,6 @@ impl fmt::Display for Frames {
             self.frames,
             system::frames_ms(self.frames, self.rate)
         )
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Scale(pub Option<u16>);
-
-impl fmt::Display for Scale {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            None => f.write_str("Automatic"),
-            Some(percent) => write!(f, "{percent}%"),
-        }
     }
 }
 
@@ -266,11 +253,6 @@ impl Settings {
                 .find(|program| on_path(program)),
             said: problem,
         }
-    }
-
-    /// The scale the shell's own choice sets, if it sets one.
-    pub fn scale(&self) -> Option<f32> {
-        self.shell.scale.map(|percent| f32::from(percent) / 100.0)
     }
 
     /// Read everything the window shows again.
@@ -518,10 +500,6 @@ impl Settings {
                 self.plugins = Some(plugins);
             }
             Message::Filter(words) => self.filter = words,
-            Message::Scale(Scale(scale)) => {
-                self.shell.scale = scale;
-                self.save_shell();
-            }
         }
         Effect::None
     }
@@ -583,7 +561,11 @@ fn hinted<'a>(
     name: &'static str,
     does: &'static str,
 ) -> Element<'a, Outer> {
-    hint::hinted(content, Over::Setting(Setting { name, does }))
+    let over = Over::Setting(Setting { name, does });
+    mouse_area(content)
+        .on_enter(Outer::Hover(over))
+        .on_exit(Outer::Unhover(over))
+        .into()
 }
 
 fn send(message: Message) -> Outer {
@@ -1186,7 +1168,6 @@ impl Settings {
 
     fn general(&self) -> Element<'_, Outer> {
         let design = Design::get();
-        let scales: Vec<Scale> = system::SCALES.iter().map(|&scale| Scale(scale)).collect();
         let shortcuts = column(keys::XYNOS.iter().map(|(chord, target)| {
             row![
                 mono(*chord, design.text).width(Length::Fixed(90.0)),
@@ -1202,11 +1183,7 @@ impl Settings {
         column![
             section(
                 "Display",
-                hinted(
-                    labelled(picker(scales, Some(Scale(self.shell.scale)), Message::Scale, 130.0), "Main GUI scaling"),
-                    "Main GUI scaling",
-                    "how large the whole window is drawn; applies at once"
-                ),
+                note("The window draws its 1920 by 1080 page scaled to fit itself, so it has no scaling setting of its own."),
             ),
             section(
                 "Shortcuts (XynOS keymap)",

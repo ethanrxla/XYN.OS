@@ -1011,7 +1011,7 @@ mod tests {
 
     #[test]
     fn the_first_note_on_a_track_makes_its_pattern_and_later_ones_are_added_to_it() {
-        let mut mixer = Mixer::demo();
+        let mut mixer = Mixer::demo_without_clips();
         let key = kick(&mixer);
         let mut roll = Roll::default();
         let rack = Rack::of(&mixer, Some(&key));
@@ -1046,7 +1046,7 @@ mod tests {
 
     #[test]
     fn a_note_past_the_end_lengthens_the_pattern_by_whole_bars() {
-        let mut mixer = Mixer::demo();
+        let mut mixer = Mixer::demo_without_clips();
         let key = kick(&mixer);
         let mut roll = Roll::default();
         let rack = Rack::of(&mixer, Some(&key));
@@ -1099,7 +1099,7 @@ mod tests {
 
     #[test]
     fn notes_move_resize_change_velocity_and_go() {
-        let mut mixer = Mixer::demo();
+        let mut mixer = Mixer::demo_without_clips();
         let key = kick(&mixer);
         let mut roll = Roll::default();
         let rack = Rack::of(&mixer, Some(&key));
@@ -1157,7 +1157,7 @@ mod tests {
 
     #[test]
     fn a_press_finds_notes_their_edges_the_grid_and_the_tools() {
-        let mut mixer = Mixer::demo();
+        let mut mixer = Mixer::demo_without_clips();
         let key = kick(&mixer);
         let mut roll = Roll::default();
         let rack = Rack::of(&mixer, Some(&key));
@@ -1245,7 +1245,7 @@ mod tests {
 
     #[test]
     fn a_velocity_press_on_a_chord_takes_the_handle_pressed_and_short_notes_stay_visible() {
-        let mut mixer = Mixer::demo();
+        let mut mixer = Mixer::demo_without_clips();
         let key = kick(&mixer);
         let mut roll = Roll::default();
         for pitch in [60, 64] {
