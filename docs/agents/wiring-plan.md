@@ -158,10 +158,11 @@ Codex 1's chains 6 (blocks Q to S), Codex 2's chain 3 (N to P) and Codex 3's cha
 
 | Agent | Block | Effort | Prompts |
 |---|---|---|---|
-| Codex 2, chain 4 (on Ethan's PC) | W | high | 39 review fixes, 40 asset base, plug-in locations and `audioClip.remove`, 41 takes to clips, 41a instrument sound in the project, 43 clip move, resize and remove |
-| | W3 | high | 43a window fields: strip fields read back, colour and order at create, `track.reorder`, track input, effect display names |
-| | X | xhigh | 44 strip plays live (pan, phase, FX off, solo, meters), 45 instrument tracks with Xyn Sampler, 46 pattern clips play live (in `engine/maolan`) |
-| | X2 | high | 47 parity, contracts, daos-smoke VM test; then Ethan tests (42 folded in) |
+| Codex 2, chain 4 (on Ethan's PC) | W | high | 39, 40, 41: done (c2-review-fixes-8, c2-engine-context, c2-take-wiring) |
+| | W4 | high | 43 clip move, resize and remove; 43a window fields (strip read-back, colour and order at create, `track.reorder`, audio input, effect names) |
+| | X | xhigh | 44 strip plays live (pan, phase, swap, width, FX off, solo, meters); merges #105, #121 and the pattern thread's branch first |
+| | X2 | high | 47 parity, contracts, daos-smoke; then Ethan tests |
+| Claude, pattern playback thread | | | 41a instrument sound, 45 instrument tracks, 46 pattern clips, live loop, pattern/song mode (branch `claude/project-thread-0oavtk`, from c2-take-wiring) |
 | Codex 3, chain 5 | Y | high | 32 review fixes (25c, 29a, 30a), 33 plug-in load plan and state checks |
 | | Z | medium | 34 recording inputs from the Trace graph, 35 contracts |
 

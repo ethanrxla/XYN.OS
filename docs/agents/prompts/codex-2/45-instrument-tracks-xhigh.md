@@ -1,3 +1,5 @@
+Moved (2026-12-02): the pattern playback thread (Claude, branch `claude/project-thread-0oavtk`) does this prompt. Codex 2: do not run it.
+
 Effort: xhigh (block X, prompt 45)
 
 # 45: instrument tracks in the live engine

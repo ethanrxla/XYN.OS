@@ -1,14 +1,14 @@
-Effort: high (block W, prompt 43)
+Effort: high (block W4, prompts 43 and 43a)
 
 # 43: move, resize and remove clips
 
-Branch: `codex/c2-clip-edits`, from 41a's branch (`codex/c2-instrument-sound`).
+Branch: `codex/c2-clip-edits`, from 41's branch (`origin/codex/c2-take-wiring`). 41a, 45 and 46 moved to a Claude thread; don't wait for them.
 
 Why: the playlist in the XynOS window (design PR #114) can place pattern clips and audio clips but can't move, stretch or delete them, because no route does it. Undo is the only way back today. A real DAW needs all three.
 
 Routes (scope Edit, one transaction each, journalled, undo and redo exact, `NotFound` for unknown IDs, `InvalidArgument` for negative or zero lengths, the engine told through `apply`):
 
-- `clip.move { clipId, startTick, trackId? }` for pattern clips. Moving to another track only onto an instrument track.
+- `clip.move { clipId, startTick, trackId? }` for pattern clips. Moving to another track only onto an instrument track (the track kind check only; instrument sounds are the pattern thread's).
 - `clip.resize { clipId, offsetTicks?, lengthTicks? }`: trims a pattern clip from either end (the left edge moves `startTick` and `offsetTicks` together, as the playlist drags it). `lengthTicks: null` goes back to the pattern's own length.
 - `clip.remove { clipId }`.
 - `audioClip.move { clipId, startSample, trackId? }`: onto audio tracks only. `audioClip.remove` is already in 40.
@@ -20,4 +20,4 @@ Parity in the same prompt: CLI (`xyn clip move|resize|remove`, `xyn audio-clip m
 
 Tests: model, journal, crash replay, schema (valid and invalid), undo and redo of each, the three-clip transaction, mock engine receives the change. Run the full checks.
 
-Then stop: this is the end of block W. Block W3 (high, 43a) is next.
+Then carry straight on to 43a (same block, same effort).

@@ -1,3 +1,5 @@
+Moved (2026-12-02): the pattern playback thread (Claude, branch `claude/project-thread-0oavtk`) does this prompt. Codex 2: do not run it.
+
 Effort: high (block W, prompt 41a)
 
 # 41a: an instrument track's sound lives in the project
