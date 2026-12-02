@@ -173,11 +173,11 @@ fn clip_mode(
         ("clip", Some("remove"), []) => ("clip.remove", json!({"clipId":clip})),
         ("clip", Some("resize"), options) if matches!(options.len(), 2 | 4) => {
             let mut payload = json!({"clipId":clip});
-            for option in options.chunks_exact(2) {
-                let (key, value) = match option[0].as_str() {
-                    "--offset" => ("offsetTicks", json!(option[1].parse::<u32>()?)),
-                    "--length" if option[1] == "null" => ("lengthTicks", Value::Null),
-                    "--length" => ("lengthTicks", json!(option[1].parse::<u32>()?)),
+            for [flag, input] in options.as_chunks::<2>().0 {
+                let (key, value) = match flag.as_str() {
+                    "--offset" => ("offsetTicks", json!(input.parse::<u32>()?)),
+                    "--length" if input == "null" => ("lengthTicks", Value::Null),
+                    "--length" => ("lengthTicks", json!(input.parse::<u32>()?)),
                     _ => {
                         return Err("clip resize uses --offset TICKS or --length TICKS|null".into());
                     }
