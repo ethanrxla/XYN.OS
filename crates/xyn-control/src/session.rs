@@ -853,7 +853,7 @@ impl<E: EngineControl> Session<E> {
             {
                 self.project.check_pattern_preview(pattern_id, track_id)?;
             }
-            let payload = bundle::engine_payload(&self.project, self.bundle_origin.as_deref())?;
+            let payload = bundle::engine_payload(&self.project)?;
             self.call_engine(|engine| engine.set_play_mode(mode, &payload))?;
             self.play_mode = mode.clone();
             self.revision = next;
@@ -954,10 +954,7 @@ impl<E: EngineControl> Session<E> {
         let (record, delta) = self.prepare_commands(next, std::slice::from_ref(command))?;
         let location = self.plugin_location_for(command)?;
         let after = if self.engine.wants_project(std::slice::from_ref(command)) {
-            Some(bundle::engine_payload(
-                &staged,
-                self.bundle_origin.as_deref(),
-            )?)
+            Some(bundle::engine_payload(&staged)?)
         } else {
             None
         };

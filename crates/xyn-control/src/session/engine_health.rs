@@ -88,10 +88,7 @@ impl<E: EngineControl> Session<E> {
         staged: &Project,
     ) -> Result<(), Error> {
         let after = if self.engine.wants_project(commands) {
-            Some(bundle::engine_payload(
-                staged,
-                self.bundle_origin.as_deref(),
-            )?)
+            Some(bundle::engine_payload(staged)?)
         } else {
             None
         };

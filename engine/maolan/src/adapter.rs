@@ -28,6 +28,9 @@ use crate::{
     state::{Context, Mirror, TrackKind, TrackState, error, midi_clip, midi_path, unsupported},
 };
 
+/// The only rate Maolan 0.4.29's plug-in host activates plug-ins at.
+const SAMPLER_RATE: u32 = 48_000;
+
 /// The engine clip ID of the pattern that pattern mode loops.
 const PREVIEW_CLIP: &str = "pattern-mode";
 
@@ -207,8 +210,16 @@ impl<B: Backend> Adapter<B> {
     }
 
     /// Maolan only loads a plug-in or its state between process cycles, and refuses while the
-    /// transport plays. Refuse a sound change then, before anything moves.
+    /// transport plays. Refuse a sound change then, before anything moves. Maolan 0.4.29's
+    /// plug-in host also activates every CLAP at 48 kHz whatever the device runs at, so the
+    /// sampler would play at the wrong pitch on another rate: refuse it there too.
     fn check_sound_change(&self, target: &Mirror) -> Result<(), Error> {
+        let rate = self.sample_rate();
+        if rate != SAMPLER_RATE && target.tracks.values().any(|track| track.sampler.is_some()) {
+            return Err(unsupported(&format!(
+                "an instrument's sound on a {rate} Hz device (Maolan's plug-in host runs plug-ins at 48 kHz)"
+            )));
+        }
         if self.transport.mode != TransportMode::Playing {
             return Ok(());
         }
@@ -267,7 +278,10 @@ impl<B: Backend> Adapter<B> {
     fn move_engine(&mut self, target: &Mirror) -> Result<(), Error> {
         let before = self.live.mirror.clone();
         match self.reconcile(target) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.prune_midi();
+                Ok(())
+            }
             Err(err) if err.leaves_state_unknown() => Err(self.fail(&err)),
             Err(err) => match self.reconcile(&before) {
                 Ok(()) => Err(engine_error(&err)),
@@ -444,6 +458,27 @@ impl<B: Backend> Adapter<B> {
             self.live_track(id).sampler = Some(sampler.clone());
         }
         Ok(())
+    }
+
+    /// Delete generated MIDI files the engine no longer plays. They are derived from the
+    /// project and written again when needed. Best effort: a file left behind costs only disk.
+    fn prune_midi(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.midi_dir) else {
+            return;
+        };
+        let held: std::collections::BTreeSet<String> = self
+            .live
+            .mirror
+            .midi_clips
+            .values()
+            .map(|clip| format!("{}.mid", clip.sha256))
+            .collect();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".mid") && !held.contains(&name) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     /// Write a pattern clip's MIDI file once; its name is its hash, so an existing file already
@@ -657,6 +692,11 @@ impl<B: Backend> EngineControl for Adapter<B> {
             Err(err) => tracing::warn!(%err, "play mode switched; playhead not moved"),
         }
         Ok(())
+    }
+
+    /// The adapter loads the Xyn Sampler itself (`MaolanBackend::load_instrument`).
+    fn has_plugin_descriptor(&self, plugin_id: &str) -> bool {
+        plugin_id == crate::state::XYN_SAMPLER_PLUGIN_ID
     }
 
     fn session_sample_rate(&self) -> u32 {

@@ -260,7 +260,15 @@ impl SamplerDefinition {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InstrumentSet {
     pub track_id: String,
+    /// Required: an explicit `null` clears, an omitted field is refused.
+    #[serde(deserialize_with = "required_nullable")]
     pub sampler: Option<SamplerDefinition>,
+}
+
+fn required_nullable<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SamplerDefinition>, D::Error> {
+    Option::deserialize(deserializer)
 }
 
 /// `instrument.setSample`: the one-zone default over one registered asset.
@@ -325,5 +333,14 @@ mod tests {
         assert!(
             serde_json::from_value::<InstrumentZone>(json!({"sha256":HASH,"asset":"/x"})).is_err()
         );
+    }
+
+    #[test]
+    fn instrument_set_needs_an_explicit_sampler_or_null() {
+        let track = "00000000-0000-4000-8000-000000000001";
+        let clear: InstrumentSet =
+            serde_json::from_value(json!({"trackId":track,"sampler":null})).unwrap();
+        assert!(clear.sampler.is_none());
+        assert!(serde_json::from_value::<InstrumentSet>(json!({"trackId":track})).is_err());
     }
 }

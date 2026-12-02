@@ -1221,3 +1221,50 @@ fn pattern_mode_needs_a_pattern_and_an_instrument_track() {
     assert!(rig.calls().is_empty());
     assert_eq!(rig.model()["playMode"], json!({"mode": "song"}));
 }
+
+#[test]
+fn an_explicit_sampler_track_saves_and_reopens() {
+    let mut rig = Rig::new();
+    rig.ok(
+        "track.create",
+        json!({"trackId": KEYS, "name": "Keys", "kind": "instrument", "pluginId": "org.xynos.sampler"}),
+    );
+    let kick = rig.tone("kick.wav", 48_000, 4_800);
+    rig.ok(
+        "instrument.setSample",
+        json!({"trackId": KEYS, "asset": kick}),
+    );
+    rig.ok("project.save", json!({"path": "song.json"}));
+    rig.ok("project.new", json!({}));
+    rig.ok("project.open", json!({"path": "song.json"}));
+    assert!(
+        rig.fake.borrow().tracks[&format!("xyn-{KEYS}")]
+            .instrument
+            .is_some()
+    );
+}
+
+#[test]
+fn midi_files_the_engine_no_longer_plays_are_deleted() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 4}),
+    );
+    rig.ok(
+        "clip.place",
+        json!({"clipId": PCLIP, "patternId": BEAT, "trackId": KEYS, "startTick": 0}),
+    );
+    let midi = rig.root.join(".xyn-daemon").join("midi");
+    let count = || std::fs::read_dir(&midi).unwrap().count();
+    for velocity in [100, 90, 80] {
+        rig.ok(
+            "pattern.setSteps",
+            json!({"patternId": BEAT, "steps": [velocity, 0, 0, 0]}),
+        );
+        assert_eq!(count(), 1);
+    }
+    rig.ok("track.remove", json!({"trackId": KEYS}));
+    assert_eq!(count(), 0);
+}

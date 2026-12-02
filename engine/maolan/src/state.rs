@@ -809,6 +809,9 @@ const TRACK_FIELDS: &[&str] = &[
     "effectChain",
     "pluginId",
     "sampler",
+    // The session's note that no host registry listed the descriptor; the adapter loads the
+    // Xyn Sampler itself and reports a missing one when the load fails.
+    "pluginMissing",
 ];
 
 fn parse_track(track: &Value) -> Result<TrackState, Error> {
