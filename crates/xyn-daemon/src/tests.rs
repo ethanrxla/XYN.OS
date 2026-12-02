@@ -1136,7 +1136,7 @@ fn a_pending_take_stays_with_its_project_across_play_and_failed_replacement() {
     ] {
         let rejected = request(socket, route, route, args);
         let error = rejected.error.unwrap();
-        assert_eq!(error.code, xyn_protocol::ErrorCode::InvalidArgument);
+        assert_eq!(error.code, xyn_protocol::ErrorCode::Busy);
         assert!(error.message.contains("stop recording"), "{error:?}");
         assert_eq!(rejected.revision, playing.revision);
     }
