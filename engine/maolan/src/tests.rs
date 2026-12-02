@@ -1393,3 +1393,39 @@ fn an_instrument_sound_inside_a_bundle_is_refused_not_misread() {
             .is_some()
     );
 }
+
+#[test]
+fn a_bundle_with_a_saved_sound_reopens_and_plays_the_copy_inside_it() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    let kick = rig.tone("kick.wav", 48_000, 4_800);
+    rig.ok(
+        "instrument.setSample",
+        json!({"trackId": KEYS, "asset": kick}),
+    );
+    rig.ok("project.saveAs", json!({"path": "Song.xyn"}));
+    rig.ok("project.new", json!({}));
+    rig.ok("project.open", json!({"path": "Song.xyn"}));
+    let state: Value = serde_json::from_slice(
+        rig.fake.borrow().tracks[&format!("xyn-{KEYS}")]
+            .instrument
+            .as_ref()
+            .unwrap(),
+    )
+    .unwrap();
+    let path = std::path::PathBuf::from(state["zones"][0]["asset"].as_str().unwrap());
+    assert_eq!(path, rig.root.join("Song.xyn").join("assets").join(&kick));
+    // An edit after the open still reads the bundle's copy.
+    rig.ok(
+        "instrument.set",
+        json!({"trackId": KEYS, "sampler": {"zones": [{"sha256": kick, "root_key": 40}]}}),
+    );
+    let state: Value = serde_json::from_slice(
+        rig.fake.borrow().tracks[&format!("xyn-{KEYS}")]
+            .instrument
+            .as_ref()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["zones"][0]["asset"], json!(path));
+}

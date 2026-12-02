@@ -110,6 +110,8 @@ pub(crate) struct ClipState {
 pub(crate) struct Context<'a> {
     /// Directory that root-relative asset paths resolve against (the project store root).
     pub(crate) asset_root: &'a Path,
+    /// The open bundle's folder, which asset paths not marked root-relative are relative to.
+    pub(crate) bundle_root: Option<&'a Path>,
     pub(crate) sample_rate: u32,
     /// Hashes and WAV headers of the source files, cached across edits.
     pub(crate) sources: &'a Sources,
@@ -598,9 +600,9 @@ impl Mirror {
 }
 
 /// The sampler plug-in reads any format it decodes, so a sound needs none of the WAV rules
-/// below. A path that is not root-relative is as for audio clips: it names the sound only when
-/// the file under the root has its exact bytes; otherwise it lies inside a project bundle, whose
-/// location the engine interface does not carry yet. O(file bytes) once per file version.
+/// below. A path that is not root-relative names the sound only when the file (in the open
+/// bundle, or under the root for a legacy plain project) has its exact bytes. O(file bytes)
+/// once per file version.
 fn check_scoped_sound(sha256: &str, asset: &AssetState, cx: &Context<'_>) -> Result<(), Error> {
     if asset.scoped
         && !cx
@@ -608,6 +610,16 @@ fn check_scoped_sound(sha256: &str, asset: &AssetState, cx: &Context<'_>) -> Res
             .inspect(&asset.path)
             .is_ok_and(|inspected| inspected.sha256 == sha256)
     {
+        if cx.bundle_root.is_some() {
+            return Err(error(
+                ErrorCode::LoadFailed,
+                format!(
+                    "{} is not the instrument sound {sha256} (missing, or other bytes)",
+                    asset.path.display()
+                ),
+            ));
+        }
+        // No bundle is open, so the path belongs to some bundle the adapter was not told of.
         return Err(unsupported(
             "an instrument sound stored inside a project bundle",
         ));
@@ -921,11 +933,15 @@ struct SnapshotAsset {
 fn parse_asset(asset: &Value, cx: &Context<'_>) -> Result<AssetState, Error> {
     let asset = SnapshotAsset::deserialize(asset)
         .map_err(|err| error(ErrorCode::InvalidArgument, err.to_string()))?;
-    // Registered assets are root-relative. A path that is not may live inside a project
-    // bundle, whose location the engine interface does not carry yet; `check_playable` plays it
-    // only if the file under the root has the asset's exact bytes (a legacy plain project).
+    // Registered assets are root-relative. A path that is not lies inside the open bundle, or,
+    // in a legacy plain project, under the root; `check_playable` and `check_scoped_sound` play
+    // it only if the file there has the asset's exact bytes.
+    let base = match cx.bundle_root {
+        Some(bundle) if !asset.root_relative => bundle,
+        _ => cx.asset_root,
+    };
     Ok(AssetState {
-        path: cx.asset_root.join(asset.path),
+        path: base.join(asset.path),
         sample_rate: asset.sample_rate,
         frames: asset.frames,
         scoped: !asset.root_relative,
