@@ -844,7 +844,7 @@ impl<E: EngineControl> Session<E> {
             )
         {
             return Err(error(
-                ErrorCode::InvalidArgument,
+                ErrorCode::Busy,
                 "stop recording before replacing the project",
             ));
         }
