@@ -219,7 +219,10 @@ mod tests {
         assert_eq!(config.period_frames, 256);
         assert_eq!(config.sample_rate_hz, 48_000, "left as the service had it");
         assert_eq!(config.nperiods, 2);
-        assert_eq!(config.input_device.as_deref(), Some("null"));
+        assert_eq!(
+            config.input_device, None,
+            "the default input, opened only when a track asks"
+        );
         assert_eq!(config.midi_inputs, ["/dev/snd/midiC1D0"]);
     }
 
@@ -254,6 +257,7 @@ mod tests {
             period_frames: 512,
             input_channels: 2,
             output_channels: 2,
+            capture: true,
         };
         let midi = [
             MidiInput {

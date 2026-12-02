@@ -2467,7 +2467,7 @@ mod tests {
             Control::Attack
         )))));
         for message in &sent {
-            let _ = shell.update(*message);
+            let _ = shell.update(message.clone());
         }
         let attack = shell.channel.as_ref().unwrap().settings.envelopes[0].attack;
         assert!(

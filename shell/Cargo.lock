@@ -3681,27 +3681,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "xyn-take"
-version = "0.0.0"
-dependencies = [
- "rtrb",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "xyn-media",
- "xyn-protocol",
-]
-
-[[package]]
-name = "xyn-trace"
-version = "0.0.0"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
 name = "yazi"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
