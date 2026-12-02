@@ -549,3 +549,19 @@ No new dependencies or licences. The live use of per-track input assignments
 and Maolan clip edits are assigned to prompt 44. VM runs were disabled.
 The two later branches were pushed for stacking. Windows GitHub authentication
 was unavailable for opening their drafts. Stopped at the end of block W4.
+
+## Prompt 44 live strip
+
+- Pan now matches the export, including the approximately 3.01 dB centre attenuation.
+  Phase, swap, width and solo replay through history, open and engine recovery.
+  FX off is held for live insert support. Master gain and mute use the hardware output.
+- Main already implements audio clip removal, input monitoring and basic bundle context.
+  Kept those paths. Added clip moves and verified WAV aliases for portable bundles.
+- A failed Stop can leave completed takes queued. A restart keeps them tagged to the
+  recording project, which stays attached until a successful Stop collects them.
+- Upstream meter gap: Maolan's Client::meter_snapshot returns output peaks only.
+  It exposes neither both taps nor RMS, true peak and clip counts off the audio thread.
+  MeterBus remains unavailable on this adapter. The existing control-side meter protocol stays usable.
+- The Maolan Cargo workspace now directly uses the already-locked xyn-render and
+  tempfile 3.27.0 dependencies. tempfile is MIT OR Apache-2.0. The Maolan Nix
+  source list already includes xyn-render. No change to the Maolan vendor pin.
