@@ -100,6 +100,7 @@ def run(output):
                     result = finished(unsupported)
                     assert result["error"]["code"] == "UNSUPPORTED", result
                     assert INSTRUMENT in result["error"]["message"], result
+                    refusal_message = result["error"]["message"]
                     assert not (projects / "unsupported").exists()
 
                     stem = call("render.stems", path="stems", trackIds=[AUDIO, INSTRUMENT],
@@ -108,6 +109,24 @@ def run(output):
                     assert result["phase"] == "completed", result
                     assert (projects / f"stems/{INSTRUMENT}.wav").exists()
                     assert (projects / f"stems/{AUDIO}.wav.json").exists()
+
+                    def pattern_mix(name, **args):
+                        job = call("render.export", path=name, **args)["result"]["jobId"]
+                        result = finished(job)
+                        assert result["phase"] == "completed", result
+                        return (projects / name / "mix.wav").read_bytes()
+
+                    assert "instrument.set" in refusal_message, refusal_message
+                    old_override = pattern_mix("request-sound", samplerAssets={INSTRUMENT: digest})
+                    call("instrument.set", trackId=INSTRUMENT, sampler={"zones": [{"asset": digest}]})
+                    assert pattern_mix("project-sound") == old_override
+                    call("instrument.set", trackId=INSTRUMENT, sampler={"zones": [
+                        {"asset": digest, "rootKey": 72, "trim": [0, 24]}
+                    ]})
+                    assert pattern_mix("changed-project-sound") != old_override
+                    assert pattern_mix("override-wins", samplerAssets={INSTRUMENT: digest}) == old_override
+                    stored = call("project.get")["result"]["tracks"][INSTRUMENT]["sampler"]
+                    assert stored["zones"][0]["rootKey"] == 72
 
                     call("loop.set", startTick=0, endTick=960 * 4 * 32, enabled=True)
                     job = call("render.export", path="cancelled", range="loop",

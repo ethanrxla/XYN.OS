@@ -477,6 +477,29 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             json!({"trackId": id, "name": label, "kind": {"enum":["audio","instrument"]}, "pluginId":label}),
             json!(["trackId", "name"]),
         ),
+        "instrument.set" => {
+            let midi = json!({"type":"integer","minimum":0,"maximum":127});
+            let range = json!({"type":"array","minItems":2,"maxItems":2,"items":midi});
+            let duration =
+                json!({"type":"integer","minimum":0,"maximum":crate::MAX_SAMPLER_ENVELOPE_MS});
+            let envelope = json!({"type":"object","additionalProperties":false,"properties":{
+                "attackMs":duration,"holdMs":duration,"decayMs":duration,
+                "sustain":{"type":"number","minimum":0,"maximum":1},"releaseMs":duration
+            }});
+            let zone = json!({"type":"object","additionalProperties":false,"required":["asset"],"properties":{
+                "asset":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "rootKey":midi,"keyRange":range,"velocityRange":range,"mode":{"enum":["gated","oneShot"]},
+                "trim":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0}},
+                "envelope":envelope
+            }});
+            (
+                "Set or clear an instrument's sampler definition",
+                json!({"trackId":id,"sampler":{"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,
+                    "required":["zones"],"properties":{"zones":{"type":"array","minItems":1,
+                      "maxItems":crate::MAX_SAMPLER_ZONES,"items":zone}}}]}}),
+                json!(["trackId", "sampler"]),
+            )
+        }
         "track.set" => (
             "Update track mixer controls and display settings",
             json!({"trackId":id,"arm":{"type":"boolean"},"muted":{"type":"boolean"},

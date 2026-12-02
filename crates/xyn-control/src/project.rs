@@ -2,6 +2,7 @@ mod audio;
 mod bundle;
 pub(crate) use bundle::rooted_asset_path;
 mod automation;
+mod instrument;
 mod markers;
 mod mixer;
 mod mixer_fields;
@@ -92,6 +93,8 @@ struct Track {
     plugin_id: Option<String>,
     #[serde(skip)]
     plugin_missing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sampler: Option<xyn_protocol::SamplerDefinition>,
     effects: BTreeMap<String, Effect>,
     effect_chain: Vec<String>,
 }
@@ -320,6 +323,7 @@ impl Project {
                 self.audio_clips
                     .retain(|_, clip| clip.track_id != args.track_id);
             }
+            Command::InstrumentSet(args) => self.set_instrument(args)?,
             Command::TrackSet(args) => {
                 if let Some(gesture) = &args.gesture_id {
                     validate_label(gesture)?;
@@ -597,10 +601,12 @@ impl Project {
         let name = args.name.as_ref().unwrap_or(&source.name).clone();
         let plugin_id = source.plugin_id.clone();
         let plugin_missing = source.plugin_missing;
+        let sampler = source.sampler.clone();
         self.add_track(&args.new_track_id, &name, kind)?;
         let clone = self.track_mut(&args.new_track_id)?;
         clone.plugin_id = plugin_id;
         clone.plugin_missing = plugin_missing;
+        clone.sampler = sampler;
         for (id, effect) in effects {
             self.apply(&Command::FxAdd(xyn_protocol::FxAdd {
                 track_id: args.new_track_id.clone(),
@@ -641,11 +647,18 @@ impl Project {
         let mut checked = Self::default();
         checked.tracks.clear();
         let mut main_outputs = Vec::new();
+        let mut samplers = Vec::new();
         for (track_id, track) in self.tracks {
             validate_instrument_plugin(track.kind, track.plugin_id.as_deref())?;
             checked.add_track(&track_id, &track.name, track.kind)?;
             checked.apply(&Command::TrackSet(track.mixer_edit(track_id.clone())))?;
             checked.track_mut(&track_id)?.plugin_id = track.plugin_id;
+            if let Some(sampler) = track.sampler {
+                samplers.push(xyn_protocol::InstrumentSet {
+                    track_id: track_id.clone(),
+                    sampler: Some(sampler),
+                });
+            }
             if let Some(target) = track.main_output {
                 main_outputs.push((track_id.clone(), target));
             }
@@ -702,6 +715,9 @@ impl Project {
         }
         checked.restore_timeline(self.patterns, self.clips)?;
         checked.restore_audio(self.assets, self.audio_clips)?;
+        for sampler in samplers {
+            checked.set_instrument(&sampler)?;
+        }
         checked.restore_automation(self.automation_lanes)?;
         checked.restore_scenes(self.scenes, self.scene_order)?;
         Ok(checked)
@@ -786,6 +802,7 @@ impl Track {
             meter_tap: MeterTap::PostFader,
             plugin_id: None,
             plugin_missing: false,
+            sampler: None,
             effects: BTreeMap::new(),
             effect_chain: Vec::new(),
         }

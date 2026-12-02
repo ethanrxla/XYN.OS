@@ -8,12 +8,12 @@ use std::{
     process::ExitCode,
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use xyn_cli::{Result, SocketClient, fresh_id, socket_path};
 use xyn_protocol::Response;
 use xyn_script::{Bindings, MAX_SOURCE_BYTES, lower};
 
-const USAGE: &str = "Usage: xyn [--socket PATH] [--bindings FILE] [--dry-run] [get | ROUTE [JSON] | call ROUTE JSON | run FILE | -c SCRIPT | repl]";
+const USAGE: &str = "Usage: xyn [--socket PATH] [--bindings FILE] [--dry-run] [get | ROUTE [JSON] | call ROUTE JSON | instrument set TRACK ASSET | instrument clear TRACK | run FILE | -c SCRIPT | repl]";
 
 fn main() -> ExitCode {
     if let Err(error) = run() {
@@ -70,6 +70,28 @@ fn run() -> Result<()> {
             route.into_string().map_err(|_| "route must be UTF-8")?,
             json.into_string().map_err(|_| "arguments must be UTF-8")?,
         ),
+        (Some("instrument"), Some(operation), Some(track)) => {
+            let track = track.into_string().map_err(|_| "track ID must be UTF-8")?;
+            let sampler = match operation.to_str() {
+                Some("set") => {
+                    let asset = args
+                        .next()
+                        .ok_or(USAGE)?
+                        .into_string()
+                        .map_err(|_| "asset hash must be UTF-8")?;
+                    json!({"zones":[{"asset":asset}]})
+                }
+                Some("clear") => Value::Null,
+                _ => return Err(USAGE.into()),
+            };
+            if args.next().is_some() {
+                return Err(USAGE.into());
+            }
+            Mode::Call(
+                "instrument.set".into(),
+                json!({"trackId":track,"sampler":sampler}).to_string(),
+            )
+        }
         (Some("run"), Some(file), None) => Mode::Run(PathBuf::from(file)),
         (Some("-c"), Some(source), None) => {
             Mode::Inline(source.into_string().map_err(|_| "script must be UTF-8")?)

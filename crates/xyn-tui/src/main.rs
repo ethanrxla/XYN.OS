@@ -655,15 +655,26 @@ fn track_row(track: &Track, marker: &str, width: u16) -> String {
         "disarmed"
     };
     let state = format!("{:+.1} dB  {mute}  {arm}", track.gain_db);
+    let name = track
+        .sampler
+        .as_ref()
+        .and_then(|sampler| sampler.zones.first())
+        .map_or_else(
+            || track.name.clone(),
+            |zone| {
+                let asset = &zone.asset[..zone.asset.floor_char_boundary(8)];
+                format!("{} [{asset}]", track.name)
+            },
+        );
     let width = usize::from(width);
     let state_width = state
         .chars()
         .filter_map(UnicodeWidthChar::width)
         .sum::<usize>();
     if width < state_width + 4 {
-        return clip_cells(&format!("{marker} {}  {state}", track.name), width);
+        return clip_cells(&format!("{marker} {name}  {state}"), width);
     }
-    let name = clip_cells(&track.name, width - state_width - 4);
+    let name = clip_cells(&name, width - state_width - 4);
     format!("{marker} {name}  {state}")
 }
 
@@ -796,4 +807,14 @@ mod tests {
             assert!(line.starts_with("> "));
         }
     }
+}
+
+#[test]
+fn mixer_row_shows_an_instrument_sample_hash() {
+    let track: Track = serde_json::from_value(serde_json::json!({
+        "name":"Sampler","kind":"instrument","gainDb":0,"armed":false,"effects":{},"effectChain":[],
+        "sampler":{"zones":[{"asset":"1".repeat(64)}]}
+    }))
+    .unwrap();
+    assert!(track_row(&track, ">", 80).contains("Sampler [11111111]"));
 }

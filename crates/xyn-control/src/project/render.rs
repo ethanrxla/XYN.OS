@@ -3,7 +3,10 @@ use std::ops::Range;
 
 use serde_json::{Value, json};
 use xyn_model::GainDb;
-use xyn_protocol::{AutomationTarget, Error, ErrorCode, RenderRange, RenderRequest, SendTap};
+use xyn_protocol::{
+    AutomationTarget, Error, ErrorCode, RenderRange, RenderRequest, SamplerDefinition, SamplerZone,
+    SendTap,
+};
 use xyn_render::{
     Clip, Fade, FadeCurve, Instrument, MidiEvent, RenderPlan, Send, Tap, TempoMeter, TempoPoint,
     Track,
@@ -73,7 +76,12 @@ pub(crate) fn range(
 /// notes), plus tempo conversions and indexed lookups. This plan carries
 /// source IDs and frame geometry. The renderer loads verified bytes and
 /// constructs the sampler zones from the same registered IDs on the worker.
-pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<RenderPlan, Error> {
+type Samplers = BTreeMap<String, SamplerDefinition>;
+
+fn render_plan(
+    project: &Project,
+    request: &RenderRequest,
+) -> Result<(RenderPlan, Samplers), Error> {
     let rate = request.sample_rate.unwrap_or(48_000);
     if !matches!(rate, 44_100 | 48_000 | 96_000) {
         return Err(error(
@@ -199,6 +207,22 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
             .clips
             .push(rendered);
     }
+    let clip_tracks: BTreeSet<_> = project
+        .clips
+        .values()
+        .map(|clip| clip.track_id.as_str())
+        .collect();
+    let mut samplers: Samplers = project
+        .tracks
+        .iter()
+        .filter(|(id, _)| clip_tracks.contains(id.as_str()))
+        .filter_map(|(id, track)| {
+            track
+                .sampler
+                .as_ref()
+                .map(|definition| (id.clone(), definition.clone()))
+        })
+        .collect();
     for (id, hash) in &request.sampler_assets {
         if !project
             .tracks
@@ -213,6 +237,14 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
                 format!("track {id}: sampler asset {hash} is not registered"),
             ));
         }
+        samplers.insert(
+            id.clone(),
+            SamplerDefinition {
+                zones: vec![SamplerZone::new(hash.clone())],
+            },
+        );
+    }
+    for id in samplers.keys() {
         if !tracks[id.as_str()].clips.is_empty() {
             return Err(unsupported(id, "sampler and audio clips on the same track"));
         }
@@ -230,7 +262,7 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
         let Some(instrument) = plan.instruments.get_mut(&clip.track_id) else {
             return Err(unsupported(
                 &clip.track_id,
-                "pattern clips without an explicit samplerAssets source",
+                "pattern clips without an instrument sound. Set it with instrument.set",
             ));
         };
         let pattern = &project.patterns[&clip.pattern_id];
@@ -316,7 +348,7 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
     }
     plan.master = tracks.remove(master).expect("validated master");
     plan.tracks = tracks.into_values().collect();
-    Ok(plan)
+    Ok((plan, samplers))
 }
 
 fn to_fade(fade: xyn_protocol::Fade) -> Result<Fade, Error> {
@@ -351,12 +383,16 @@ pub(crate) fn file_plan(
     request: &RenderRequest,
     bundle: Option<&str>,
 ) -> Result<FilePlan, Error> {
-    let plan = render_plan(project, request)?;
+    let (plan, samplers) = render_plan(project, request)?;
     let ids: BTreeSet<_> = plan
         .tracks
         .iter()
         .flat_map(|track| track.clips.iter().map(|clip| clip.source.as_str()))
-        .chain(request.sampler_assets.values().map(String::as_str))
+        .chain(
+            samplers
+                .values()
+                .flat_map(|definition| definition.zones.iter().map(|zone| zone.asset.as_str())),
+        )
         .collect();
     let assets = ids
         .iter()
@@ -385,7 +421,13 @@ pub(crate) fn file_plan(
                 _ => unreachable!("plan only generates note messages"),
             }).collect();
             channel["instrument"] = json!({
-                "zones":[{"source":request.sampler_assets[&track.id],"rootKey":60,"mode":"gated"}],
+                "zones":samplers[&track.id].zones.iter().map(|zone| {
+                    let mut document = json!(zone);
+                    let fields = document.as_object_mut().expect("serializable sampler zone");
+                    let asset = fields.remove("asset").expect("sampler source hash");
+                    fields.insert("source".into(), asset);
+                    document
+                }).collect::<Vec<_>>(),
                 "events":events
             });
         }
@@ -480,7 +522,7 @@ mod tests {
         let mut request: RenderRequest =
             serde_json::from_value(json!({"path":"Mix","range":"loop","samplerAssets":{id:hash}}))
                 .unwrap();
-        let plan = render_plan(&project, &request).unwrap();
+        let (plan, _) = render_plan(&project, &request).unwrap();
         let channels: Vec<_> = plan.instruments[id].events[..4]
             .iter()
             .map(|event| match event.message {

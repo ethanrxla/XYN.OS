@@ -34,6 +34,8 @@ pub struct Track {
     pub stereo_separation: f32,
     #[serde(default)]
     pub fx_off: bool,
+    #[serde(default)]
+    pub sampler: Option<xyn_protocol::SamplerDefinition>,
     effect_chain: Vec<String>,
     effects: BTreeMap<String, Effect>,
 }

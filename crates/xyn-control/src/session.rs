@@ -1356,6 +1356,15 @@ fn mutation_limit(request: &Request) -> usize {
             }))
     {
         MAX_NOTE_RECEIPT_BYTES
+    } else if request.command == "instrument.set"
+        || (request.command == "project.transaction"
+            && request.args["commands"].as_array().is_some_and(|commands| {
+                commands
+                    .iter()
+                    .any(|entry| entry["command"] == "instrument.set")
+            }))
+    {
+        64 * 1024
     } else if matches!(
         request.command.as_str(),
         "tempoMap.set" | "automation.setPoints"

@@ -21,7 +21,7 @@ pub(super) struct Asset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) original_path: Option<String>,
     pub(super) sample_rate: u32,
-    frames: u64,
+    pub(super) frames: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

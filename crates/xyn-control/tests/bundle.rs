@@ -913,3 +913,196 @@ fn installed_registry_lookups_precede_engine_edits_and_restore_missing_placehold
     assert_eq!(model["tracks"][TRACK]["effects"][MISSING]["missing"], true);
     assert_eq!(model["tracks"][MISSING]["pluginId"], "fixture:available");
 }
+
+#[test]
+fn instrument_sound_survives_history_checkpoint_and_crash_replay() {
+    let folder = Folder::new();
+    let engine = Engine::default();
+    let edits = engine.edits.clone();
+    let mut session = folder.session(engine);
+    apply(
+        &mut session,
+        "audio",
+        "track.create",
+        json!({"trackId":TRACK,"name":"Audio"}),
+    );
+    apply(
+        &mut session,
+        "instrument",
+        "track.create",
+        json!({"trackId":AVAILABLE,"name":"Sampler","kind":"instrument"}),
+    );
+    let hash = asset(&folder, &mut session, "sample.raw", b"sample fixture");
+    apply(
+        &mut session,
+        "save-old",
+        "project.save",
+        json!({"path":"Song.json"}),
+    );
+    apply(
+        &mut session,
+        "open-old",
+        "project.open",
+        json!({"path":"Song.json"}),
+    );
+    let sampler = |session: &mut Session<Engine>, id| {
+        apply(session, id, "project.get", json!({}))["tracks"][AVAILABLE]["sampler"].clone()
+    };
+    assert!(sampler(&mut session, "old").is_null());
+    let first = json!({"zones":[{"asset":hash}]});
+    apply(
+        &mut session,
+        "set",
+        "instrument.set",
+        json!({"trackId":AVAILABLE,"sampler":first}),
+    );
+    assert!(
+        matches!(edits.borrow().last(), Some(Command::InstrumentSet(edit)) if edit.track_id == AVAILABLE)
+    );
+    let default = sampler(&mut session, "default");
+    assert_eq!(
+        default["zones"][0],
+        json!({"asset":hash,"rootKey":60,"keyRange":[0,127],"velocityRange":[0,127],"mode":"gated"})
+    );
+    let replacement = json!({"zones":[{"asset":hash,"rootKey":48,"keyRange":[10,100],
+        "velocityRange":[1,100],"mode":"oneShot","trim":[2,12],
+        "envelope":{"attackMs":1,"holdMs":2,"decayMs":3,"sustain":0.5,"releaseMs":4}}]});
+    apply(
+        &mut session,
+        "replace",
+        "instrument.set",
+        json!({"trackId":AVAILABLE,"sampler":replacement}),
+    );
+    apply(
+        &mut session,
+        "clear",
+        "instrument.set",
+        json!({"trackId":AVAILABLE,"sampler":null}),
+    );
+    assert!(sampler(&mut session, "cleared").is_null());
+    for (i, state) in [&replacement, &default, &Value::Null]
+        .into_iter()
+        .enumerate()
+    {
+        apply(&mut session, &format!("undo{i}"), "project.undo", json!({}));
+        assert_eq!(&sampler(&mut session, &format!("undone{i}")), state);
+    }
+    for (i, state) in [&default, &replacement, &Value::Null]
+        .into_iter()
+        .enumerate()
+    {
+        apply(&mut session, &format!("redo{i}"), "project.redo", json!({}));
+        assert_eq!(&sampler(&mut session, &format!("redone{i}")), state);
+    }
+    apply(&mut session, "undo-clear", "project.undo", json!({}));
+    drop(session);
+
+    let mut session = folder.session(Engine::default());
+    apply(
+        &mut session,
+        "recover",
+        "project.open",
+        json!({"path":"Song.json"}),
+    );
+    assert_eq!(sampler(&mut session, "replayed"), replacement);
+    apply(
+        &mut session,
+        "save-new",
+        "project.save",
+        json!({"path":"Song.json"}),
+    );
+    apply(
+        &mut session,
+        "reopen",
+        "project.open",
+        json!({"path":"Song.json"}),
+    );
+    assert_eq!(sampler(&mut session, "reopened"), replacement);
+
+    let mut invalid = folder.json("Song.json");
+    invalid["project"]["tracks"][TRACK]["sampler"] = replacement;
+    fs::write(
+        folder.0.join("Invalid.json"),
+        serde_json::to_vec(&invalid).unwrap(),
+    )
+    .unwrap();
+    let rejected = call(
+        &mut session,
+        "invalid",
+        "project.open",
+        json!({"path":"Invalid.json"}),
+    );
+    assert_eq!(rejected.status, Status::Failed, "{rejected:?}");
+}
+
+#[test]
+fn instrument_set_rejects_bad_sampler_payloads_before_engine_apply() {
+    let folder = Folder::new();
+    let engine = Engine::default();
+    let edits = engine.edits.clone();
+    let mut session = folder.session(engine);
+    apply(
+        &mut session,
+        "audio",
+        "track.create",
+        json!({"trackId":TRACK,"name":"Audio"}),
+    );
+    apply(
+        &mut session,
+        "instrument",
+        "track.create",
+        json!({"trackId":AVAILABLE,"name":"Sampler","kind":"instrument"}),
+    );
+    let hash = asset(&folder, &mut session, "sample.raw", b"sample fixture");
+    let valid = json!({"zones":[{"asset":hash}]});
+    let count = edits.borrow().len();
+    fail(
+        &mut session,
+        "audio-sampler",
+        "instrument.set",
+        json!({"trackId":TRACK,"sampler":valid}),
+        ErrorCode::Unsupported,
+    );
+    fail(
+        &mut session,
+        "no-track",
+        "instrument.set",
+        json!({"trackId":MISSING,"sampler":valid}),
+        ErrorCode::NotFound,
+    );
+    fail(
+        &mut session,
+        "no-asset",
+        "instrument.set",
+        json!({"trackId":AVAILABLE,"sampler":{"zones":[{"asset":"a".repeat(64)}]}}),
+        ErrorCode::NotFound,
+    );
+    for (i, payload) in [
+        json!({"zones":[]}),
+        json!({"zones":[{"asset":"bad"}]}),
+        json!({"zones":[{"asset":hash,"rootKey":128}]}),
+        json!({"zones":[{"asset":hash,"keyRange":[90,5]}]}),
+        json!({"zones":[{"asset":hash,"trim":[0,100]}]}),
+        json!({"zones":[{"asset":hash,"envelope":{"sustain":2}}]}),
+        json!({"zones":[{"asset":hash,"unknown":1}]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fail(
+            &mut session,
+            &format!("invalid{i}"),
+            "instrument.set",
+            json!({"trackId":AVAILABLE,"sampler":payload}),
+            ErrorCode::InvalidArgument,
+        );
+    }
+    fail(
+        &mut session,
+        "missing",
+        "instrument.set",
+        json!({"trackId":AVAILABLE}),
+        ErrorCode::InvalidArgument,
+    );
+    assert_eq!(edits.borrow().len(), count);
+}

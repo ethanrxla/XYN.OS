@@ -107,6 +107,7 @@ routes! {
     TrackCreate(TrackCreate) => "track.create": Edit,
     TrackClone(TrackClone) => "track.clone": Edit,
     TrackSet(TrackSet) => "track.set": Edit,
+    InstrumentSet(crate::InstrumentSet) => "instrument.set": Edit,
     TrackRemove(TrackRemove) => "track.remove": Edit,
     FxAdd(FxAdd) => "fx.add": Edit,
     FxMove(FxMove) => "fx.move": Edit,
@@ -177,6 +178,7 @@ impl Command {
                 | Self::TrackClone(_)
                 | Self::TrackRemove(_)
                 | Self::TrackSet(_)
+                | Self::InstrumentSet(_)
                 | Self::BusCreate(_)
                 | Self::SendAdd(_)
                 | Self::SendSet(_)

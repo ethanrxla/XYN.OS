@@ -471,3 +471,14 @@ engine ownership rule.
 - startup_salvages_a_torn_take_without_changing_the_original checks daemon startup recovery.
 - Prompt 39 commit 6c887cf passed the GitHub check and engine-maolan jobs in run 46735106012. Prompt 40 commit 488c98a passed all 15 native Windows model and protocol tests and all ten Linux bundle tests. Prompt 41 verification is pending.
 - The shared UUID helper uses the getrandom version already in the workspace. No third-party package or licence changes. Revert the implementation to roll back and keep recording sources and journals.
+
+## Prompt 41a, project-owned instrument sound
+
+Branch codex/c2-instrument-sound stacks on prompt 41. Engine-facing
+track data uses sampler.zones with asset, rootKey, keyRange,
+velocityRange, mode, trim and envelope.
+
+- instrument_sound_survives_history_checkpoint_and_crash_replay covers the wire and persisted model, exact set/replace/clear history and replay.
+- instrument_set_rejects_bad_sampler_payloads_before_engine_apply and sampler_schema_requires_explicit_set_or_clear_and_bounds_zones cover validation, unknown fields, asset references and schema.
+- The daemon render fixture compares byte-identical WAVs with a matching request override and a saved definition. It also checks override precedence, model isolation and refusal when no sound is configured.
+- Prompt 41 commit 8cdc2a8 passed all four focused recording and salvage regressions on Linux. The Maolan package metadata dependency remains pending under the engine ownership rule. No new third-party dependency or licence changes in 41a. To roll back, revert the changes and retain the project, journal and asset backups.

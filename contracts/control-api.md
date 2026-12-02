@@ -991,3 +991,27 @@ external salvage in the project root's dedicated takes directory.
 Adapters should write recoverable recordings there. Recovery preserves
 the source and writes a separate repaired WAV for later inspection
 or import. Reported takes and salvage run off the audio callback.
+
+#### Instrument sampler definition
+
+instrument.set takes trackId and sampler. The latter is either null or
+a definition with 1 to 128 zones. It replaces the whole sound as one
+Edit-scoped, journalled, undoable edit. Project reads and checkpoints
+return the stored sampler when present. Older checkpoints load without
+a definition. Only instrument tracks can carry one.
+
+Each zone has a registered lowercase SHA-256 asset hash and optional
+rootKey (default 60), inclusive keyRange and velocityRange (default
+0 through 127), gated or oneShot mode (default gated), half-open trim
+in source frames, and an envelope. The envelope uses attackMs, holdMs,
+decayMs, sustain from 0 to 1, and releaseMs. Omitted trim and envelope
+fields keep the sampler's full-source range and default envelope.
+Missing tracks or assets return NOT_FOUND. Invalid zones are refused.
+
+Offline export uses the instrument's stored zones for pattern clips.
+samplerAssets remains a per-track, single-render override and does not
+change the project. A pattern with no sound reports how to set one
+with instrument.set. The CLI accepts xyn instrument set TRACK ASSET
+and xyn instrument clear TRACK. XynScript accepts instrument.set(track,
+"asset hash") and instrument.clear(track). The mixer row shows a prefix
+of the first source hash.
