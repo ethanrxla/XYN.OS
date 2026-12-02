@@ -86,10 +86,18 @@ pub enum Sheet {
     Keys,
     FaderCap,
     KnobBody,
+    /// The channel rack's step buttons: off, lit and soft, in the slate group then the bronze one.
+    Steps,
 }
 
 impl Sheet {
-    pub const ALL: [Self; 4] = [Self::Lights, Self::Keys, Self::FaderCap, Self::KnobBody];
+    pub const ALL: [Self; 5] = [
+        Self::Lights,
+        Self::Keys,
+        Self::FaderCap,
+        Self::KnobBody,
+        Self::Steps,
+    ];
 
     /// The sheet as the design ships it: a PNG with straight alpha.
     pub fn png(self) -> &'static [u8] {
@@ -98,6 +106,18 @@ impl Sheet {
             Self::Keys => include_bytes!("../../../design/assets/skin/strip_keys@3x.png"),
             Self::FaderCap => include_bytes!("../../../design/assets/skin/fader_cap@3x.png"),
             Self::KnobBody => include_bytes!("../../../design/assets/skin/knob_body@3x.png"),
+            Self::Steps => include_bytes!("../../../design/assets/skin/steps@3x.png"),
+        }
+    }
+
+    /// How wide one cell of the sheet is, in its own pixels: a sheet of one picture is one cell.
+    pub fn cell(self) -> u32 {
+        let (wide, high) = self.size();
+        match self {
+            Self::Lights | Self::Keys => high,
+            Self::FaderCap | Self::KnobBody => wide,
+            // steps@3x.json: cells of 20 by 30 at three sheet pixels to one.
+            Self::Steps => 60,
         }
     }
 
