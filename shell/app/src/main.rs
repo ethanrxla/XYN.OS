@@ -2386,6 +2386,14 @@ mod tests {
             shell.channel.as_ref().unwrap().settings.envelopes[0].attack,
             0.0
         );
+        // Each change is saved as the track's sound; the demo's project does not hold this made-up sample, so
+        // the project refuses it, the bar says why, and the window keeps it unsaved for the next change.
+        assert!(
+            shell.mixer.status().contains("not registered"),
+            "{}",
+            shell.mixer.status()
+        );
+        assert!(shell.channel.as_ref().unwrap().saved.is_none());
 
         // A press outside the window reaches the pane under it.
         let mut ui = Simulator::with_size(settings(), size, shell.view());

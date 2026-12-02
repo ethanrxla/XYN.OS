@@ -42,6 +42,17 @@ impl Shell {
         let Some(open) = self.channel.as_mut() else {
             return;
         };
+        // A held knob or marker saves when it is let go (`Settle`), not at every step of the drag.
+        let saves = !matches!(
+            act,
+            Act::Close
+                | Act::Tab(_)
+                | Act::Target(_)
+                | Act::Drag(..)
+                | Act::Marker(..)
+                | Act::Move(..)
+        );
+        let mut told = None;
         match act {
             Act::Close => self.channel = None,
             Act::Tab(tab) => open.tab = tab,
@@ -59,11 +70,26 @@ impl Shell {
             Act::Marker(marker, at) => open.drag_marker(marker, at),
             Act::Move(x, y) => self.channel_at = (x, y),
             Act::Pick(step) => open.pick(&self.mixer, step),
-            Act::TuneLoop => {
-                if let Some(words) = open.tune_loop() {
-                    self.mixer.tell(words);
-                }
-            }
+            Act::TuneLoop => told = open.tune_loop(),
+        }
+        if saves {
+            self.save_channel();
+        }
+        if let Some(words) = told {
+            self.mixer.tell(words);
+        }
+    }
+
+    /// Save the window's sound as the track's (`instrument.set`), when it changed. A refusal (the engine loads
+    /// plug-ins only while stopped, say) goes to the bar, and the next change tries again.
+    fn save_channel(&mut self) {
+        let Some(args) = self.channel.as_ref().and_then(|open| open.unsaved()) else {
+            return;
+        };
+        if self.mixer.edit("instrument.set", args.clone()).is_ok()
+            && let Some(open) = self.channel.as_mut()
+        {
+            open.saved(&args);
         }
     }
 }
@@ -194,7 +220,7 @@ impl canvas::Program<Message> for Settings<'_> {
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(_)) if state.drag.is_some() => {
-                if let Some(Drag::Knob(..)) = state.drag.take() {
+                if let Some(Drag::Knob(..) | Drag::Marker(_)) = state.drag.take() {
                     return send(Act::Settle);
                 }
                 Some(canvas::Action::capture())

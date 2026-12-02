@@ -924,6 +924,134 @@ impl Settings {
     }
 }
 
+impl EnvSettings {
+    fn read(&mut self, state: &Value) {
+        let ms = |key: &str, now: f32| state[key].as_f64().map_or(now, |v| v as f32);
+        self.delay = ms("delay_ms", self.delay);
+        self.attack = ms("attack_ms", self.attack);
+        self.hold = ms("hold_ms", self.hold);
+        self.decay = ms("decay_ms", self.decay);
+        self.sustain = ms("sustain", self.sustain);
+        self.release = ms("release_ms", self.release);
+        for (i, key) in ["attack_tension", "decay_tension", "release_tension"]
+            .iter()
+            .enumerate()
+        {
+            self.tension[i] = ms(key, self.tension[i]);
+        }
+    }
+}
+
+impl LfoSettings {
+    fn read(&mut self, state: &Value) {
+        let number = |key: &str, now: f32| state[key].as_f64().map_or(now, |v| v as f32);
+        self.on = true;
+        self.amount = number("amount", self.amount);
+        self.speed = number("rate_hz", self.speed);
+        self.delay = number("delay_ms", self.delay);
+        self.attack = number("attack_ms", self.attack);
+        if let Some(at) = ["sine", "triangle", "saw", "pulse"]
+            .iter()
+            .position(|name| state["shape"] == *name)
+        {
+            self.shape = at as u8;
+        }
+    }
+}
+
+impl Settings {
+    /// The settings a saved zone (the plug-in's shape, as `instrument.set` keeps it) holds, for a sample `frames`
+    /// long. What the zone leaves out keeps the window's default, as it does the plug-in's.
+    pub fn from_state(zone: &Value, frames: usize) -> Self {
+        let mut s = Self::default();
+        let number = |v: &Value, now: f32| v.as_f64().map_or(now, |v| v as f32);
+        let fraction = |v: &Value| {
+            v.as_u64()
+                .map(|f| (f as f32 / frames.max(1) as f32).min(1.0))
+        };
+        s.root = number(&zone["root_key"], s.root);
+        s.coarse = number(&zone["coarse_semitones"], s.coarse);
+        s.fine = number(&zone["fine_cents"], s.fine);
+        if let (Some(a), Some(b)) = (fraction(&zone["trim"][0]), fraction(&zone["trim"][1])) {
+            s.trim = (a, b);
+        }
+        s.reverse = zone["reverse"].as_bool().unwrap_or(false);
+        if let (Some(a), Some(b)) = (
+            fraction(&zone["loop_points"][0]),
+            fraction(&zone["loop_points"][1]),
+        ) {
+            s.loop_on = true;
+            s.loop_points = (a, b);
+        }
+        s.ping_pong = zone["ping_pong"].as_bool().unwrap_or(false);
+        s.start_offset = number(&zone["start_offset"], s.start_offset);
+        if let Some(at) = ["generic", "transient", "smooth", "off"]
+            .iter()
+            .position(|name| zone["declick"] == *name)
+        {
+            s.declick = at as u8;
+        }
+        if zone["envelope"].is_object() {
+            s.envelopes[Target::Volume.index()].read(&zone["envelope"]);
+        }
+        let fx = &zone["effects"];
+        let flag = |key: &str| fx[key].as_bool().unwrap_or(false);
+        s.remove_dc = flag("remove_dc");
+        s.swap_stereo = flag("swap_stereo");
+        s.polarity = flag("reverse_polarity");
+        s.normalize = flag("normalize");
+        s.fade_in = number(&fx["fade_in_ms"], s.fade_in);
+        s.fade_out = number(&fx["fade_out_ms"], s.fade_out);
+        s.crossfade = number(&fx["loop_crossfade_ms"], s.crossfade);
+        s.trim_silence = number(&fx["trim_silence"], s.trim_silence);
+        s.length = number(&fx["length"], s.length);
+        let stretch = &fx["stretch"];
+        s.stretch_mode = u8::from(stretch["mode"] == "stretch");
+        s.stretch_pitch = number(&stretch["pitch_cents"], s.stretch_pitch);
+        s.stretch_mul = number(&stretch["multiplier"], s.stretch_mul);
+        s.stretch_time = number(&stretch["time_ms"], s.stretch_time);
+        let modulation = &zone["modulation"];
+        if modulation["volume_lfo"].is_object() {
+            s.lfos[Target::Volume.index()].read(&modulation["volume_lfo"]);
+        }
+        s.pitch_range = number(&modulation["pitch_range_semitones"], s.pitch_range);
+        for (target, key) in [
+            (Target::Pan, "pan"),
+            (Target::Pitch, "pitch"),
+            (Target::ModX, "mod_x"),
+            (Target::ModY, "mod_y"),
+        ] {
+            let held = &modulation[key];
+            if held["envelope"].is_object() {
+                let env = &mut s.envelopes[target.index()];
+                env.on = true;
+                env.read(&held["envelope"]);
+                env.amount = number(&held["envelope"]["amount"], env.amount);
+            }
+            if held["lfo"].is_object() {
+                s.lfos[target.index()].read(&held["lfo"]);
+            }
+        }
+        let filter = &zone["filter"];
+        if let Some(at) = [
+            "off",
+            "low_pass",
+            "low_pass_24",
+            "high_pass",
+            "band_pass",
+            "notch",
+        ]
+        .iter()
+        .position(|name| filter["kind"] == *name)
+        {
+            s.filter = at as u8;
+        }
+        s.cutoff = number(&filter["cutoff"], s.cutoff);
+        s.resonance = number(&filter["resonance"], s.resonance);
+        s
+    }
+}
+
 /// A sample registered in the project, decoded.
 #[derive(Debug, Clone)]
 pub struct Sample {
@@ -1196,6 +1324,8 @@ pub struct Channel {
     pub asset: Option<String>,
     /// A knob held on a control whose picture is slow to make: the pictures wait for its release.
     pub stale: bool,
+    /// The zone the project holds for the track, as this window last saved or read it.
+    pub saved: Option<Value>,
     /// Why the sample could not be loaded, or that the project has none.
     pub problem: Option<String>,
     pub preview: Preview,
@@ -1218,10 +1348,32 @@ impl Channel {
             sample: None,
             asset: None,
             stale: false,
+            saved: None,
             problem: None,
             preview: Preview::default(),
         };
-        channel.pick(mixer, 0);
+        let held = &mixer.project()["tracks"][track]["sampler"]["zones"][0];
+        let assets = audio_assets(mixer.project());
+        match held["sha256"].as_str() {
+            Some(sha) => {
+                // The sound the project keeps for the track: its sample and its settings.
+                let at = assets.iter().position(|(have, _)| have == sha);
+                channel.asset = Some(sha.to_owned());
+                match at {
+                    Some(at) => channel.load(&assets[at].0, &assets[at].1),
+                    None => {
+                        channel.problem =
+                            Some(format!("The track's sample {sha} is not in the project"));
+                    }
+                }
+                if let Some(sample) = &channel.sample {
+                    channel.settings = Settings::from_state(held, sample.frames());
+                }
+                channel.saved = Some(held.clone());
+                channel.refresh();
+            }
+            None => channel.pick_from(&assets, 0),
+        }
         channel
     }
 
@@ -1251,7 +1403,12 @@ impl Channel {
         };
         let (sha, path) = &assets[index];
         self.asset = Some(sha.clone());
-        match Sample::load(path.clone(), sha) {
+        self.load(sha, path);
+        self.refresh();
+    }
+
+    fn load(&mut self, sha: &str, path: &Path) {
+        match Sample::load(path.to_owned(), sha) {
             Ok(sample) => {
                 self.sample = Some(sample);
                 self.problem = None;
@@ -1261,7 +1418,6 @@ impl Channel {
                 self.problem = Some(why);
             }
         }
-        self.refresh();
     }
 
     /// Work the pictures out again from the settings.
@@ -1374,9 +1530,32 @@ impl Channel {
     /// The zone as `instrument.set` takes it: the plug-in's zone, naming its sound by the asset's hash alone (the
     /// engine finds the file from the hash when it loads the sampler).
     pub fn model_zone(&self) -> Option<Value> {
-        let mut zone = self.state()?;
-        zone.as_object_mut()?.remove("asset");
+        let sample = self.sample.as_ref()?;
+        let mut zone = self.settings.state(sample);
+        // What the window has at its defaults is left out, as the plug-in takes an absent field for its default:
+        // a zone without the sampler's extras also exports to WAV.
+        let plain = Settings::default().state(sample);
+        let fields = zone.as_object_mut()?;
+        fields.remove("asset");
+        for key in ["start_offset", "declick", "effects", "modulation", "filter"] {
+            if fields.get(key) == plain.get(key) {
+                fields.remove(key);
+            }
+        }
+        fields.retain(|_, v| !v.is_null() && *v != Value::Bool(false));
         Some(zone)
+    }
+
+    /// The `instrument.set` arguments for the window's sound, when it differs from what was last saved.
+    pub fn unsaved(&self) -> Option<Value> {
+        let zone = self.model_zone()?;
+        (self.saved.as_ref() != Some(&zone))
+            .then(|| json!({"trackId": self.track, "sampler": {"zones": [zone]}}))
+    }
+
+    /// The project took `args` (from [`Channel::unsaved`]).
+    pub fn saved(&mut self, args: &Value) {
+        self.saved = Some(args["sampler"]["zones"][0].clone());
     }
 
     /// What the hint line says of a part of the window.
@@ -1889,9 +2068,15 @@ impl Channel {
         let note = match (&self.problem, &self.preview.error) {
             (Some(problem), _) => problem.clone(),
             (None, Some(error)) => format!("The sampler refuses these settings: {error}"),
-            (None, None) => {
-                "Kept in this window: the engine has no call to store an instrument's sound yet."
+            (None, None) if self.unsaved().is_none() => {
+                "Saved with the project: the track plays this sound.".to_owned()
+            }
+            (None, None) if self.saved.is_none() => {
+                "Not the track's sound yet: change anything here to save it with the project."
                     .to_owned()
+            }
+            (None, None) => {
+                "Not saved: the project refused the latest change (see the bar).".to_owned()
             }
         };
         text(
@@ -2563,6 +2748,7 @@ mod tests {
             sample: Some(sample()),
             asset: None,
             stale: false,
+            saved: None,
             problem: None,
             preview: Preview::default(),
         };
@@ -2618,11 +2804,70 @@ mod tests {
             sample: Some(sample()),
             asset: None,
             stale: false,
+            saved: None,
             problem: None,
             preview: Preview::default(),
         };
         channel.refresh();
         channel
+    }
+
+    #[test]
+    fn a_saved_zone_reads_back_as_the_same_settings() {
+        let mut channel = channel();
+        let mut s = Settings {
+            declick: 2,
+            stretch_mode: 1,
+            stretch_pitch: 300.0,
+            stretch_mul: 1.5,
+            normalize: true,
+            reverse: true,
+            fade_in: 12.0,
+            crossfade: 30.0,
+            length: 0.5,
+            trim: (0.25, 0.75),
+            loop_on: true,
+            loop_points: (0.375, 0.625),
+            ping_pong: true,
+            start_offset: 0.25,
+            root: 48.0,
+            coarse: -3.0,
+            fine: 12.0,
+            filter: 2,
+            cutoff: 0.5,
+            resonance: 0.25,
+            pitch_range: 24.0,
+            ..Settings::default()
+        };
+        s.envelopes[Target::Volume.index()].attack = 40.0;
+        s.envelopes[Target::Volume.index()].tension = [0.5, -0.25, 0.0];
+        s.envelopes[Target::ModX.index()].on = true;
+        s.envelopes[Target::ModX.index()].amount = -0.5;
+        s.lfos[Target::Volume.index()].on = true;
+        s.lfos[Target::Pan.index()].on = true;
+        s.lfos[Target::Pan.index()].shape = 3;
+        channel.settings = s.clone();
+        let zone = channel.model_zone().unwrap();
+        let model: xyn_protocol::InstrumentZone =
+            serde_json::from_value(zone.clone()).expect("instrument.set takes the zone");
+        assert_eq!(model.validate(), Ok(()));
+        assert_eq!(Settings::from_state(&zone, 48_000), s);
+    }
+
+    #[test]
+    fn a_plain_zone_has_none_of_the_samplers_extras() {
+        let channel = channel();
+        let zone = channel.model_zone().unwrap();
+        let model: xyn_protocol::InstrumentZone = serde_json::from_value(zone.clone()).unwrap();
+        assert_eq!(model.plugin_only_field(), None, "{zone}");
+        assert_eq!(Settings::from_state(&zone, 48_000), Settings::default());
+        let args = channel.unsaved().unwrap();
+        assert_eq!(args["trackId"], "t");
+        let mut channel = channel;
+        channel.saved(&args);
+        assert!(channel.unsaved().is_none());
+        channel.set(Control::Cutoff, 0.5);
+        assert!(channel.unsaved().is_some());
     }
 
     #[test]

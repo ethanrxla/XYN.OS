@@ -472,6 +472,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "dasp_frame"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2a3937f5fe2135702897535c8d4a5553f8b116f76c1529088797f2eee7c5cd6"
+dependencies = [
+ "dasp_sample",
+]
+
+[[package]]
+name = "dasp_sample"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -532,6 +547,38 @@ name = "dtor"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
+
+[[package]]
+name = "ebur128"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4cc730f4c2c61221890fbec2ccc3dd645e93a5e83d67c4ccd3552d90f513149"
+dependencies = [
+ "bitflags 1.3.2",
+ "dasp_frame",
+ "dasp_sample",
+ "smallvec",
+]
+
+[[package]]
+name = "enumflags2"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1027f7680c853e056ebcec683615fb6fbbc07dbaa13b4d5d9442b146ded4ecef"
+dependencies = [
+ "enumflags2_derive",
+]
+
+[[package]]
+name = "enumflags2_derive"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "equivalent"
@@ -1222,6 +1269,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1471,6 +1529,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
+]
+
+[[package]]
+name = "nix"
+version = "0.30.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74523f3a35e05aba87a1d978330aef40f67b0304ac79c1c00b294c9830543db6"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
 ]
 
 [[package]]
@@ -2203,6 +2273,15 @@ dependencies = [
  "memmap2",
  "smithay-client-toolkit 0.19.2",
  "tiny-skia",
+]
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -3440,13 +3519,23 @@ name = "xyn-control"
 version = "0.0.0"
 dependencies = [
  "bigdecimal",
+ "getrandom",
  "rtrb",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
+ "xyn-meter",
  "xyn-model",
+ "xyn-plugin-lab",
+ "xyn-plugin-scan",
  "xyn-protocol",
+ "xyn-recall",
+ "xyn-render",
+ "xyn-sampler",
+ "xyn-take",
+ "xyn-trace",
 ]
 
 [[package]]
@@ -3468,6 +3557,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xyn-meter"
+version = "0.0.0"
+dependencies = [
+ "ebur128",
+]
+
+[[package]]
 name = "xyn-midi-sched"
 version = "0.0.0"
 
@@ -3476,11 +3572,58 @@ name = "xyn-model"
 version = "0.0.0"
 
 [[package]]
+name = "xyn-plugin-lab"
+version = "0.0.0"
+dependencies = [
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "xyn-plugin-scan",
+]
+
+[[package]]
+name = "xyn-plugin-scan"
+version = "0.0.0"
+dependencies = [
+ "landlock",
+ "libc",
+ "nix",
+ "rustix 1.1.6",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "xyn-protocol"
 version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "xyn-recall"
+version = "0.0.0"
+dependencies = [
+ "rtrb",
+ "sha2",
+]
+
+[[package]]
+name = "xyn-render"
+version = "0.0.0"
+dependencies = [
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "xyn-media",
+ "xyn-meter",
+ "xyn-midi-sched",
+ "xyn-sampler",
 ]
 
 [[package]]
@@ -3514,6 +3657,27 @@ dependencies = [
  "xyn-media",
  "xyn-protocol",
  "xyn-sampler",
+]
+
+[[package]]
+name = "xyn-take"
+version = "0.0.0"
+dependencies = [
+ "rtrb",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "xyn-media",
+ "xyn-protocol",
+]
+
+[[package]]
+name = "xyn-trace"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
