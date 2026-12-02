@@ -306,6 +306,7 @@ impl Shell {
         let layout = Layout::of(&mixer);
         let arrangement = Arrangement::of(&mixer);
         let transport = Transport::of(mixer.project());
+        let (looped, switches) = (mixer.play_mode(), mixer.switches());
         let shape = mixer.shape();
         let rack = Rack::of(&mixer, None);
         let sheet = Notes::of(&mixer, &rack);
@@ -339,9 +340,9 @@ impl Shell {
             arrangement,
             transport,
             heard: Instant::now(),
-            switches: 0,
+            switches,
             reported: transport,
-            looped: None,
+            looped,
             sprites,
             layers: Vec::new(),
             caches: Vec::new(),
@@ -3113,6 +3114,19 @@ mod tests {
             let _ = shell.update(message);
         }
         assert_eq!(shell.mixer.play_mode(), None);
+    }
+
+    #[test]
+    fn a_shell_opened_on_a_looping_pattern_keeps_its_playhead_running() {
+        let mut mixer = Mixer::demo();
+        mixer.play_pattern().unwrap();
+        mixer.play().unwrap();
+        let mut shell = Shell::with(mixer);
+        shell.heard -= std::time::Duration::from_millis(250);
+        let before = shell.playhead();
+        assert!(before > 0.0);
+        let _ = shell.update(Message::Poll);
+        assert!(shell.playhead() >= before, "{before} {}", shell.playhead());
     }
 
     #[test]
