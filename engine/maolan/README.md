@@ -5,7 +5,7 @@ so the session, and every client on the control socket, can make sound. Lifted f
 (`spikes/maolan/src/maolan.rs`). Wiring plan task C2.
 
 The engine is patched: `vendor/maolan-engine` is 0.4.29 from crates.io plus the XynOS patches listed
-in its `XYN-PATCHES.md` (stereo width, channel swap, and muted recording taps), offered upstream first.
+in its `XYN-PATCHES.md` (stereo width, channel swap, and muted recording taps). The patch ledger tracks upstream submission.
 
 It is its own Cargo workspace with its own `Cargo.lock`: Maolan needs ALSA and JACK headers, which
 Codex Cloud does not have, so it stays out of the main workspace.

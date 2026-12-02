@@ -1112,7 +1112,7 @@ temporary `.wav` symlink in the engine's private cache. Project paths and
 asset IDs retain their stored spelling.
 
 Pattern clip edits update the model and export. The pattern playback thread
-owns live pattern playback. Maolan audio clip edits are assigned to prompt 44.
+owns live pattern playback.
 
 Pattern and audio clips retain separate edit routes. These Edit-scoped
 commands each use the existing transaction, history and journal paths.
