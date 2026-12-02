@@ -45,7 +45,7 @@ use iced::{
 use xyn_shell_core::channel::Channel;
 use xyn_shell_core::chrome::{self, Chrome, Facts, Press};
 use xyn_shell_core::desk::Desk;
-use xyn_shell_core::hint::{Line, Now, Over, action, describe};
+use xyn_shell_core::hint::{Button, Line, Now, Over, action, describe};
 use xyn_shell_core::keys::{Chord, Key as KeyName, Keys, scope};
 use xyn_shell_core::mixer::{Kind, Mixer, Refresh, db_to_fader, fader_to_db};
 use xyn_shell_core::paint::{
@@ -99,6 +99,12 @@ enum Message {
     Stop,
     /// Space: plays if stopped, stops if playing.
     Toggle,
+    /// FL Studio's PAT and SONG, and its L that switches between them.
+    PatternMode,
+    SongMode,
+    SwitchMode,
+    /// The picker's pattern, stepped by this many.
+    StepPattern(i32),
     /// The ruler was pressed at this tick.
     Seek(u64),
     /// An empty part of a track's row was pressed, in the bar that starts at this tick: a pattern goes there.
@@ -781,6 +787,11 @@ impl Shell {
             Message::Stop => self.mixer.stop(),
             Message::Toggle if self.transport.playing => self.mixer.stop(),
             Message::Toggle => self.mixer.play(),
+            Message::PatternMode => self.mixer.play_pattern(),
+            Message::SongMode => self.mixer.play_song(),
+            Message::SwitchMode if self.mixer.play_mode().is_some() => self.mixer.play_song(),
+            Message::SwitchMode => self.mixer.play_pattern(),
+            Message::StepPattern(step) => self.mixer.step_brush(step),
             Message::Seek(tick) => self.mixer.seek(tick),
             Message::Place(index, tick) => {
                 self.mixer.select(index);
@@ -885,6 +896,9 @@ impl Shell {
             action::NOTE_UP => Some(Message::Roll(Edit::Transpose(1))),
             action::NOTE_DOWN => Some(Message::Roll(Edit::Transpose(-1))),
             action::SETTINGS => Some(Message::Show(Window::Settings)),
+            action::PLAY_MODE => Some(Message::SwitchMode),
+            action::PATTERN_NEXT => Some(Message::StepPattern(1)),
+            action::PATTERN_PREVIOUS => Some(Message::StepPattern(-1)),
             _ => None,
         }
     }
@@ -1539,6 +1553,27 @@ pub(crate) fn turn(shell: &Shell, index: usize, delta: &mouse::ScrollDelta) -> O
     Some(Message::Turn(index, up * step))
 }
 
+/// What a wheel turn over the pattern picker does, as the keymap's picker scope binds it: a turn down steps to
+/// the next pattern for `view:pattern.next`, and to the one before for `view:pattern.previous`.
+fn pick(shell: &Shell, delta: &mouse::ScrollDelta) -> Option<Message> {
+    let up = match delta {
+        mouse::ScrollDelta::Lines { y, .. } => *y,
+        mouse::ScrollDelta::Pixels { y, .. } => *y,
+    };
+    if up == 0.0 {
+        return None;
+    }
+    let down = if up < 0.0 { 1 } else { -1 };
+    match shell
+        .keys
+        .target_in(scope::PICKER, gesture(KeyName::Wheel))?
+    {
+        action::PATTERN_NEXT => Some(Message::StepPattern(down)),
+        action::PATTERN_PREVIOUS => Some(Message::StepPattern(-down)),
+        _ => None,
+    }
+}
+
 /// What a right or middle press on a fader or knob does.
 pub(crate) fn control_press(shell: &Shell, index: usize, key: KeyName) -> Option<Message> {
     (shell.keys.target_in(scope::CONTROL, gesture(key)) == Some(action::RESET))
@@ -1611,6 +1646,13 @@ impl canvas::Program<Message> for Framed<'_> {
                     .and_then(|at| shell.chrome.over(at.x, at.y))
                     .map(Over::Bar);
                 hover(&mut state.over, now)
+            }
+            (Part::Presses, Event::Mouse(mouse::Event::WheelScrolled { delta })) => {
+                let at = cursor.position_in(bounds)?;
+                (shell.chrome.over(at.x, at.y)? == Button::Picker)
+                    .then(|| pick(shell, delta))
+                    .flatten()
+                    .map(|message| canvas::Action::publish(message).and_capture())
             }
             (Part::Presses, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))) => {
                 let at = cursor.position_in(bounds)?;
@@ -1743,6 +1785,8 @@ fn press(press: Press) -> Message {
         Press::Browser => Message::Browser,
         Press::Settings => Message::Settings(settings::Message::Open(settings::Tab::Audio)),
         Press::Tell(words) => Message::Told(words),
+        Press::Pattern => Message::PatternMode,
+        Press::Song => Message::SongMode,
     }
 }
 
@@ -2145,7 +2189,6 @@ mod tests {
     use iced_test::Simulator;
     use serde_json::json;
     use xyn_control::unix::LocalListener;
-    use xyn_shell_core::hint::Button;
     use xyn_shell_core::mixer::seed_with;
     use xyn_shell_core::paint::Column;
 
@@ -2886,6 +2929,86 @@ mod tests {
         assert_eq!(shell.hint().unwrap().shortcut.as_deref(), Some("Enter"));
         // A key with nothing bound does nothing.
         let _ = shell.update(Message::Key(Chord::parse("Q").unwrap()));
+    }
+
+    #[test]
+    fn pat_and_song_switch_the_engine_and_the_picker_takes_the_wheel_and_keys() {
+        let mut shell = Shell::new();
+        let size = chrome_size();
+        let first = shell.mixer.brush().expect("the demo has patterns");
+        // Pointed at PAT, the hint names it and L; a press loops the picked pattern.
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        let pat = Point::new(336.0, 43.5);
+        ui.point_at(pat);
+        let _ = ui.simulate([
+            Event::Mouse(mouse::Event::CursorMoved { position: pat }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ]);
+        let sent: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(
+            sent,
+            [
+                Message::Hover(Over::Bar(Button::Pattern)),
+                Message::PatternMode
+            ]
+        );
+        let _ = shell.update(sent[0].clone());
+        let line = shell.hint().unwrap();
+        assert_eq!(
+            (line.name.as_str(), line.shortcut.as_deref()),
+            ("Pattern mode", Some("L"))
+        );
+        assert!(line.rest.starts_with("Off"), "{}", line.rest);
+        let _ = shell.update(sent[1].clone());
+        assert_eq!(
+            shell.mixer.play_mode().map(|(id, _)| id),
+            Some(first.clone())
+        );
+        assert!(shell.hint().unwrap().rest.starts_with("On"));
+        // The wheel turned down over the picker steps to the next pattern, and pattern mode follows it.
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        let picker = Point::new(960.0, 43.5);
+        ui.point_at(picker);
+        let _ = ui.simulate([
+            Event::Mouse(mouse::Event::CursorMoved { position: picker }),
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+            }),
+        ]);
+        let sent: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(
+            sent,
+            [
+                Message::Hover(Over::Bar(Button::Picker)),
+                Message::StepPattern(1)
+            ]
+        );
+        for message in sent {
+            let _ = shell.update(message);
+        }
+        let line = shell.hint().unwrap();
+        assert_eq!(line.name, "Pattern");
+        assert_eq!(line.shortcut.as_deref(), Some(". or Wheel"));
+        let second = shell.mixer.brush().unwrap();
+        assert_ne!(second, first);
+        assert_eq!(shell.mixer.play_mode().map(|(id, _)| id), Some(second));
+        // Comma steps back; L goes to song mode; a press on SONG keeps it there.
+        let _ = shell.update(Message::Key(Chord::parse(",").unwrap()));
+        assert_eq!(shell.mixer.brush(), Some(first.clone()));
+        let _ = shell.update(Message::Key(Chord::parse("L").unwrap()));
+        assert_eq!(shell.mixer.play_mode(), None);
+        let _ = shell.update(Message::Key(Chord::parse("L").unwrap()));
+        assert!(shell.mixer.play_mode().is_some());
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        let song = Point::new(373.0, 43.5);
+        ui.point_at(song);
+        let _ = ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        ))]);
+        for message in ui.into_messages().collect::<Vec<_>>() {
+            let _ = shell.update(message);
+        }
+        assert_eq!(shell.mixer.play_mode(), None);
     }
 
     #[test]
