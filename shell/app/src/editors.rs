@@ -102,6 +102,21 @@ impl canvas::Program<Message> for Rack<'_> {
                 };
                 Some(canvas::Action::publish(message).and_capture())
             }
+            // Right-click on a channel's button opens its channel settings.
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+                if cursor.position_in(bounds).is_some_and(|at| {
+                    matches!(
+                        shell.rack.spot(view, at.x, at.y),
+                        Some(rack::Spot::Choose(_))
+                    )
+                }) =>
+            {
+                let at = cursor.position_in(bounds)?;
+                let Some(rack::Spot::Choose(line)) = shell.rack.spot(view, at.x, at.y) else {
+                    return None;
+                };
+                Some(canvas::Action::publish(Message::OpenChannel(line)).and_capture())
+            }
             // Nor do its other buttons' presses reach the playlist under it.
             Event::Mouse(mouse::Event::ButtonPressed(_)) => {
                 cursor.position_in(bounds)?;

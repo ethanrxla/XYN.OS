@@ -8,6 +8,13 @@ pub enum EventKind {
     Transport,
     History,
     Project,
+    Engine,
+    Render,
+    Meters,
+    #[serde(rename = "record.take")]
+    RecordTake,
+    #[serde(rename = "record.warning")]
+    RecordWarning,
     Resync,
     Shutdown,
 }
@@ -17,6 +24,8 @@ pub enum EventKind {
 pub struct Subscribe {
     pub from_sequence: Option<u64>,
     pub kinds: Option<Vec<EventKind>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meters_hz: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

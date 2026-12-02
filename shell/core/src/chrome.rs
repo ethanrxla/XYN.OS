@@ -42,6 +42,8 @@ pub enum Press {
     Pane(Pane),
     /// A part with no engine call or no window behind it yet: the bar says so.
     Tell(&'static str),
+    /// Opens the Settings window on its Audio tab.
+    Settings,
 }
 
 /// What the frame shows that changes with the session, read by the shell.
@@ -625,13 +627,19 @@ fn top(pen: &mut Pen, d: &Design, facts: &Facts, held: &Sources) {
             (x, 12.0),
             Anchor::Start,
         );
-        pen.spot(
-            x - 4.0,
-            0.0,
-            w + 8.0,
-            23.0,
-            Press::Tell("The menus are not built yet"),
-        );
+        // The AUDIO menu holds the audio settings, as FL's Options menu does; the other menus are not built yet.
+        if words == "AUDIO" {
+            pen.spot(x - 4.0, 0.0, w + 8.0, 23.0, Press::Settings);
+            pen.hint(x - 4.0, 0.0, w + 8.0, 23.0, Button::Settings);
+        } else {
+            pen.spot(
+                x - 4.0,
+                0.0,
+                w + 8.0,
+                23.0,
+                Press::Tell("The menus are not built yet"),
+            );
+        }
     }
     // The hint well: what the pointer is over, written by the hover hints.
     pen.boxed(438.1, 2.5, 433.3, 18.0, 3.0, d.border, d.well);

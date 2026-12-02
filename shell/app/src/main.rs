@@ -42,11 +42,12 @@ use iced::{
     Background, Color, Element, Event, Font, Length, Point, Radians, Rectangle, Renderer, Size,
     Subscription, Task, Theme, Vector, alignment, font, keyboard, mouse, window,
 };
+use xyn_shell_core::channel::Channel;
 use xyn_shell_core::chrome::{self, Chrome, Facts, Press};
 use xyn_shell_core::desk::Desk;
 use xyn_shell_core::hint::{Line, Now, Over, action, describe};
 use xyn_shell_core::keys::{Chord, Keys};
-use xyn_shell_core::mixer::{Mixer, Refresh};
+use xyn_shell_core::mixer::{Kind, Mixer, Refresh};
 use xyn_shell_core::paint::{
     Anchor, Colour, Control, Design, Face, Hit, Layout, Rect as PaintRect, Shape, Sheet,
 };
@@ -54,7 +55,9 @@ use xyn_shell_core::playlist::{Arrangement, Spot, Transport, View};
 use xyn_shell_core::rack::{Key, Pane, Rack};
 use xyn_shell_core::roll::{Edit, Roll, Sheet as Notes, Tool};
 
+mod channel;
 mod editors;
+mod settings;
 
 /// The height of the scroll bar over the foot of the strips.
 const SCROLL: f32 = 6.0;
@@ -75,7 +78,10 @@ const POLL: Duration = Duration::from_millis(250);
 /// The mixer `main` opened, for the application to take when it starts.
 static OPENED: Mutex<Option<Mixer>> = Mutex::new(None);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Whether the shell is on the `xynd` user service's own socket, the service Settings' Apply restarts.
+static ON_SERVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[derive(Debug, Clone, PartialEq)]
 enum Message {
     /// A fader was taken hold of, at this position.
     Grabbed(usize, f32),
@@ -122,6 +128,12 @@ enum Message {
     Told(&'static str),
     /// A press or key in the piano roll.
     Roll(Edit),
+    /// A rack row's channel button, right-clicked: its channel settings open.
+    OpenChannel(usize),
+    /// Something done in the channel settings window.
+    Channel(channel::Act),
+    /// Something in the Settings window.
+    Settings(settings::Message),
 }
 
 struct Shell {
@@ -160,6 +172,8 @@ struct Shell {
     hovered: Option<Over>,
     /// Which chord does which action: what the shell acts on and the hint line shows.
     keys: Keys,
+    /// The Settings window (F10).
+    settings: settings::Settings,
     /// What is shown over the mixer.
     pane: Pane,
     /// The channel rack and the row the piano roll edits, by its key so that it stays chosen across refreshes.
@@ -168,6 +182,9 @@ struct Shell {
     /// The piano roll's tool, snap and selection, and what it shows.
     roll: Roll,
     sheet: Notes,
+    /// The channel settings window, when open, and its corner in the pane.
+    channel: Option<Channel>,
+    channel_at: (f32, f32),
 }
 
 impl std::fmt::Debug for Shell {
@@ -264,11 +281,18 @@ impl Shell {
             polled: Cell::new(Instant::now()),
             hovered: None,
             keys: Keys::xynos(),
+            settings: {
+                let mut settings = settings::Settings::default();
+                settings.managed = ON_SERVICE.load(std::sync::atomic::Ordering::Relaxed);
+                settings
+            },
             pane: Pane::default(),
             rack,
             focus: None,
             roll: Roll::default(),
             sheet,
+            channel: None,
+            channel_at: (40.0, 16.0),
         };
         shell.relayer();
         shell
@@ -302,6 +326,9 @@ impl Shell {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        if message == Message::Poll {
+            self.settings.tick();
+        }
         // What the session refuses stays as it was, and the bar says why (`Mixer::status`).
         let _ = match message {
             // The pointer moving changes nothing but the hint line, so the strips are not drawn again.
@@ -383,6 +410,27 @@ impl Shell {
                 }
                 Err(refusal) => Err(refusal),
             },
+            Message::OpenChannel(line) => {
+                let strip = self.rack.lines.get(line).and_then(|row| row.strip);
+                match strip.and_then(|index| self.mixer.strips().get(index)) {
+                    Some(strip) if strip.look.kind == Kind::Instrument => {
+                        let id = strip.id.clone();
+                        if self.channel.as_ref().is_none_or(|open| open.track != id) {
+                            self.channel = Some(Channel::open(&self.mixer, &id));
+                        }
+                        Ok(())
+                    }
+                    _ => {
+                        self.mixer
+                            .tell("Channel settings are for instrument tracks: an audio track has no sampler");
+                        Ok(())
+                    }
+                }
+            }
+            Message::Channel(act) => {
+                self.act_on_channel(act);
+                Ok(())
+            }
             Message::Told(words) => {
                 self.mixer.tell(words);
                 Ok(())
@@ -427,6 +475,13 @@ impl Shell {
                     Err(why) => format!("The engine could not be restarted: {why}"),
                 });
                 Ok(())
+            }
+            Message::Settings(message) => {
+                return match self.settings.update(message) {
+                    settings::Effect::None => Task::none(),
+                    settings::Effect::Task(task) => task.map(Message::Settings),
+                    settings::Effect::RestartEngine => self.update(Message::RestartEngine),
+                };
             }
             Message::Undo => self.mixer.undo(),
             // On a failure the bar says why (`Mixer::status`), and the next poll tries again.
@@ -499,6 +554,7 @@ impl Shell {
             action::NOTE_DELETE => Some(Message::Roll(Edit::RemoveSelected)),
             action::NOTE_UP => Some(Message::Roll(Edit::Transpose(1))),
             action::NOTE_DOWN => Some(Message::Roll(Edit::Transpose(-1))),
+            action::SETTINGS => Some(Message::Settings(settings::Message::Toggle)),
             _ => None,
         }
     }
@@ -513,6 +569,7 @@ impl Shell {
             rack: &self.rack,
             sheet: &self.sheet,
             roll: &self.roll,
+            channel: self.channel.as_ref(),
         };
         let hint = describe(self.hovered?, now)?;
         Some(Line::of(&hint, &self.keys))
@@ -644,14 +701,28 @@ impl Shell {
             hint::line(self.hint(), self.mixer.status()),
             chrome::HINT,
         ));
-        container(page)
+        // The channel settings window floats over the playlist's window and the mixer.
+        if self.channel.is_some() {
+            let (wide, high) = sized(chrome::PLAYLIST);
+            page = page.push(place(
+                Canvas::new(channel::Settings { shell: self })
+                    .width(wide)
+                    .height(high)
+                    .into(),
+                chrome::PLAYLIST,
+            ));
+        }
+        let window: Element<'_, Message> = container(page)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_| container::Style {
                 background: Some(Background::Color(colour(Design::get().chassis))),
                 ..container::Style::default()
             })
-            .into()
+            .into();
+        // Settings (F10, or the AUDIO menu) floats over the page, under the menu row, whose hint line keeps naming
+        // what the pointer is on.
+        self.settings.over(window, 24.0)
     }
 
     fn paint(&self, frame: &mut Frame, shapes: &[Shape]) {
@@ -1076,6 +1147,9 @@ impl canvas::Program<Message> for Framed<'_> {
                     Some(Press::Record) => Message::Record,
                     Some(Press::RestartEngine) => Message::RestartEngine,
                     Some(Press::Pane(pane)) => Message::Pane(pane),
+                    Some(Press::Settings) => {
+                        Message::Settings(settings::Message::Open(settings::Tab::Audio))
+                    }
                     Some(Press::Tell(words)) => Message::Told(words),
                     None if chrome::MIXER.holds(at.x, at.y) => {
                         return Some(canvas::Action::capture());
@@ -1304,10 +1378,20 @@ fn attach(socket: std::path::PathBuf) -> Mixer {
 fn main() -> iced::Result {
     let mut args = std::env::args().skip(1);
     let mixer = match (args.next().as_deref(), args.next(), args.next()) {
-        (Some("--socket"), Some(path), None) => attach(path.into()),
+        (Some("--socket"), Some(path), None) => {
+            // The service's own socket, named on the command line, is still the service Settings restarts.
+            let path = std::path::PathBuf::from(path);
+            if default_socket().is_some_and(|own| own == path) {
+                ON_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            attach(path)
+        }
         (Some("--demo"), None, None) => Mixer::demo(),
         (None, None, None) => match default_socket() {
-            Some(socket) => attach(socket),
+            Some(socket) => {
+                ON_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+                attach(socket)
+            }
             None => {
                 eprintln!("set XDG_RUNTIME_DIR or pass --socket PATH\n{USAGE}");
                 std::process::exit(2);
@@ -1478,7 +1562,7 @@ mod tests {
         }
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            let _ = shell.update(*message);
+            let _ = shell.update(message.clone());
         }
         acts(sent)
     }
@@ -1547,7 +1631,7 @@ mod tests {
         ]);
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            let _ = shell.update(*message);
+            let _ = shell.update(message.clone());
         }
         acts(sent)
     }
@@ -1885,7 +1969,7 @@ mod tests {
         let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: at })]);
         let sent: Vec<Message> = ui.into_messages().collect();
         assert_eq!(sent, [Message::Hover(Over::Bar(Button::Play))]);
-        let _ = shell.update(sent[0]);
+        let _ = shell.update(sent[0].clone());
         let line = shell.hint().expect("a hint");
         assert_eq!(
             (line.name.as_str(), line.rest.as_str()),
@@ -1950,7 +2034,7 @@ mod tests {
         ]);
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            let _ = shell.update(*message);
+            let _ = shell.update(message.clone());
         }
         let line = shell.hint().expect("a hint");
         assert!(line.rest.starts_with("4."), "{} after {sent:?}", line.rest);
@@ -2019,7 +2103,7 @@ mod tests {
         }
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            let _ = shell.update(*message);
+            let _ = shell.update(message.clone());
         }
         acts(sent)
     }
@@ -2036,6 +2120,62 @@ mod tests {
             }
         }
         let _ = shot.matches_image(folder.join(name));
+    }
+
+    #[test]
+    fn f10_opens_settings_its_controls_act_and_each_tab_is_drawn() {
+        use settings::{Message as Set, Tab};
+        let mut shell = Shell::new();
+        let (fixture, dir) = settings::tests::fixture("window");
+        shell.settings = fixture;
+        let f10 = Chord::parse("F10").unwrap();
+        let _ = shell.update(Message::Key(f10));
+        assert!(shell.settings.open, "F10 opens Settings");
+        let size = chrome_size();
+        // A press on the window's own keys reaches it: MIDI's tab, then the controller's light.
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        ui.click("MIDI").expect("the MIDI tab is drawn");
+        let sent: Vec<Message> = ui.into_messages().collect();
+        assert!(
+            sent.contains(&Message::Settings(Set::Tab(Tab::Midi))),
+            "{sent:?}"
+        );
+        for message in sent {
+            let _ = shell.update(message);
+        }
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        ui.click("Scarlett 2i2 USB MIDI 1")
+            .expect("the controller is listed");
+        let node = dir.join("dev/midiC1D0").display().to_string();
+        assert!(
+            ui.into_messages()
+                .any(|message| message == Message::Settings(Set::Midi(node.clone()))),
+            "a press on the light lights the input"
+        );
+        // Each tab, for the record.
+        for (tab, name) in [
+            (Tab::Audio, "settings-audio"),
+            (Tab::Midi, "settings-midi"),
+            (Tab::General, "settings-general"),
+            (Tab::File, "settings-file"),
+        ] {
+            let _ = shell.update(Message::Settings(Set::Tab(tab)));
+            keep_shot(&shell, name);
+        }
+        let plugins = dir.join("clap/Xyn/XynSampler.clap");
+        settings::tests::put(&plugins, "");
+        let _ = shell.update(Message::Settings(Set::Tab(Tab::Plugins)));
+        let _ = shell.update(Message::Settings(Set::Found(
+            xyn_shell_core::system::find_plugins(&[xyn_shell_core::system::PluginFolder {
+                format: xyn_shell_core::system::Format::Clap,
+                path: dir.join("clap"),
+                on: true,
+                added: true,
+            }]),
+        )));
+        keep_shot(&shell, "settings-plugins");
+        let _ = shell.update(Message::Key(f10));
+        assert!(!shell.settings.open, "F10 closes it again");
     }
 
     fn row_of(shell: &Shell, name: &str) -> usize {
@@ -2262,5 +2402,156 @@ mod tests {
             "{sent:?}"
         );
         assert_eq!(shell.sheet.pattern.as_ref().unwrap().notes[0].start, 100);
+    }
+
+    /// A second of a tone with a slow swell, standing in for a sample from the project.
+    fn tone() -> xyn_shell_core::channel::Sample {
+        let pcm: Vec<f32> = (0..48_000)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                (t * 220.0 * std::f32::consts::TAU).sin() * 0.6 * (1.0 - t).powi(2)
+            })
+            .collect();
+        xyn_shell_core::channel::Sample {
+            name: "tone.wav".to_owned(),
+            path: std::path::PathBuf::from("/nowhere/tone.wav"),
+            sha256: "0".repeat(64),
+            pcm: pcm.into(),
+            channels: xyn_sampler::Channels::Mono,
+            rate: 48_000,
+        }
+    }
+
+    #[test]
+    fn channel_settings_open_from_the_rack_and_act_on_the_sampler() {
+        use xyn_shell_core::channel::{Control, Hit, Tab, Target};
+        let mut shell = Shell::new();
+        // An audio track has no sampler; an instrument track opens its window.
+        let row = row_of(&shell, "808");
+        let _ = shell.update(Message::OpenChannel(row));
+        let open = shell
+            .channel
+            .as_mut()
+            .expect("808's channel settings are open");
+        assert_eq!(open.name, "808");
+        // The demo's project has no audio files, and none is made up.
+        assert!(open.sample.is_none() && open.problem.is_some());
+        open.sample = Some(tone());
+        open.problem = None;
+        open.refresh();
+
+        let size = chrome_size();
+        let origin = (
+            chrome::PLAYLIST.x + shell.channel_at.0,
+            chrome::PLAYLIST.y + shell.channel_at.1,
+        );
+        // Dragging the volume envelope's attack knob up turns it; the hint line names it.
+        let _ = shell.update(Message::Channel(channel::Act::Tab(Tab::Envelope)));
+        let knob = shell
+            .channel
+            .as_ref()
+            .unwrap()
+            .control_rect(Control::Attack)
+            .unwrap();
+        let at = Point::new(origin.0 + knob.x + knob.w / 2.0, origin.1 + knob.y + 14.0);
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        ui.point_at(at);
+        let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: at })]);
+        let _ = ui.simulate(press());
+        let up = Point::new(at.x, at.y - 80.0);
+        ui.point_at(up);
+        let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: up })]);
+        let _ = ui.simulate(release());
+        let sent: Vec<Message> = ui.into_messages().collect();
+        assert!(sent.contains(&Message::Hover(Over::Channel(Hit::Control(
+            Control::Attack
+        )))));
+        for message in &sent {
+            let _ = shell.update(message.clone());
+        }
+        let attack = shell.channel.as_ref().unwrap().settings.envelopes[0].attack;
+        assert!(
+            attack > 1000.0,
+            "half the travel of a square-law 10 s knob: {attack}"
+        );
+        shell.hovered = Some(Over::Channel(Hit::Control(Control::Attack)));
+        let line = shell.hint().unwrap();
+        assert_eq!(line.name, "Volume envelope attack");
+        let _ = shell.update(Message::Channel(channel::Act::Reset(Control::Attack)));
+        assert_eq!(
+            shell.channel.as_ref().unwrap().settings.envelopes[0].attack,
+            0.0
+        );
+        // Each change is saved as the track's sound; the demo's project does not hold this made-up sample, so
+        // the project refuses it, the bar says why, and the window keeps it unsaved for the next change.
+        assert!(
+            shell.mixer.status().contains("not registered"),
+            "{}",
+            shell.mixer.status()
+        );
+        assert!(shell.channel.as_ref().unwrap().saved.is_none());
+
+        // A press outside the window reaches the pane under it.
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        let away = Point::new(
+            origin.0 + xyn_shell_core::channel::WIDTH + 30.0,
+            origin.1 + 40.0,
+        );
+        ui.point_at(away);
+        let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: away })]);
+        let sent: Vec<Message> = ui.into_messages().collect();
+        assert!(
+            !sent
+                .iter()
+                .any(|m| matches!(m, Message::Hover(Over::Channel(_))))
+        );
+
+        // The pages as they look, for the record.
+        for (tab, name) in [
+            (Tab::Envelope, "iced-channel-envelope"),
+            (Tab::Sample, "iced-channel-sample"),
+        ] {
+            let _ = shell.update(Message::Channel(channel::Act::Tab(tab)));
+            if tab == Tab::Envelope {
+                let _ = shell.update(Message::Channel(channel::Act::Target(Target::ModX)));
+                let _ = shell.update(Message::Channel(channel::Act::Press(Control::EnvOn, false)));
+                let _ = shell.update(Message::Channel(channel::Act::Drag(
+                    Control::EnvAmount,
+                    -0.6,
+                )));
+                let _ = shell.update(Message::Channel(channel::Act::Press(Control::LfoOn, false)));
+                let _ = shell.update(Message::Channel(channel::Act::Press(
+                    Control::FilterKind,
+                    false,
+                )));
+            } else {
+                let _ = shell.update(Message::Channel(channel::Act::Marker(
+                    xyn_shell_core::channel::Marker::LoopEnd,
+                    0.6,
+                )));
+                let _ = shell.update(Message::Channel(channel::Act::TuneLoop));
+                let _ = shell.update(Message::Channel(channel::Act::Drag(Control::FadeIn, 40.0)));
+            }
+            let mut ui = Simulator::with_size(settings(), size, shell.view());
+            let shot = ui.snapshot(&theme()).expect("the window is drawn");
+            let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/shots");
+            let _ = shot.matches_image(folder.join(name));
+        }
+        let open = shell.channel.as_ref().unwrap();
+        assert!(
+            open.settings.loop_on,
+            "dragging a loop marker switches the loop on"
+        );
+        assert_eq!(open.preview.error, None);
+        let state = open.state().unwrap();
+        assert_eq!(state["filter"]["kind"], "low_pass");
+        assert!(
+            state["modulation"]["mod_x"]["envelope"]["amount"]
+                .as_f64()
+                .unwrap()
+                < -0.5
+        );
+        let _ = shell.update(Message::Channel(channel::Act::Close));
+        assert!(shell.channel.is_none());
     }
 }
