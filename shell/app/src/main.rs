@@ -181,6 +181,8 @@ struct Shell {
     switches: u64,
     /// The transport as the session last reported it; `transport` may run from a later point of the same loop.
     reported: Transport,
+    /// The pattern and track the session last reported looping.
+    looped: Option<(String, String)>,
     sprites: HashMap<(Sheet, u32, u32), image::Handle>,
     /// The part that does not move, cut into layers, and a cache for each layer.
     layers: Vec<Vec<Shape>>,
@@ -339,6 +341,7 @@ impl Shell {
             heard: Instant::now(),
             switches: 0,
             reported: transport,
+            looped: None,
             sprites,
             layers: Vec::new(),
             caches: Vec::new(),
@@ -929,7 +932,9 @@ impl Shell {
     /// Takes the transport the session last reported; the playhead runs on from it while playing.
     fn listen(&mut self) {
         let transport = Transport::of(self.mixer.project());
-        let switched = self.mixer.switches() != self.switches;
+        let looped = self.mixer.play_mode();
+        // A switch made here, or one made elsewhere (another pattern or track in what the session reports).
+        let switched = self.mixer.switches() != self.switches || looped != self.looped;
         if transport == self.reported && !switched {
             return;
         }
@@ -944,12 +949,14 @@ impl Shell {
                 wrap: self.reported.wrap,
                 ..transport
             } == self.reported;
-        let phase = self.playhead();
+        let phase = self.playhead() as u64;
         self.reported = transport;
+        self.looped = looped;
         self.switches = self.mixer.switches();
         self.transport = if resized {
+            // Past the new end, the engine starts the loop again from its start.
             Transport {
-                position: (phase as u64) % transport.wrap,
+                position: if phase < transport.wrap { phase } else { 0 },
                 ..transport
             }
         } else {
@@ -3026,6 +3033,36 @@ mod tests {
             "{before} {}",
             shell.playhead()
         );
+        // Cut back to its length while the playhead is in the part cut off, the loop starts again from 0, as the
+        // engine's does.
+        let beats = wrap as f64 / 960.0;
+        shell.heard -=
+            std::time::Duration::from_secs_f64(beats * 60.0 / f64::from(shell.transport.bpm));
+        assert!(shell.playhead() >= wrap as f64, "{}", shell.playhead());
+        shell
+            .mixer
+            .edit(
+                "pattern.setSteps",
+                json!({"patternId": first, "steps": steps}),
+            )
+            .unwrap();
+        let _ = shell.update(Message::Poll);
+        assert_eq!(shell.transport.wrap, wrap);
+        assert!(shell.playhead() < 240.0, "{}", shell.playhead());
+        // A switch to another pattern made elsewhere starts from 0 too, though no switch was made here.
+        shell.heard -= std::time::Duration::from_millis(500);
+        let other = order[1].clone();
+        let track = shell.mixer.pattern_track(&other).unwrap();
+        shell
+            .mixer
+            .edit(
+                "transport.setPlayMode",
+                json!({"mode": "pattern", "patternId": other, "trackId": track}),
+            )
+            .unwrap();
+        let _ = shell.update(Message::Poll);
+        assert!(shell.playhead() < 240.0, "{}", shell.playhead());
+        let _ = shell.update(Message::StepPattern(-1));
         let _ = shell.update(Message::Stop);
         assert_eq!(
             shell.mixer.play_mode().map(|(id, _)| id),

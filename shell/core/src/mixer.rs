@@ -1695,14 +1695,19 @@ mod tests {
         let (pattern, track) = mixer.play_mode().expect("pattern mode is on");
         assert_eq!(pattern, first);
         assert_eq!(mixer.strip_of(&track).unwrap().look.kind, Kind::Instrument);
-        // The track is the one the playlist plays the pattern on, when an instrument track does.
+        // The track is the instrument track that plays the pattern first in the playlist, when one does.
         let placed_on = mixer.project()["clips"]
             .as_object()
             .unwrap()
             .values()
             .filter(|clip| clip["patternId"].as_str() == Some(&pattern))
-            .filter_map(|clip| clip["trackId"].as_str())
-            .find(|id| mixer.strip_of(id).unwrap().look.kind == Kind::Instrument);
+            .filter_map(|clip| {
+                let id = clip["trackId"].as_str()?;
+                (mixer.strip_of(id).unwrap().look.kind == Kind::Instrument)
+                    .then(|| (clip["startTick"].as_u64().unwrap(), mixer.index_of(id), id))
+            })
+            .min()
+            .map(|(_, _, id)| id);
         if let Some(placed_on) = placed_on {
             assert_eq!(mixer.pattern_track(&pattern).as_deref(), Some(placed_on));
         }
