@@ -218,6 +218,8 @@ Snapshots and checkpoints contain `patterns` and `clips` maps keyed by ID, and a
 
 `transport.play`, `transport.stop` and `transport.record` take empty arguments. Record requires at least one armed track. `transport.seek` takes an integer `tick` from 0 through 4294967295 at 960 PPQ. `transport.setTempo` takes a finite `bpm` from 20 through 400, inclusive.
 
+`transport.setPlayMode` is FL Studio's pattern/song switch. `{"mode":"song"}` plays the playlist. `{"mode":"pattern","patternId","trackId"}` loops that pattern from tick 0 on that instrument track, over the pattern's length, ignoring the playlist and the loop region. Pattern edits are heard at once; other edits keep the mode. The switch moves the playhead to 0. `NotFound` for an unknown pattern or track, `InvalidArgument` for a track that is not an instrument track; an engine without pattern mode answers `Unsupported`. The mode is outside undo and the saved project, and `project.get` and transport events report it as `playMode`.
+
 `EngineControl::transport` returns the acknowledged `mode`, `positionTicks` and `bpm`. The response and `project.get` expose the state the engine actually applied, including a potentially adjusted seek position. Until the first acknowledgment, `project.get` reports `transport: null`. This is the last acknowledged position, not a live playhead feed. A refusal preserves the previous state and revision. Successful actions advance the revision once and use normal request ID receipts. Transport is outside undo/redo, transactions and project checkpoints. The adapter's graph restore must preserve transport and may refuse a graph replacement it cannot safely perform. Engine implementation and audio capture are outside the mock preview.
 
 ### Robustness checks

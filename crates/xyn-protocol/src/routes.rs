@@ -1,6 +1,6 @@
 use crate::{
     AssetRegister, AudioClipFade, AudioClipPlace, AudioClipRemove, AudioClipSplit, AudioClipTrim,
-    AutomationClear, AutomationSetPoints, Capability, Error, ErrorCode, RenderCancel,
+    AutomationClear, AutomationSetPoints, Capability, Error, ErrorCode, PlayMode, RenderCancel,
     RenderRequest, Request, Restrict, Subscribe, TempoMapSet, TransportCommand, TransportSeek,
     TransportSetTempo,
 };
@@ -169,6 +169,7 @@ routes! {
     TransportRecord(Empty) => "transport.record": Transport,
     TransportSeek(TransportSeek) => "transport.seek": Transport,
     TransportSetTempo(TransportSetTempo) => "transport.setTempo": Transport,
+    TransportSetPlayMode(PlayMode) => "transport.setPlayMode": Transport,
 }
 
 impl Command {

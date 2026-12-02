@@ -246,7 +246,7 @@ fn a_state_load_while_active_plays_from_the_next_block() {
         .start_processing()
         .unwrap();
     let block = |processor: &mut clack_host::process::StartedPluginAudioProcessor<()>,
-                     measure: bool| {
+                 measure: bool| {
         let mut channels = [[0.0_f32; FRAMES]; 2];
         let mut outputs = AudioPorts::with_capacity(2, 1);
         let mut output = outputs.with_output_buffers([AudioPortBuffer {

@@ -110,6 +110,22 @@ pub trait EngineControl {
         self.apply_transaction(commands)
     }
 
+    /// FL Studio's pattern/song switch. Song plays the playlist; pattern loops one pattern from
+    /// tick 0 on one instrument track, ignoring the playlist and the loop region, until the
+    /// mode changes back. `project` is the engine snapshot of the current project; later edits
+    /// keep arriving as usual, and the engine keeps the mode across them and across restores.
+    /// The default refuses, so an engine that cannot play a pattern says so.
+    fn set_play_mode(
+        &mut self,
+        _mode: &xyn_protocol::PlayMode,
+        _project: &Value,
+    ) -> Result<(), Error> {
+        Err(error(
+            ErrorCode::Unsupported,
+            "this engine has no pattern mode",
+        ))
+    }
+
     /// Apply all staged edits atomically. On failure the engine is unchanged.
     /// A failed edit is reported with its zero-based command index.
     fn apply_transaction(&mut self, _commands: &[Command]) -> Result<(), (Option<usize>, Error)> {
@@ -236,6 +252,8 @@ pub struct Session<E> {
     revision: u64,
     history: History,
     transport: Option<TransportState>,
+    /// FL Studio's pattern/song switch; outside undo and the saved project.
+    play_mode: xyn_protocol::PlayMode,
     receipts: VecDeque<(Request, Response)>,
     events: Events,
     launches: launch::LaunchSchedule,
@@ -263,6 +281,7 @@ impl<E: EngineControl> Session<E> {
             revision: 0,
             history: History::default(),
             transport: None,
+            play_mode: xyn_protocol::PlayMode::Song,
             receipts: VecDeque::new(),
             events: Events::default(),
             launches: launch::LaunchSchedule::default(),
@@ -698,6 +717,7 @@ impl<E: EngineControl> Session<E> {
             snapshot["projectPath"] =
                 serde_json::json!(self.attached_project().map(|(path, _)| path));
             snapshot["transport"] = serde_json::json!(self.transport);
+            snapshot["playMode"] = serde_json::json!(self.play_mode);
             snapshot["engineStatus"] = self.engine_status_payload();
             let encoded = serde_json::to_string(&snapshot)
                 .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
@@ -821,6 +841,21 @@ impl<E: EngineControl> Session<E> {
         }
         if let Command::SessionCapture(args) = command {
             return self.capture(args, next);
+        }
+        if let Command::TransportSetPlayMode(mode) = command {
+            if let xyn_protocol::PlayMode::Pattern {
+                pattern_id,
+                track_id,
+            } = mode
+            {
+                self.project.check_pattern_preview(pattern_id, track_id)?;
+            }
+            let payload = bundle::engine_payload(&self.project, self.bundle_origin.as_deref())?;
+            self.call_engine(|engine| engine.set_play_mode(mode, &payload))?;
+            self.play_mode = mode.clone();
+            self.revision = next;
+            self.publish_transport(next);
+            return Ok(Some(serde_json::json!(mode)));
         }
         let transport = match command {
             Command::TransportSeek(args) => match (args.tick, &args.marker_id) {
@@ -980,6 +1015,7 @@ impl<E: EngineControl> Session<E> {
             .transport
             .map_or_else(|| serde_json::json!({}), |state| serde_json::json!(state));
         payload["loop"] = serde_json::json!(self.project.loop_region());
+        payload["playMode"] = serde_json::json!(self.play_mode);
         payload["nextMarker"] = serde_json::json!(self.project.next_marker(self.session_tick()));
         if let Some(session) = session {
             payload["session"] = session;

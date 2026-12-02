@@ -268,7 +268,8 @@ impl Project {
             | Command::TransportStop(_)
             | Command::TransportRecord(_)
             | Command::TransportSeek(_)
-            | Command::TransportSetTempo(_) => {}
+            | Command::TransportSetTempo(_)
+            | Command::TransportSetPlayMode(_) => {}
             Command::TrackCreate(args) => {
                 let kind = args.kind.into();
                 validate_instrument_plugin(kind, args.plugin_id.as_deref())?;
@@ -863,6 +864,24 @@ impl Project {
         }
         self.track_mut(track_id)?.sampler = sampler;
         Ok(())
+    }
+
+    /// O(log patterns + log tracks). Pattern mode plays a pattern on an instrument track.
+    pub(crate) fn check_pattern_preview(
+        &self,
+        pattern_id: &str,
+        track_id: &str,
+    ) -> Result<(), Error> {
+        if !self.patterns.contains_key(pattern_id) {
+            return Err(error(ErrorCode::NotFound, "pattern not found"));
+        }
+        match self.tracks.get(track_id) {
+            None => Err(error(ErrorCode::NotFound, "track not found")),
+            Some(track) if track.kind != TrackKind::Instrument => Err(invalid(
+                "pattern mode plays a pattern on an instrument track",
+            )),
+            Some(_) => Ok(()),
+        }
     }
 
     /// O(log tracks). The saved sampler of an instrument track, if it has one.

@@ -429,6 +429,11 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             json!({"bpm":{"type":"number","minimum":MIN_TEMPO_BPM,"maximum":MAX_TEMPO_BPM}}),
             json!(["bpm"]),
         ),
+        "transport.setPlayMode" => (
+            "Play the song (playlist) or loop one pattern on one instrument track, as FL Studio's pattern/song switch",
+            json!({"mode": {"enum": ["song", "pattern"]}, "patternId": id, "trackId": id}),
+            json!(["mode"]),
+        ),
         "project.open" => (
             "Open and recover a project from the configured root",
             json!({"path": {"type": "string", "minLength": 1}, "readOnly":{"type":"boolean"},

@@ -19,6 +19,15 @@ fn unavailable(message: &str) -> Error {
 }
 
 impl EngineControl for NullEngine {
+    /// Silent anyway: nothing to switch.
+    fn set_play_mode(
+        &mut self,
+        _mode: &xyn_protocol::PlayMode,
+        _project: &serde_json::Value,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn apply(&mut self, command: &Command) -> Result<(), Error> {
         if matches!(
             command,

@@ -17,14 +17,36 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use serde_json::Value;
-use xyn_control::EngineControl;
-use xyn_protocol::{Command, Error, ErrorCode, TransportCommand, TransportMode, TransportState};
+use xyn_control::{EngineControl, PlacedPattern};
+use xyn_protocol::{
+    Command, Error, ErrorCode, PlayMode, TransportCommand, TransportMode, TransportState,
+};
 
 use crate::{
     backend::{Backend, BackendError, ClipKind, ClipLoad, MASTER_OUTPUT},
     source::Sources,
-    state::{Context, Mirror, TrackKind, TrackState, error, midi_path, unsupported},
+    state::{Context, Mirror, TrackKind, TrackState, error, midi_clip, midi_path, unsupported},
 };
+
+/// The engine clip ID of the pattern that pattern mode loops.
+const PREVIEW_CLIP: &str = "pattern-mode";
+
+/// The pattern `mode` plays, cut from `project` as a clip at tick 0 (the model's own rules,
+/// through `placed_patterns`). `None` when song mode, or when the pattern is gone.
+fn preview_of(mode: &PlayMode, project: &Value) -> Option<PlacedPattern> {
+    let PlayMode::Pattern {
+        pattern_id,
+        track_id,
+    } = mode
+    else {
+        return None;
+    };
+    let snapshot = serde_json::json!({
+        "patterns": project.get("patterns").cloned().unwrap_or_else(|| serde_json::json!({})),
+        "clips": {PREVIEW_CLIP: {"trackId": track_id, "patternId": pattern_id, "startTick": 0}},
+    });
+    xyn_control::placed_patterns(&snapshot).ok()?.pop()
+}
 
 /// What the engine holds now, plus the engine's own clip order per track and clip kind (it
 /// removes clips by index among the track's clips of one kind, so the adapter must know each
@@ -88,6 +110,12 @@ pub struct Adapter<B> {
     /// Where pattern clips are written as MIDI files for the engine to read.
     midi_dir: PathBuf,
     live: Live,
+    /// What the project asks the engine to hold in song mode. In pattern mode the engine holds
+    /// [`Adapter::shape`] of it instead.
+    song: Mirror,
+    play_mode: PlayMode,
+    /// The pattern that pattern mode loops, from the last project the adapter saw.
+    preview: Option<PlacedPattern>,
     transport: TransportState,
     /// Why the engine state became unknown, if it did.
     failed: Option<String>,
@@ -114,6 +142,9 @@ impl<B: Backend> Adapter<B> {
             midi_dir: asset_root.join(".xyn-daemon").join("midi"),
             asset_root,
             live: Live::fresh(),
+            song: Mirror::fresh(),
+            play_mode: PlayMode::Song,
+            preview: None,
             transport: TransportState::default(),
             failed: None,
             sources: Sources::default(),
@@ -168,7 +199,7 @@ impl<B: Backend> Adapter<B> {
     /// Validate edits and compute the state the engine should reach. O(commands × lookups).
     fn plan(&self, commands: &[Command]) -> Result<Mirror, (usize, Error)> {
         let cx = self.context();
-        let mut target = self.live.mirror.clone();
+        let mut target = self.song.clone();
         for (index, command) in commands.iter().enumerate() {
             target.apply(command, &cx).map_err(|err| (index, err))?;
         }
@@ -199,7 +230,41 @@ impl<B: Backend> Adapter<B> {
 
     /// Move the engine to `target`; on a refusal, move it back. O(tracks + clips) requests in
     /// the worst case, each one confirmed before the next.
-    fn move_to(&mut self, target: &Mirror) -> Result<(), Error> {
+    /// What the engine holds for `song` in the current play mode. Pattern mode keeps the
+    /// tracks, levels and sounds, and replaces the playlist with the previewed pattern at tick 0
+    /// on its instrument track, looped over the pattern. O(pattern events).
+    fn shape(&self, song: &Mirror) -> Result<Mirror, Error> {
+        let PlayMode::Pattern { track_id, .. } = &self.play_mode else {
+            return Ok(song.clone());
+        };
+        let mut engine = song.clone();
+        engine.clips.clear();
+        engine.patterns.clear();
+        engine.midi_clips.clear();
+        engine.loop_ticks = None;
+        let on_instrument = song
+            .tracks
+            .get(track_id)
+            .is_some_and(|track| track.kind == TrackKind::Instrument);
+        if let Some(preview) = self.preview.as_ref().filter(|_| on_instrument) {
+            let clip = midi_clip(preview, &song.tempo_map, self.sample_rate())?;
+            engine.loop_ticks = Some((0, preview.length_ticks));
+            engine.patterns.insert(PREVIEW_CLIP.into(), preview.clone());
+            engine.midi_clips.insert(PREVIEW_CLIP.into(), clip);
+        }
+        Ok(engine)
+    }
+
+    /// Move the engine to what `song` sounds like in the current play mode; on success it is
+    /// the new song state.
+    fn move_to(&mut self, song: &Mirror) -> Result<(), Error> {
+        let target = self.shape(song)?;
+        self.move_engine(&target)?;
+        self.song = song.clone();
+        Ok(())
+    }
+
+    fn move_engine(&mut self, target: &Mirror) -> Result<(), Error> {
         let before = self.live.mirror.clone();
         match self.reconcile(target) {
             Ok(()) => Ok(()),
@@ -453,6 +518,7 @@ impl<B: Backend> Adapter<B> {
     fn restart(&mut self) -> Result<(), Error> {
         self.backend.restart().map_err(|err| self.fail(&err))?;
         self.live = Live::fresh();
+        self.song = Mirror::fresh();
         // A fresh engine starts at its initial tempo, stopped at zero, like a new adapter.
         self.transport = TransportState::default();
         self.failed = None;
@@ -464,7 +530,13 @@ impl<B: Backend> Adapter<B> {
         self.ready()?;
         let target = Mirror::from_snapshot(project, &self.context())?;
         self.check_sound_change(&target)?;
-        self.move_to(&target)
+        self.move_with_preview(&target, project)
+    }
+
+    /// `move_to`, with the pattern-mode preview taken from `project`; unchanged on failure.
+    fn move_with_preview(&mut self, song: &Mirror, project: &Value) -> Result<(), Error> {
+        let before = std::mem::replace(&mut self.preview, preview_of(&self.play_mode, project));
+        self.move_to(song).inspect_err(|_| self.preview = before)
     }
 
     fn sample_rate(&self) -> u32 {
@@ -564,7 +636,27 @@ impl<B: Backend> EngineControl for Adapter<B> {
         } else {
             self.check_sound_change(&target)?;
         }
-        self.move_to(&target)
+        self.move_with_preview(&target, snapshot)
+    }
+
+    /// Switch between the playlist and one looped pattern, and start from the top as FL Studio
+    /// does. On a refusal the mode, the engine and the position are unchanged.
+    fn set_play_mode(&mut self, mode: &PlayMode, project: &Value) -> Result<(), Error> {
+        self.ready()?;
+        let song = Mirror::from_snapshot(project, &self.context())?;
+        let before = (self.play_mode.clone(), self.preview.clone());
+        self.play_mode = mode.clone();
+        if let Err(err) = self.move_with_preview(&song, project) {
+            (self.play_mode, self.preview) = before;
+            return Err(err);
+        }
+        // The switch stands even if the engine will not move the playhead.
+        match self.backend.seek(0) {
+            Ok(()) => self.transport.position_ticks = 0,
+            Err(err) if err.leaves_state_unknown() => return Err(self.fail(&err)),
+            Err(err) => tracing::warn!(%err, "play mode switched; playhead not moved"),
+        }
+        Ok(())
     }
 
     fn session_sample_rate(&self) -> u32 {
