@@ -120,8 +120,8 @@ enum Message {
     StripsScrolled(f32),
     /// Starts recording on the armed tracks.
     Record,
-    /// The window's size changed: the page is scaled to fill it.
-    Resized(Size),
+    /// The window was laid out at this size, at this scale of the page: the page is scaled to fill it.
+    Fit(Size, f32),
     /// The pointer came onto a control: the hint line names it.
     Hover(Over),
     /// The pointer left a control: the hint line forgets it, if it is still the one named.
@@ -787,11 +787,13 @@ impl Shell {
             },
             Message::Play => self.mixer.play(),
             Message::Record => self.mixer.record(),
-            Message::Resized(size) => {
-                // The size is in the window's logical pixels at the current scale: the screen's own pixels are
-                // that times the scale, and the page fits them whole.
-                let (wide, high) = (size.width * self.scale, size.height * self.scale);
-                self.scale = (wide / chrome::WIDTH).min(high / chrome::HEIGHT).max(0.25);
+            Message::Fit(size, at) => {
+                // A size laid out at another scale is old: the layout at this one reports its own.
+                if at == self.scale
+                    && let Some(scale) = fitted(at, size)
+                {
+                    self.scale = scale;
+                }
                 return Task::none();
             }
             Message::Stop => self.mixer.stop(),
@@ -980,16 +982,10 @@ impl Shell {
             }
             _ => None,
         });
-        let sizes = window::events().filter_map(|(_, event)| match event {
-            window::Event::Opened { size, .. } | window::Event::Resized(size) => {
-                Some(Message::Resized(size))
-            }
-            _ => None,
-        });
         if self.editor {
-            Subscription::batch([keys, sizes, window::open_events().map(Message::Opened)])
+            Subscription::batch([keys, window::open_events().map(Message::Opened)])
         } else {
-            Subscription::batch([keys, sizes])
+            keys
         }
     }
 
@@ -1083,13 +1079,21 @@ impl Shell {
             hint::line(self.hint(), self.mixer.status()),
             chrome::HINT,
         ));
-        container(page)
+        let page = container(page)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_| container::Style {
                 background: Some(Background::Color(colour(Design::get().chassis))),
                 ..container::Style::default()
-            })
+            });
+        // Under the page, the gauge that measures the window as it is laid out, at the scale it is laid out at.
+        Stack::new()
+            .push(
+                Canvas::new(Gauge { scale: self.scale })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .push(page)
             .into()
     }
 
@@ -1609,6 +1613,53 @@ fn pick(shell: &Shell, delta: &mouse::ScrollDelta) -> Option<Message> {
         action::PATTERN_NEXT => Some(Message::StepPattern(down)),
         action::PATTERN_PREVIOUS => Some(Message::StepPattern(-down)),
         _ => None,
+    }
+}
+
+/// The scale that fits the 1920 by 1080 page whole in a window laid out at `size` with the page at `scale`, or
+/// None if `scale` fits it already. The size is in the page's units at that scale, so the screen's own pixels are
+/// the size times the scale.
+fn fitted(scale: f32, size: Size) -> Option<f32> {
+    if size.width <= 0.0 || size.height <= 0.0 {
+        return None;
+    }
+    let fit = (size.width * scale / chrome::WIDTH)
+        .min(size.height * scale / chrome::HEIGHT)
+        .max(0.25);
+    ((fit - scale).abs() > scale * 0.002).then_some(fit)
+}
+
+/// Draws nothing and fills the window: on any event it measures the window as laid out, and asks for the scale
+/// that fits the page if this one does not. The window manager's own resize events are not used, since each
+/// gives the size at the scale of when it was sent, which may be older than the scale it is read at: a window
+/// opened and maximized at once could be left with the page small in a corner until it was resized again.
+struct Gauge {
+    scale: f32,
+}
+
+impl canvas::Program<Message> for Gauge {
+    type State = ();
+
+    fn update(
+        &self,
+        _state: &mut (),
+        _event: &Event,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        fitted(self.scale, bounds.size())
+            .map(|_| canvas::Action::publish(Message::Fit(bounds.size(), self.scale)))
+    }
+
+    fn draw(
+        &self,
+        _state: &(),
+        _renderer: &Renderer,
+        _theme: &Theme,
+        _bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        Vec::new()
     }
 }
 
@@ -3127,6 +3178,39 @@ mod tests {
         assert!(before > 0.0);
         let _ = shell.update(Message::Poll);
         assert!(shell.playhead() >= before, "{before} {}", shell.playhead());
+    }
+
+    #[test]
+    fn the_page_fits_the_window_as_it_is_laid_out_and_an_old_size_is_ignored() {
+        // A window half the page's size, laid out at scale 1: the gauge asks for half.
+        let mut shell = Shell::new();
+        assert_eq!(shell.scale, 1.0);
+        let half = Size::new(chrome::WIDTH / 2.0, chrome::HEIGHT / 2.0);
+        let mut ui = Simulator::with_size(settings(), half, shell.view());
+        let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(10.0, 10.0),
+        })]);
+        let sent: Vec<Message> = ui
+            .into_messages()
+            .filter(|message| matches!(message, Message::Fit(..)))
+            .collect();
+        assert_eq!(sent.first(), Some(&Message::Fit(half, 1.0)));
+        for message in sent {
+            let _ = shell.update(message);
+        }
+        assert_eq!(shell.scale, 0.5);
+        // At that scale the same window is laid out page-sized: nothing more is asked.
+        let page = Size::new(chrome::WIDTH, chrome::HEIGHT);
+        assert_eq!(fitted(0.5, page), None);
+        // A size measured at the old scale, read after the new one: it would shrink the page again, so it is left.
+        let _ = shell.update(Message::Fit(half, 1.0));
+        assert_eq!(shell.scale, 0.5);
+        // A wider window fits by its height; an empty one asks nothing.
+        assert_eq!(fitted(1.0, Size::new(3840.0, 1080.0)), None);
+        assert_eq!(fitted(1.0, Size::new(3840.0, 2160.0)), Some(2.0));
+        assert_eq!(fitted(1.0, Size::new(0.0, 0.0)), None);
+        assert_eq!(fitted(1.0, Size::new(100.0, 100.0)), Some(0.25));
+        assert_eq!(fitted(0.25, Size::new(400.0, 400.0)), None);
     }
 
     #[test]
