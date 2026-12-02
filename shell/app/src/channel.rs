@@ -142,7 +142,9 @@ impl canvas::Program<Message> for Settings<'_> {
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if let Some(drag) = state.drag {
-                    let (x, y) = local?;
+                    // A held knob or marker follows the pointer past the window's edge.
+                    let held = cursor.land().position()?;
+                    let (x, y) = (held.x - bounds.x - frame.x, held.y - bounds.y - frame.y);
                     return match drag {
                         Drag::Knob(control, from, press_y) => {
                             let travel = if state.fine { TRAVEL * 5.0 } else { TRAVEL };

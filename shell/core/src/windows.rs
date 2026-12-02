@@ -31,6 +31,8 @@ pub const GRIP: f32 = 14.0;
 pub const BUTTON: f32 = 20.0;
 /// How much of a window's title bar stays on the workspace when it is dragged off an edge.
 const KEEP: f32 = 80.0;
+/// The width at the right of Settings' title row that holds its keys rather than moving it.
+pub const SETTINGS_KEYS: f32 = 200.0;
 
 /// A window of the shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -125,6 +127,15 @@ impl Window {
     /// Whether its corner resizes it. The mixer's strips and panel are drawn at fixed sizes, so it only moves.
     pub fn resizable(self) -> bool {
         !matches!(self, Self::Mixer | Self::Channel | Self::Settings)
+    }
+
+    /// How much of its title bar stays on the workspace when it is dragged off an edge: enough to take hold of
+    /// again. Settings' right end holds its Refresh and Close keys, which do not move it.
+    pub fn keep(self) -> f32 {
+        match self {
+            Self::Settings => KEEP + SETTINGS_KEYS,
+            _ => KEEP,
+        }
     }
 
     /// Whether it draws its own frame and close key, and has no fill key: the channel settings and Settings
@@ -430,7 +441,7 @@ impl Windows {
                 }
                 placed.rect.x = start.x + x - from.0;
                 placed.rect.y = start.y + y - from.1;
-                placed.rect = keep_on(placed.rect, workspace);
+                placed.rect = keep_on(placed.rect, workspace, window.keep());
             }
             Drag::Resize {
                 window,
@@ -464,7 +475,7 @@ impl Windows {
             if placed.restore.is_some() && placed.window.resizable() {
                 placed.rect = workspace;
             }
-            placed.rect = keep_on(placed.rect, workspace);
+            placed.rect = keep_on(placed.rect, workspace, placed.window.keep());
         }
     }
 
@@ -521,11 +532,11 @@ impl Drag {
 
 /// A window moved so that its title bar stays reachable: its top on the workspace, and at least [`KEEP`] pixels of
 /// it across.
-fn keep_on(mut rect: Rect, workspace: Rect) -> Rect {
+fn keep_on(mut rect: Rect, workspace: Rect, keep: f32) -> Rect {
     rect.w = rect.w.min(workspace.w);
     rect.h = rect.h.min(workspace.h);
     let (left, right) = (workspace.x, workspace.x + workspace.w);
-    rect.x = rect.x.clamp(left - rect.w + KEEP, right - KEEP);
+    rect.x = rect.x.clamp(left - rect.w + keep, right - keep);
     rect.y = rect.y.clamp(workspace.y, workspace.y + workspace.h - TITLE);
     rect
 }

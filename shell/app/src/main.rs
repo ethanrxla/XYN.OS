@@ -477,6 +477,13 @@ impl Shell {
         let task = Task::batch([task, self.match_windows(had)]);
         // A change in the windows' order builds the mixer's strips anew, which forgets how far they were scrolled.
         let reordered = !self.windows.shown().map(|placed| placed.window).eq(order);
+        // The frames are drawn for the windows shown; a message that returned early, or a window that opened or
+        // closed itself, may leave them stale.
+        let task = if reordered {
+            Task::batch([task, self.reshape()])
+        } else {
+            task
+        };
         if reordered && self.windows.is_open(Window::Mixer) {
             let back = iced::widget::operation::scroll_to(
                 STRIPS_SCROLL,
@@ -792,6 +799,10 @@ impl Shell {
                 Ok(())
             }
             Message::Settings(message) => {
+                // The AUDIO menu asks for Settings in front, open or not.
+                if matches!(message, settings::Message::Open(_)) {
+                    self.windows.focus(Window::Settings);
+                }
                 let effect = self.settings.update(message);
                 return self.settings_effect(effect);
             }
@@ -1769,6 +1780,18 @@ fn handle(
                 return None;
             }
             state.pressed = shell.windows.front() != Some(window);
+            // A right-click on a rack's channel button opens its settings in front; the rack stays behind them.
+            if window == Window::ChannelRack && *button == mouse::Button::Right {
+                let content = chrome::content(window, shell.windows.frame(window));
+                let spot = shell.rack.spot(
+                    shell.rack_view(content.w, content.h),
+                    at.x - content.x,
+                    at.y - content.y,
+                );
+                if matches!(spot, Some(xyn_shell_core::rack::Spot::Choose(_))) {
+                    state.pressed = false;
+                }
+            }
             if *button != mouse::Button::Left {
                 return None;
             }
@@ -1819,7 +1842,7 @@ fn handle(
                 // Settings' Refresh and Close keys are at the right of its title row.
                 Window::Settings => {
                     let frame = shell.windows.frame(window);
-                    at.x > frame.x + frame.w - 200.0
+                    at.x > frame.x + frame.w - xyn_shell_core::windows::SETTINGS_KEYS
                 }
                 _ => false,
             };
@@ -2992,7 +3015,17 @@ mod tests {
         // Its own Close key closes its window too.
         let _ = shell.update(Message::Settings(settings::Message::Close));
         assert!(!shell.windows.is_open(Window::Settings));
-        // The AUDIO menu opens it in front; another window brought forward puts it behind, F10 brings it back.
+        // The AUDIO menu opens it in front, drawn; another window brought forward puts it behind, the AUDIO menu
+        // brings it forward again, and so does F10.
+        let _ = shell.update(Message::Settings(settings::Message::Open(
+            settings::Tab::Audio,
+        )));
+        assert_eq!(shell.windows.front(), Some(Window::Settings));
+        assert!(
+            shell.layers(Window::Settings).is_some(),
+            "its frame is drawn"
+        );
+        let _ = shell.update(Message::Focus(Window::Playlist));
         let _ = shell.update(Message::Settings(settings::Message::Open(
             settings::Tab::Audio,
         )));
