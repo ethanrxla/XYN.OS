@@ -13,6 +13,8 @@ mod engine;
 pub use engine::*;
 mod events;
 pub use events::*;
+mod instrument;
+pub use instrument::*;
 mod json_limits;
 pub use json_limits::*;
 mod libraries;

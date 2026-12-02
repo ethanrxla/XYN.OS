@@ -641,3 +641,17 @@ fn loop_set_takes_bare_and_quoted_booleans() {
         );
     }
 }
+
+#[test]
+fn instrument_set_sample_names_the_track_and_the_asset() {
+    let (mut session, bindings) = setup();
+    let hash = "c".repeat(64);
+    let source = format!("instrument.setSample(Kick, \"{hash}\")");
+    let request = script(&source, &snapshot(&mut session), &bindings, "set-sample");
+    let edit = &request.args["commands"][0];
+    assert_eq!(edit["command"], "instrument.setSample", "{edit}");
+    assert_eq!(edit["args"], json!({"trackId":uuid(1),"asset":hash}));
+    // Kick is an audio track: the session refuses, the script layer does not guess.
+    let reply = session.dispatch(request);
+    assert_eq!(reply.status, Status::Failed);
+}

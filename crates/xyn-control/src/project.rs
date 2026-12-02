@@ -92,6 +92,9 @@ struct Track {
     plugin_id: Option<String>,
     #[serde(skip)]
     plugin_missing: bool,
+    /// What an instrument track sounds like (Xyn Sampler zones). Absent: silent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sampler: Option<xyn_protocol::SamplerDefinition>,
     effects: BTreeMap<String, Effect>,
     effect_chain: Vec<String>,
 }
@@ -265,7 +268,8 @@ impl Project {
             | Command::TransportStop(_)
             | Command::TransportRecord(_)
             | Command::TransportSeek(_)
-            | Command::TransportSetTempo(_) => {}
+            | Command::TransportSetTempo(_)
+            | Command::TransportSetPlayMode(_) => {}
             Command::TrackCreate(args) => {
                 let kind = args.kind.into();
                 validate_instrument_plugin(kind, args.plugin_id.as_deref())?;
@@ -478,6 +482,15 @@ impl Project {
             | Command::SlotClear(_) => self.edit_scene(command)?,
             Command::PatternDuplicate(args) => self.duplicate_pattern(args)?,
             Command::ClipPlace(args) => self.place_clip(args)?,
+            Command::InstrumentSet(args) => {
+                self.set_instrument(&args.track_id, args.sampler.clone())?;
+            }
+            Command::InstrumentSetSample(args) => self.set_instrument(
+                &args.track_id,
+                Some(xyn_protocol::SamplerDefinition {
+                    zones: vec![xyn_protocol::InstrumentZone::whole(args.asset.clone())],
+                }),
+            )?,
             Command::AssetRegister(args) => self.register_asset(args)?,
             Command::AudioClipPlace(args) => self.place_audio(args)?,
             Command::AudioClipRemove(args) => self.remove_audio(&args.clip_id)?,
@@ -597,10 +610,12 @@ impl Project {
         let name = args.name.as_ref().unwrap_or(&source.name).clone();
         let plugin_id = source.plugin_id.clone();
         let plugin_missing = source.plugin_missing;
+        let sampler = source.sampler.clone();
         self.add_track(&args.new_track_id, &name, kind)?;
         let clone = self.track_mut(&args.new_track_id)?;
         clone.plugin_id = plugin_id;
         clone.plugin_missing = plugin_missing;
+        clone.sampler = sampler;
         for (id, effect) in effects {
             self.apply(&Command::FxAdd(xyn_protocol::FxAdd {
                 track_id: args.new_track_id.clone(),
@@ -641,7 +656,11 @@ impl Project {
         let mut checked = Self::default();
         checked.tracks.clear();
         let mut main_outputs = Vec::new();
+        let mut samplers = Vec::new();
         for (track_id, track) in self.tracks {
+            if let Some(sampler) = track.sampler.clone() {
+                samplers.push((track_id.clone(), sampler));
+            }
             validate_instrument_plugin(track.kind, track.plugin_id.as_deref())?;
             checked.add_track(&track_id, &track.name, track.kind)?;
             checked.apply(&Command::TrackSet(track.mixer_edit(track_id.clone())))?;
@@ -702,6 +721,10 @@ impl Project {
         }
         checked.restore_timeline(self.patterns, self.clips)?;
         checked.restore_audio(self.assets, self.audio_clips)?;
+        // After the assets, which the zones name.
+        for (track_id, sampler) in samplers {
+            checked.set_instrument(&track_id, Some(sampler))?;
+        }
         checked.restore_automation(self.automation_lanes)?;
         checked.restore_scenes(self.scenes, self.scene_order)?;
         Ok(checked)
@@ -786,6 +809,7 @@ impl Track {
             meter_tap: MeterTap::PostFader,
             plugin_id: None,
             plugin_missing: false,
+            sampler: None,
             effects: BTreeMap::new(),
             effect_chain: Vec::new(),
         }
@@ -795,6 +819,74 @@ impl Track {
         self.effects
             .get_mut(id)
             .ok_or_else(|| error(ErrorCode::NotFound, "plugin instance not found on track"))
+    }
+}
+
+/// The instrument plug-in the sampler definition is for (Xyn Sampler's CLAP ID).
+pub(crate) const XYN_SAMPLER_PLUGIN_ID: &str = "org.xynos.sampler";
+
+impl Project {
+    /// O(zones × log assets). Set, replace (`Some`) or clear (`None`) an instrument track's
+    /// sampler. Refused on other track kinds and on an instrument that names another plug-in.
+    fn set_instrument(
+        &mut self,
+        track_id: &str,
+        sampler: Option<xyn_protocol::SamplerDefinition>,
+    ) -> Result<(), Error> {
+        let track = self
+            .tracks
+            .get(track_id)
+            .ok_or_else(|| error(ErrorCode::NotFound, "track not found"))?;
+        if track.kind != TrackKind::Instrument {
+            return Err(error(
+                ErrorCode::Unsupported,
+                "only instrument tracks have a sampler",
+            ));
+        }
+        if let Some(plugin) = track.plugin_id.as_deref()
+            && plugin != XYN_SAMPLER_PLUGIN_ID
+        {
+            return Err(error(
+                ErrorCode::Unsupported,
+                format!("this instrument track plays {plugin}, not the Xyn Sampler"),
+            ));
+        }
+        if let Some(definition) = &sampler {
+            definition.validate().map_err(invalid)?;
+            for hash in definition.assets() {
+                if !self.assets.contains_key(hash) {
+                    return Err(error(
+                        ErrorCode::NotFound,
+                        format!("sampler asset {hash} is not registered"),
+                    ));
+                }
+            }
+        }
+        self.track_mut(track_id)?.sampler = sampler;
+        Ok(())
+    }
+
+    /// O(log patterns + log tracks). Pattern mode plays a pattern on an instrument track.
+    pub(crate) fn check_pattern_preview(
+        &self,
+        pattern_id: &str,
+        track_id: &str,
+    ) -> Result<(), Error> {
+        if !self.patterns.contains_key(pattern_id) {
+            return Err(error(ErrorCode::NotFound, "pattern not found"));
+        }
+        match self.tracks.get(track_id) {
+            None => Err(error(ErrorCode::NotFound, "track not found")),
+            Some(track) if track.kind != TrackKind::Instrument => Err(invalid(
+                "pattern mode plays a pattern on an instrument track",
+            )),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// O(log tracks). The saved sampler of an instrument track, if it has one.
+    pub(crate) fn instrument(&self, track_id: &str) -> Option<&xyn_protocol::SamplerDefinition> {
+        self.tracks.get(track_id)?.sampler.as_ref()
     }
 }
 

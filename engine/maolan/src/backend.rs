@@ -83,11 +83,19 @@ pub struct RecordingStop {
     pub failures: Vec<String>,
 }
 
-/// One audio clip as the engine loads it, in samples at the device rate.
+/// What a clip plays: an audio source, or a Standard MIDI File into the track's instrument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ClipKind {
+    Audio,
+    Midi,
+}
+
+/// One clip as the engine loads it, in samples at the device rate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipLoad {
     pub clip_id: String,
-    /// Absolute path of the source file.
+    pub kind: ClipKind,
+    /// Absolute path of the source file (a WAV, or a pattern's MIDI file).
     pub path: PathBuf,
     /// Timeline position of the clip's first sample.
     pub start: u64,
@@ -155,8 +163,18 @@ pub trait Backend {
     fn set_record_enabled(&mut self, on: bool) -> BackendResult<()>;
     /// Append a clip to the track's clip list.
     fn add_clip(&mut self, track: &str, clip: &ClipLoad) -> BackendResult<()>;
+    /// A track with one MIDI input and a stereo output for an instrument plug-in, and no audio
+    /// input (so no audio passthrough).
+    fn add_instrument_track(&mut self, name: &str) -> BackendResult<()>;
+    /// Load the Xyn Sampler on an instrument track, wire MIDI in and stereo out, and restore
+    /// `state` (its JSON state). On a refusal part-way the track holds no instrument.
+    fn load_instrument(&mut self, track: &str, state: &[u8]) -> BackendResult<()>;
+    fn unload_instrument(&mut self, track: &str) -> BackendResult<()>;
+    /// Loop playback between two samples, or `None` for no loop.
+    fn set_loop(&mut self, range: Option<(u64, u64)>) -> BackendResult<()>;
     /// Remove the clip at `index` in the track's clip list; later clips move down by one.
-    fn remove_clip(&mut self, track: &str, index: usize) -> BackendResult<()>;
+    /// `index` counts the track's clips of `kind` (Maolan keeps audio and MIDI clips apart).
+    fn remove_clip(&mut self, track: &str, kind: ClipKind, index: usize) -> BackendResult<()>;
     fn play(&mut self) -> BackendResult<()>;
     /// Stop and return the transport position in samples. [`BackendError::Stalled`] if the
     /// engine cannot stop because its audio device stopped taking audio.

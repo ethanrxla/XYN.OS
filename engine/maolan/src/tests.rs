@@ -17,7 +17,7 @@ use xyn_protocol::{ErrorCode, Response, Status, TempoMap, tool_request};
 
 use crate::{
     adapter::Adapter,
-    backend::{BackendError, MASTER_OUTPUT},
+    backend::{BackendError, ClipKind, MASTER_OUTPUT},
     fake::{Fake, FakeTrack, Shared},
     state::DEFAULT_MASTER_ID,
 };
@@ -158,17 +158,25 @@ impl Rig {
                     _ => false,
                 },
                 clips: Vec::new(),
+                instrument_track: track["kind"] == "instrument",
+                instrument: None,
             };
             match track["kind"].as_str().unwrap() {
                 "master" => master = Some(state),
-                "audio" => {
+                "audio" | "instrument" => {
                     tracks.insert(format!("xyn-{id}"), state);
                 }
                 kind => panic!("unexpected {kind} track"),
             }
         }
+        let pattern_mode = model["playMode"]["mode"] == "pattern";
         let mut clips: BTreeMap<String, Vec<HeldClip>> = BTreeMap::new();
-        for (id, clip) in model["audioClips"].as_object().unwrap() {
+        let playlist = if pattern_mode {
+            serde_json::Map::new()
+        } else {
+            model["audioClips"].as_object().unwrap().clone()
+        };
+        for (id, clip) in &playlist {
             let asset = &model["assets"][clip["assetSha256"].as_str().unwrap()];
             clips
                 .entry(format!("xyn-{}", clip["trackId"].as_str().unwrap()))
@@ -194,6 +202,7 @@ impl Rig {
                     name.clone(),
                     FakeTrack {
                         clips: Vec::new(),
+                        instrument: None,
                         ..track.clone()
                     },
                 )
@@ -209,6 +218,7 @@ impl Rig {
             let mut held: Vec<_> = track
                 .clips
                 .iter()
+                .filter(|c| c.kind == ClipKind::Audio)
                 .map(|c| {
                     (
                         c.clip_id.clone(),
@@ -225,6 +235,88 @@ impl Rig {
             assert_eq!(held, wanted, "clips on {name}");
         }
         assert!(clips.is_empty(), "clips on missing tracks: {clips:?}");
+
+        // Each instrument holds the model's sound, as the plug-in's own state document.
+        for (id, track) in model["tracks"].as_object().unwrap() {
+            let Some(held) = fake.tracks.get(&format!("xyn-{id}")) else {
+                continue;
+            };
+            let state: Option<Value> = held
+                .instrument
+                .as_ref()
+                .map(|bytes| serde_json::from_slice(bytes).unwrap());
+            let wanted = track.get("sampler").filter(|value| !value.is_null());
+            assert_eq!(state.is_some(), wanted.is_some(), "instrument on {id}");
+            if let (Some(state), Some(wanted)) = (state, wanted) {
+                let zones = state["zones"].as_array().unwrap();
+                assert_eq!(zones.len(), wanted["zones"].as_array().unwrap().len());
+                for (zone, model_zone) in zones.iter().zip(wanted["zones"].as_array().unwrap()) {
+                    let mut without_path = zone.clone();
+                    let path = without_path
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("asset")
+                        .unwrap();
+                    assert_eq!(&without_path, model_zone, "zone on {id}");
+                    let path = Path::new(path.as_str().unwrap());
+                    assert!(path.is_absolute() && path.is_file(), "{}", path.display());
+                }
+            }
+        }
+
+        // Pattern clips sit at their tick's sample, with a MIDI file the engine can read.
+        let tempo: TempoMap = serde_json::from_value(model["tempoMap"].clone()).unwrap();
+        let sample = |tick: u32| tempo.tick_to_sample(tick, 48_000).unwrap();
+        let mut wanted: BTreeMap<String, Vec<(String, u64, u64)>> = BTreeMap::new();
+        // Pattern mode: the one pattern from tick 0 on its track, looped over its length.
+        let placed = if pattern_mode {
+            let mode = &model["playMode"];
+            let preview = json!({"patterns": model["patterns"], "clips": {"pattern-mode":
+                {"trackId": mode["trackId"], "patternId": mode["patternId"], "startTick": 0}}});
+            xyn_control::placed_patterns(&preview).unwrap()
+        } else {
+            xyn_control::placed_patterns(&model).unwrap()
+        };
+        for pattern in placed.clone() {
+            let start = sample(pattern.start_tick);
+            let end = sample(pattern.start_tick + pattern.length_ticks);
+            wanted
+                .entry(format!("xyn-{}", pattern.track_id))
+                .or_default()
+                .push((pattern.clip_id, start, end - start));
+        }
+        for (name, track) in &fake.tracks {
+            let mut held: Vec<_> = track
+                .clips
+                .iter()
+                .filter(|c| c.kind == ClipKind::Midi)
+                .map(|c| {
+                    assert_eq!(c.offset, 0);
+                    xyn_midi_file::read(&std::fs::read(&c.path).unwrap()).unwrap();
+                    (c.clip_id.clone(), c.start, c.length)
+                })
+                .collect();
+            held.sort();
+            let mut want = wanted.remove(name).unwrap_or_default();
+            want.sort();
+            assert_eq!(held, want, "pattern clips on {name}");
+        }
+        assert!(wanted.is_empty(), "pattern clips on missing tracks");
+
+        let looped = if pattern_mode {
+            placed
+                .first()
+                .map(|pattern| (0, sample(pattern.length_ticks)))
+        } else {
+            model
+                .get("loop")
+                .filter(|region| region["enabled"] == true)
+                .map(|region| {
+                    let tick = |key: &str| region[key].as_u64().unwrap() as u32;
+                    (sample(tick("startTick")), sample(tick("endTick")))
+                })
+        };
+        assert_eq!(fake.loop_range, looped, "loop");
     }
 
     fn tone(&mut self, name: &str, rate: u32, frames: u32) -> String {
@@ -347,7 +439,7 @@ fn unsupported_edits_change_nothing() {
         ("bus.create", json!({"trackId": B, "name": "Bus"})),
         (
             "track.create",
-            json!({"trackId": B, "name": "Keys", "kind": "instrument"}),
+            json!({"trackId": B, "name": "Keys", "kind": "instrument", "pluginId": "clap:other"}),
         ),
     ] {
         let err = rig.refused(command, args);
@@ -796,8 +888,12 @@ fn restore_refuses_projects_it_cannot_play() {
         snapshot[key] = value;
         cases.push(snapshot);
     };
-    with("clips", json!({CLIP: {}}));
-    with("loop", json!({"startTick": 0, "endTick": 960}));
+    let mut other_instrument = audio(json!({"pluginId": "clap:other"}));
+    other_instrument["kind"] = json!("instrument");
+    with(
+        "tracks",
+        json!({DEFAULT_MASTER_ID: master.clone(), A: other_instrument}),
+    );
     with("sends", json!({A: {}}));
     with("somethingNew", json!([1]));
     with(
@@ -1206,4 +1302,554 @@ fn a_take_reaches_a_project_store_behind_a_symbolic_link() {
             .count(),
         1
     );
+}
+
+const KEYS: &str = "00000000-0000-4000-8000-0000000000d1";
+const BEAT: &str = "00000000-0000-4000-8000-0000000000d2";
+const PCLIP: &str = "00000000-0000-4000-8000-0000000000d3";
+const PCLIP2: &str = "00000000-0000-4000-8000-0000000000d4";
+
+fn instrument(id: &str) -> Value {
+    json!({"trackId": id, "name": "Keys", "kind": "instrument"})
+}
+
+/// A note as (start, length, channel, pitch, velocity), and a tempo as (tick, µs per quarter).
+type Notes = Vec<(u64, u64, u8, u8, u8)>;
+type Tempos = Vec<(u64, u32)>;
+
+/// The notes and tempo events of a pattern clip's MIDI file.
+fn midi_notes(path: &Path) -> (Notes, Tempos) {
+    let tracks = xyn_midi_file::read(&std::fs::read(path).unwrap()).unwrap();
+    let notes = tracks
+        .iter()
+        .flat_map(|track| &track.notes)
+        .map(|n| (n.start, n.length, n.channel, n.pitch, n.velocity))
+        .collect();
+    let tempos = tracks
+        .iter()
+        .flat_map(|track| &track.tempos)
+        .map(|t| (t.tick, t.micros_per_quarter))
+        .collect();
+    (notes, tempos)
+}
+
+impl Rig {
+    fn pattern_clip(&self, track: &str, clip: &str) -> crate::backend::ClipLoad {
+        self.fake.borrow().tracks[&format!("xyn-{track}")]
+            .clips
+            .iter()
+            .find(|c| c.clip_id == clip)
+            .unwrap()
+            .clone()
+    }
+}
+
+#[test]
+fn an_instrument_track_loads_its_sound_and_reloads_on_change() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    assert_eq!(
+        rig.calls(),
+        [
+            format!("add_instrument_track xyn-{KEYS}"),
+            format!("route xyn-{KEYS}")
+        ]
+    );
+    let kick = rig.tone("kick.wav", 48_000, 4_800);
+    rig.calls();
+    rig.ok(
+        "instrument.setSample",
+        json!({"trackId": KEYS, "asset": kick}),
+    );
+    assert_eq!(rig.calls(), [format!("load_instrument xyn-{KEYS}")]);
+    let state: Value = serde_json::from_slice(
+        rig.fake.borrow().tracks[&format!("xyn-{KEYS}")]
+            .instrument
+            .as_ref()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["version"], 1);
+    assert_eq!(state["zones"][0]["sha256"], kick.as_str());
+    assert_eq!(state["zones"][0]["gated"], true);
+    assert_eq!(
+        state["zones"][0]["asset"],
+        rig.root.join("kick.wav").display().to_string()
+    );
+
+    // Fields the shipped plug-in cannot read are refused before anything moves.
+    let err = rig.refused(
+        "instrument.set",
+        json!({"trackId": KEYS, "sampler": {"zones": [
+            {"sha256": kick, "root_key": 48, "start_offset": 0.25}]}}),
+    );
+    assert_eq!(err.code, ErrorCode::Unsupported);
+    assert!(err.message.contains("start_offset"), "{}", err.message);
+    assert!(rig.calls().is_empty());
+
+    // A change reloads the whole sound.
+    rig.ok(
+        "instrument.set",
+        json!({"trackId": KEYS, "sampler": {"zones": [
+            {"sha256": kick, "root_key": 48, "reverse": true}]}}),
+    );
+    assert_eq!(
+        rig.calls(),
+        [
+            format!("unload_instrument xyn-{KEYS}"),
+            format!("load_instrument xyn-{KEYS}")
+        ]
+    );
+    // Setting the same sound again sends nothing.
+    rig.ok(
+        "instrument.set",
+        json!({"trackId": KEYS, "sampler": {"zones": [
+            {"sha256": kick, "root_key": 48, "reverse": true}]}}),
+    );
+    assert!(rig.calls().is_empty());
+    rig.ok("instrument.set", json!({"trackId": KEYS, "sampler": null}));
+    assert_eq!(rig.calls(), [format!("unload_instrument xyn-{KEYS}")]);
+    rig.ok("project.undo", json!({}));
+    rig.ok("project.undo", json!({}));
+    rig.ok("project.redo", json!({}));
+}
+
+#[test]
+fn a_refused_load_leaves_the_old_sound_playing() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    let kick = rig.tone("kick.wav", 48_000, 4_800);
+    rig.ok(
+        "instrument.setSample",
+        json!({"trackId": KEYS, "asset": kick}),
+    );
+    rig.calls();
+    rig.fake.borrow_mut().fail_on(
+        "load_instrument",
+        BackendError::Rejected("bad state".into()),
+    );
+    let err = rig.refused(
+        "instrument.set",
+        json!({"trackId": KEYS, "sampler": {"zones": [{"sha256": kick, "root_key": 40}]}}),
+    );
+    assert_eq!(err.code, ErrorCode::LoadFailed);
+    // Unload, the refused load, then the rollback's load of the old sound.
+    assert_eq!(rig.calls().len(), 3);
+}
+
+#[test]
+fn a_sound_change_while_playing_is_refused_before_anything_moves() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    let kick = rig.tone("kick.wav", 48_000, 4_800);
+    rig.ok("transport.play", json!({}));
+    rig.calls();
+    let err = rig.refused(
+        "instrument.setSample",
+        json!({"trackId": KEYS, "asset": kick}),
+    );
+    assert_eq!(err.code, ErrorCode::RtBusy);
+    assert!(err.message.contains("stop playback"), "{}", err.message);
+    assert!(rig.calls().is_empty());
+    rig.ok("transport.stop", json!({}));
+    rig.ok(
+        "instrument.setSample",
+        json!({"trackId": KEYS, "asset": kick}),
+    );
+}
+
+#[test]
+fn pattern_clips_play_their_notes_from_a_midi_file() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 4}),
+    );
+    rig.ok(
+        "pattern.setSteps",
+        json!({"patternId": BEAT, "steps": [100, 0, 90, 0]}),
+    );
+    rig.calls();
+    // Bar 2 at 120 BPM: tick 1920 is one second in.
+    rig.ok(
+        "clip.place",
+        json!({"clipId": PCLIP, "patternId": BEAT, "trackId": KEYS, "startTick": 1920}),
+    );
+    assert_eq!(rig.calls(), [format!("add_clip xyn-{KEYS} {PCLIP}")]);
+    let clip = rig.pattern_clip(KEYS, PCLIP);
+    assert_eq!(
+        (clip.kind, clip.start, clip.length),
+        (ClipKind::Midi, 48_000, 24_000)
+    );
+    assert!(
+        clip.path
+            .starts_with(rig.root.join(".xyn-daemon").join("midi"))
+    );
+    let (notes, tempos) = midi_notes(&clip.path);
+    assert_eq!(notes, [(0, 240, 0, 60, 100), (480, 240, 0, 60, 90)]);
+    assert_eq!(tempos, [(0, 500_000)]);
+
+    // A second clip of the same pattern shares the file; editing the pattern re-places both
+    // and nothing else.
+    rig.ok(
+        "clip.place",
+        json!({"clipId": PCLIP2, "patternId": BEAT, "trackId": KEYS, "startTick": 3840}),
+    );
+    assert_eq!(rig.pattern_clip(KEYS, PCLIP2).path, clip.path);
+    rig.calls();
+    rig.ok(
+        "pattern.setSteps",
+        json!({"patternId": BEAT, "steps": [100, 0, 0, 0]}),
+    );
+    let calls = rig.calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(calls.iter().all(|call| call.contains("clip")), "{calls:?}");
+    let edited = rig.pattern_clip(KEYS, PCLIP);
+    assert_ne!(edited.path, clip.path, "a changed clip is a new file");
+    assert_eq!(midi_notes(&edited.path).0, [(0, 240, 0, 60, 100)]);
+
+    // A tempo change moves the clips in samples and carries into the file.
+    rig.ok(
+        "tempoMap.set",
+        json!({"points": [
+            {"tick": 0, "microsPerQuarter": 1_000_000, "numerator": 4, "denominator": 4},
+            {"tick": 2160, "microsPerQuarter": 500_000, "numerator": 4, "denominator": 4}]}),
+    );
+    let moved = rig.pattern_clip(KEYS, PCLIP);
+    // Two seconds to tick 1920; then 240 ticks at 1 s a beat and 720 at half a second.
+    assert_eq!((moved.start, moved.length), (96_000, 12_000 + 18_000));
+    assert_eq!(midi_notes(&moved.path).1, [(0, 1_000_000), (240, 500_000)]);
+
+    rig.ok("project.undo", json!({}));
+    rig.ok("project.undo", json!({}));
+    rig.ok("project.undo", json!({}));
+    rig.ok("project.redo", json!({}));
+    rig.ok("track.remove", json!({"trackId": KEYS}));
+}
+
+#[test]
+fn a_pattern_clip_on_an_audio_track_is_refused_untouched() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", create(A));
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 4}),
+    );
+    rig.calls();
+    let err = rig.refused(
+        "clip.place",
+        json!({"clipId": PCLIP, "patternId": BEAT, "trackId": A, "startTick": 0}),
+    );
+    assert_eq!(err.code, ErrorCode::Unsupported);
+    assert!(rig.calls().is_empty());
+}
+
+#[test]
+fn the_loop_plays_in_samples_and_follows_the_tempo() {
+    let mut rig = Rig::new();
+    rig.ok(
+        "loop.set",
+        json!({"startTick": 0, "endTick": 3840, "enabled": true}),
+    );
+    assert_eq!(rig.calls(), ["loop 0..96000"]);
+    rig.ok(
+        "tempoMap.set",
+        json!({"points": [{"tick": 0, "microsPerQuarter": 1_000_000, "numerator": 4, "denominator": 4}]}),
+    );
+    assert_eq!(rig.calls(), ["loop 0..192000"]);
+    // A disabled loop plays straight through, but keeps its region.
+    rig.ok(
+        "loop.set",
+        json!({"startTick": 0, "endTick": 3840, "enabled": false}),
+    );
+    assert_eq!(rig.calls(), ["loop off"]);
+    rig.ok("project.undo", json!({}));
+    assert_eq!(rig.calls(), ["loop 0..192000"]);
+    rig.ok("loop.clear", json!({}));
+    assert_eq!(rig.calls(), ["loop off"]);
+}
+
+#[test]
+fn pattern_mode_loops_one_pattern_and_song_mode_brings_the_playlist_back() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok("track.create", create(A));
+    let sha = rig.tone("tone.wav", 48_000, 4_800);
+    rig.ok(
+        "audioClip.place",
+        json!({"clipId": CLIP, "trackId": A, "assetSha256": sha, "startSample": 0,
+               "offsetSamples": 0, "lengthSamples": 4_800}),
+    );
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 8}),
+    );
+    rig.ok(
+        "pattern.setSteps",
+        json!({"patternId": BEAT, "steps": [100, 0, 0, 0, 90, 0, 0, 0]}),
+    );
+    rig.ok(
+        "clip.place",
+        json!({"clipId": PCLIP, "patternId": BEAT, "trackId": KEYS, "startTick": 3840}),
+    );
+    rig.ok(
+        "loop.set",
+        json!({"startTick": 0, "endTick": 7680, "enabled": true}),
+    );
+    rig.calls();
+
+    let mode = json!({"mode": "pattern", "patternId": BEAT, "trackId": KEYS});
+    assert_eq!(rig.ok("transport.setPlayMode", mode.clone()), mode);
+    let calls = rig.calls();
+    assert_eq!(calls.last().unwrap(), "seek 0", "{calls:?}");
+    // Eight 16ths at 120 BPM: one second, looped.
+    assert!(calls.contains(&"loop 0..48000".to_string()), "{calls:?}");
+    let preview = rig.pattern_clip(KEYS, "pattern-mode");
+    assert_eq!((preview.start, preview.length), (0, 48_000));
+    assert!(
+        rig.fake.borrow().tracks[&format!("xyn-{A}")]
+            .clips
+            .is_empty()
+    );
+
+    // Editing the pattern is heard at once; other edits keep the mode.
+    rig.ok(
+        "pattern.setSteps",
+        json!({"patternId": BEAT, "steps": [100, 0, 100, 0, 100, 0, 100, 0]}),
+    );
+    assert_eq!(
+        midi_notes(&rig.pattern_clip(KEYS, "pattern-mode").path)
+            .0
+            .len(),
+        4
+    );
+    rig.ok("track.set", json!({"trackId": KEYS, "gainDb": -6.0}));
+    rig.ok("project.undo", json!({}));
+    rig.ok("project.redo", json!({}));
+
+    rig.ok("transport.setPlayMode", json!({"mode": "song"}));
+    assert_eq!(rig.pattern_clip(KEYS, PCLIP).start, 96_000);
+}
+
+#[test]
+fn pattern_mode_needs_a_pattern_and_an_instrument_track() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", create(A));
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 4}),
+    );
+    rig.calls();
+    let err = rig.refused(
+        "transport.setPlayMode",
+        json!({"mode": "pattern", "patternId": BEAT, "trackId": A}),
+    );
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    let err = rig.refused(
+        "transport.setPlayMode",
+        json!({"mode": "pattern", "patternId": PCLIP, "trackId": KEYS}),
+    );
+    assert_eq!(err.code, ErrorCode::NotFound);
+    assert!(rig.calls().is_empty());
+    assert_eq!(rig.model()["playMode"], json!({"mode": "song"}));
+}
+
+#[test]
+fn an_explicit_sampler_track_saves_and_reopens() {
+    let mut rig = Rig::new();
+    rig.ok(
+        "track.create",
+        json!({"trackId": KEYS, "name": "Keys", "kind": "instrument", "pluginId": "org.xynos.sampler"}),
+    );
+    let kick = rig.tone("kick.wav", 48_000, 4_800);
+    rig.ok(
+        "instrument.setSample",
+        json!({"trackId": KEYS, "asset": kick}),
+    );
+    rig.ok("project.save", json!({"path": "song.json"}));
+    rig.ok("project.new", json!({}));
+    rig.ok("project.open", json!({"path": "song.json"}));
+    assert!(
+        rig.fake.borrow().tracks[&format!("xyn-{KEYS}")]
+            .instrument
+            .is_some()
+    );
+}
+
+#[test]
+fn midi_files_the_engine_no_longer_plays_are_deleted() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 4}),
+    );
+    rig.ok(
+        "clip.place",
+        json!({"clipId": PCLIP, "patternId": BEAT, "trackId": KEYS, "startTick": 0}),
+    );
+    let midi = rig.root.join(".xyn-daemon").join("midi");
+    let count = || std::fs::read_dir(&midi).unwrap().count();
+    for velocity in [100, 90, 80] {
+        rig.ok(
+            "pattern.setSteps",
+            json!({"patternId": BEAT, "steps": [velocity, 0, 0, 0]}),
+        );
+        assert_eq!(count(), 1);
+    }
+    rig.ok("track.remove", json!({"trackId": KEYS}));
+    assert_eq!(count(), 0);
+}
+
+#[test]
+fn removing_the_previewed_track_falls_back_to_song_mode() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok("track.create", create(A));
+    let sha = rig.tone("tone.wav", 48_000, 4_800);
+    rig.ok(
+        "audioClip.place",
+        json!({"clipId": CLIP, "trackId": A, "assetSha256": sha, "startSample": 0,
+               "offsetSamples": 0, "lengthSamples": 4_800}),
+    );
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 4}),
+    );
+    rig.ok(
+        "transport.setPlayMode",
+        json!({"mode": "pattern", "patternId": BEAT, "trackId": KEYS}),
+    );
+    assert!(
+        rig.fake.borrow().tracks[&format!("xyn-{A}")]
+            .clips
+            .is_empty()
+    );
+
+    rig.ok("track.remove", json!({"trackId": KEYS}));
+    assert_eq!(rig.model()["playMode"], json!({"mode": "song"}));
+    // The playlist is back in the engine.
+    assert_eq!(rig.fake.borrow().tracks[&format!("xyn-{A}")].clips.len(), 1);
+    // Undo brings the track back, but the mode stays song until the user picks a pattern.
+    rig.ok("project.undo", json!({}));
+    assert_eq!(rig.model()["playMode"], json!({"mode": "song"}));
+    assert_eq!(rig.fake.borrow().tracks[&format!("xyn-{A}")].clips.len(), 1);
+}
+
+#[test]
+fn opening_a_project_without_the_previewed_pattern_plays_its_playlist() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", create(A));
+    let sha = rig.tone("tone.wav", 48_000, 4_800);
+    rig.ok(
+        "audioClip.place",
+        json!({"clipId": CLIP, "trackId": A, "assetSha256": sha, "startSample": 0,
+               "offsetSamples": 0, "lengthSamples": 4_800}),
+    );
+    rig.ok("project.save", json!({"path": "other.json"}));
+    rig.ok("project.new", json!({}));
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 4}),
+    );
+    rig.ok(
+        "transport.setPlayMode",
+        json!({"mode": "pattern", "patternId": BEAT, "trackId": KEYS}),
+    );
+    rig.ok("project.open", json!({"path": "other.json"}));
+    assert_eq!(rig.model()["playMode"], json!({"mode": "song"}));
+    assert_eq!(rig.fake.borrow().tracks[&format!("xyn-{A}")].clips.len(), 1);
+}
+
+#[test]
+fn switching_modes_reports_the_playhead_at_the_top() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 4}),
+    );
+    rig.ok("transport.seek", json!({"tick": 3840}));
+    rig.ok(
+        "transport.setPlayMode",
+        json!({"mode": "pattern", "patternId": BEAT, "trackId": KEYS}),
+    );
+    assert_eq!(rig.model()["transport"]["positionTicks"], 0);
+}
+
+#[test]
+fn an_instrument_sound_inside_a_bundle_is_refused_not_misread() {
+    let root = scratch();
+    let sha = write_tone(&root.join("kick.wav"), 48_000, 480);
+    let fake: Shared = Rc::new(RefCell::new(Fake::default()));
+    let mut adapter = Adapter::new(fake.clone(), &root);
+    let snapshot = |path: &str, root_relative: bool| {
+        json!({
+            "tracks": {
+                DEFAULT_MASTER_ID: master_track(),
+                KEYS: {"kind": "instrument", "name": "Keys", "armed": false, "gainDb": 0.0,
+                       "effects": {}, "effectChain": [],
+                       "sampler": {"zones": [{"sha256": sha}]}},
+            },
+            "assets": {&sha: {"path": path, "rootRelative": root_relative,
+                              "sampleRate": 48000, "frames": 480}},
+            "audioClips": {},
+            "tempoMap": TempoMap::default(),
+        })
+    };
+    // A bundle path: the plug-in would be handed a file under the store root instead.
+    let err = adapter
+        .restore_project(&snapshot(&format!("assets/{sha}"), false))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unsupported, "{err:?}");
+    assert!(err.message.contains("bundle"), "{}", err.message);
+    assert!(fake.borrow_mut().take_calls().is_empty());
+    // A legacy plain project whose file under the root has the sound's bytes plays.
+    adapter
+        .restore_project(&snapshot("kick.wav", false))
+        .unwrap();
+    assert!(
+        fake.borrow().tracks[&format!("xyn-{KEYS}")]
+            .instrument
+            .is_some()
+    );
+}
+
+#[test]
+fn a_bundle_with_a_saved_sound_reopens_and_plays_the_copy_inside_it() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    let kick = rig.tone("kick.wav", 48_000, 4_800);
+    rig.ok(
+        "instrument.setSample",
+        json!({"trackId": KEYS, "asset": kick}),
+    );
+    rig.ok("project.saveAs", json!({"path": "Song.xyn"}));
+    rig.ok("project.new", json!({}));
+    rig.ok("project.open", json!({"path": "Song.xyn"}));
+    let state: Value = serde_json::from_slice(
+        rig.fake.borrow().tracks[&format!("xyn-{KEYS}")]
+            .instrument
+            .as_ref()
+            .unwrap(),
+    )
+    .unwrap();
+    let path = std::path::PathBuf::from(state["zones"][0]["asset"].as_str().unwrap());
+    assert_eq!(path, rig.root.join("Song.xyn").join("assets").join(&kick));
+    // An edit after the open still reads the bundle's copy.
+    rig.ok(
+        "instrument.set",
+        json!({"trackId": KEYS, "sampler": {"zones": [{"sha256": kick, "root_key": 40}]}}),
+    );
+    let state: Value = serde_json::from_slice(
+        rig.fake.borrow().tracks[&format!("xyn-{KEYS}")]
+            .instrument
+            .as_ref()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["zones"][0]["asset"], json!(path));
 }

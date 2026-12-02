@@ -23,19 +23,48 @@ use std::{
 };
 
 use serde_json::Value;
-use xyn_control::{EngineControl, FinishedTake, WaveEncoding};
+use xyn_control::{EngineControl, FinishedTake, PlacedPattern, ProjectContext, WaveEncoding};
 use xyn_protocol::{
-    Command, Error, ErrorCode, Tempo, TransportCommand, TransportMode, TransportState,
+    Command, Error, ErrorCode, PlayMode, Tempo, TransportCommand, TransportMode, TransportState,
 };
 
 use crate::{
-    backend::{Backend, BackendError, ClipLoad, MASTER_OUTPUT, RecordedTake},
+    backend::{Backend, BackendError, ClipKind, ClipLoad, MASTER_OUTPUT, RecordedTake},
     source::Sources,
-    state::{Context, Mirror, TrackKind, TrackState, error},
+    state::{Context, Mirror, TrackKind, TrackState, error, midi_clip, midi_path, unsupported},
 };
 
-/// What the engine holds now, plus the engine's own clip order per track (it removes clips by
-/// index, so the adapter must know each clip's position).
+/// The only rate Maolan 0.4.29's plug-in host activates plug-ins at.
+const SAMPLER_RATE: u32 = 48_000;
+
+/// The engine clip ID of the pattern that pattern mode loops.
+const PREVIEW_CLIP: &str = "pattern-mode";
+
+/// The pattern `mode` plays, cut from `project` as a clip at tick 0 (the model's own rules,
+/// through `placed_patterns`). `None` when song mode, or when the pattern is gone.
+fn preview_of(mode: &PlayMode, project: &Value) -> Option<PlacedPattern> {
+    let PlayMode::Pattern {
+        pattern_id,
+        track_id,
+    } = mode
+    else {
+        return None;
+    };
+    let snapshot = serde_json::json!({
+        "patterns": project.get("patterns").cloned().unwrap_or_else(|| serde_json::json!({})),
+        "clips": {PREVIEW_CLIP: {"trackId": track_id, "patternId": pattern_id, "startTick": 0}},
+    });
+    xyn_control::placed_patterns(&snapshot).ok()?.pop()
+}
+
+/// The folder a bundle's asset paths are relative to, when the project is a bundle.
+fn bundle_root_of(context: &ProjectContext) -> Option<PathBuf> {
+    context.bundle.then(|| context.asset_root.clone()).flatten()
+}
+
+/// What the engine holds now, plus the engine's own clip order per track and clip kind (it
+/// removes clips by index among the track's clips of one kind, so the adapter must know each
+/// clip's position).
 #[derive(Debug, Clone)]
 struct Live {
     mirror: Mirror,
@@ -44,6 +73,9 @@ struct Live {
     /// monitor mode and the arm (`TrackState::hears_input`), but kept as the engine's own
     /// state, because the two fields change in separate requests.
     monitoring: BTreeSet<String>,
+    midi_order: BTreeMap<String, Vec<String>>,
+    /// The loop range the engine holds, in samples.
+    loop_samples: Option<(u64, u64)>,
 }
 
 impl Live {
@@ -52,8 +84,42 @@ impl Live {
             mirror: Mirror::fresh(),
             order: BTreeMap::new(),
             monitoring: BTreeSet::new(),
+            midi_order: BTreeMap::new(),
+            loop_samples: None,
         }
     }
+
+    fn forget_track(&mut self, id: &str) {
+        self.mirror.tracks.remove(id);
+        self.mirror.clips.retain(|_, clip| clip.track_id != id);
+        self.mirror.midi_clips.retain(|_, clip| clip.track_id != id);
+        self.order.remove(id);
+        self.midi_order.remove(id);
+        self.monitoring.remove(id);
+    }
+}
+
+/// Edits whose engine effect depends on the model's own rules (what a pattern clip plays, a
+/// cloned track's contents, an instrument's sound): the adapter takes the project after them.
+fn needs_project(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::PatternSetSteps(_)
+            | Command::PatternSetNotes(_)
+            | Command::PatternDuplicate(_)
+            | Command::NoteAdd(_)
+            | Command::NoteRemove(_)
+            | Command::NoteMove(_)
+            | Command::NoteResize(_)
+            | Command::NoteSetVelocity(_)
+            | Command::NoteQuantize(_)
+            | Command::NoteTranspose(_)
+            | Command::NoteDuplicate(_)
+            | Command::ClipPlace(_)
+            | Command::InstrumentSet(_)
+            | Command::InstrumentSetSample(_)
+            | Command::TrackClone(_)
+    )
 }
 
 /// Where finished takes go, under the project store root. The daemon's startup salvage looks
@@ -65,7 +131,18 @@ pub const TAKES_DIR: &str = "takes";
 pub struct Adapter<B> {
     backend: B,
     asset_root: PathBuf,
+    /// The open project bundle's folder, which its assets' paths are relative to; `None` for a
+    /// plain project (`ProjectContext`).
+    bundle_root: Option<PathBuf>,
+    /// Where pattern clips are written as MIDI files for the engine to read.
+    midi_dir: PathBuf,
     live: Live,
+    /// What the project asks the engine to hold in song mode. In pattern mode the engine holds
+    /// [`Adapter::shape`] of it instead.
+    song: Mirror,
+    play_mode: PlayMode,
+    /// The pattern that pattern mode loops, from the last project the adapter saw.
+    preview: Option<PlacedPattern>,
     transport: TransportState,
     /// Why the engine state became unknown, if it did.
     failed: Option<String>,
@@ -97,15 +174,27 @@ impl<B: Backend> Adapter<B> {
     /// Wrap a backend whose engine is fresh: no tracks, master at 0 dB. `asset_root` is the
     /// project store root that registered asset paths are relative to.
     pub fn new(backend: B, asset_root: impl Into<PathBuf>) -> Self {
+        let asset_root = asset_root.into();
         Self {
             backend,
-            asset_root: asset_root.into(),
+            midi_dir: asset_root.join(".xyn-daemon").join("midi"),
+            asset_root,
+            bundle_root: None,
             live: Live::fresh(),
+            song: Mirror::fresh(),
+            play_mode: PlayMode::Song,
+            preview: None,
             transport: TransportState::default(),
             failed: None,
             sources: Sources::default(),
             finished: Vec::new(),
         }
+    }
+
+    /// Write pattern clips' MIDI files here instead (the engine reads them by path).
+    pub fn with_midi_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.midi_dir = dir.into();
+        self
     }
 
     pub fn backend(&self) -> &B {
@@ -139,28 +228,92 @@ impl<B: Backend> Adapter<B> {
         engine_error(err)
     }
 
-    /// Validate edits and compute the state the engine should reach. O(commands × lookups).
-    fn plan(&self, commands: &[Command]) -> Result<Mirror, (usize, Error)> {
-        let cx = Context {
+    fn context(&self) -> Context<'_> {
+        Context {
             asset_root: &self.asset_root,
+            bundle_root: self.bundle_root.as_deref(),
             sample_rate: self.backend.device().sample_rate_hz,
             sources: &self.sources,
-        };
-        let mut target = self.live.mirror.clone();
+        }
+    }
+
+    /// Validate edits and compute the state the engine should reach. O(commands × lookups).
+    fn plan(&self, commands: &[Command]) -> Result<Mirror, (usize, Error)> {
+        let cx = self.context();
+        let mut target = self.song.clone();
         for (index, command) in commands.iter().enumerate() {
             target.apply(command, &cx).map_err(|err| (index, err))?;
         }
         Ok(target)
     }
 
+    /// Maolan only loads a plug-in or its state between process cycles, and refuses while the
+    /// transport plays. Refuse a sound change then, before anything moves. Maolan 0.4.29's
+    /// plug-in host also activates every CLAP at 48 kHz whatever the device runs at, so the
+    /// sampler would play at the wrong pitch on another rate: refuse it there too.
+    fn check_sound_change(&self, target: &Mirror) -> Result<(), Error> {
+        let rate = self.sample_rate();
+        if rate != SAMPLER_RATE && target.tracks.values().any(|track| track.sampler.is_some()) {
+            return Err(unsupported(&format!(
+                "an instrument's sound on a {rate} Hz device (Maolan's plug-in host runs plug-ins at 48 kHz)"
+            )));
+        }
+        if self.transport.mode != TransportMode::Playing {
+            return Ok(());
+        }
+        let changes = target.tracks.iter().any(|(id, wanted)| {
+            let live = self.live.mirror.tracks.get(id);
+            wanted.sampler.is_some()
+                && live
+                    .is_none_or(|live| live.sampler != wanted.sampler || live.kind != wanted.kind)
+                || live.is_some_and(|live| live.sampler.is_some() && live.sampler != wanted.sampler)
+        });
+        if changes {
+            return Err(error(
+                ErrorCode::RtBusy,
+                "stop playback to change an instrument's sound (Maolan loads plug-ins only while stopped)",
+            ));
+        }
+        Ok(())
+    }
+
     /// Move the engine to `target`; on a refusal, move it back. O(tracks + clips) requests in
     /// the worst case, each one confirmed before the next.
-    fn move_to(&mut self, target: &Mirror) -> Result<(), Error> {
+    /// What the engine holds for `song` in the current play mode. Pattern mode keeps the
+    /// tracks, levels and sounds, and replaces the playlist with the previewed pattern at tick 0
+    /// on its instrument track, looped over the pattern. O(pattern events).
+    fn shape(&self, song: &Mirror) -> Result<Mirror, Error> {
+        let PlayMode::Pattern { track_id, .. } = &self.play_mode else {
+            return Ok(song.clone());
+        };
+        let mut engine = song.clone();
+        engine.clips.clear();
+        engine.patterns.clear();
+        engine.midi_clips.clear();
+        engine.loop_ticks = None;
+        let on_instrument = song
+            .tracks
+            .get(track_id)
+            .is_some_and(|track| track.kind == TrackKind::Instrument);
+        if let Some(preview) = self.preview.as_ref().filter(|_| on_instrument) {
+            let clip = midi_clip(preview, &song.tempo_map, self.sample_rate())?;
+            engine.loop_ticks = Some((0, preview.length_ticks));
+            engine.patterns.insert(PREVIEW_CLIP.into(), preview.clone());
+            engine.midi_clips.insert(PREVIEW_CLIP.into(), clip);
+        }
+        Ok(engine)
+    }
+
+    /// Move the engine to what `song` sounds like in the current play mode; on success it is
+    /// the new song state.
+    /// When the edit took the previewed instrument track away, falls back to song mode, as
+    /// the session does; unchanged on failure.
+    fn move_to(&mut self, song: &Mirror) -> Result<(), Error> {
         if self.transport.mode == TransportMode::Recording {
             // Maolan writes a take only at the stop, to its track: a track that goes first
             // takes its take with it.
             let recording_goes = self.live.mirror.tracks.iter().any(|(id, track)| {
-                track.armed && !target.tracks.get(id).is_some_and(|wanted| wanted.armed)
+                track.armed && !song.tracks.get(id).is_some_and(|wanted| wanted.armed)
             });
             if recording_goes {
                 return Err(error(
@@ -170,13 +323,37 @@ impl<B: Backend> Adapter<B> {
                 ));
             }
         }
+        let before = self.play_mode.clone();
+        if let PlayMode::Pattern { track_id, .. } = &self.play_mode
+            && !song
+                .tracks
+                .get(track_id)
+                .is_some_and(|track| track.kind == TrackKind::Instrument)
+        {
+            self.play_mode = PlayMode::Song;
+        }
+        let moved = self
+            .shape(song)
+            .and_then(|target| self.move_engine(&target));
+        if let Err(err) = moved {
+            self.play_mode = before;
+            return Err(err);
+        }
+        self.song = song.clone();
+        Ok(())
+    }
+
+    fn move_engine(&mut self, target: &Mirror) -> Result<(), Error> {
         let before = self.live.mirror.clone();
         if let Err(err) = self.open_input_for(target) {
             self.recover(&err, &before)?;
             return Err(engine_error(&err));
         }
         match self.reconcile(target) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.prune_midi();
+                Ok(())
+            }
             Err(err) if err.leaves_state_unknown() => {
                 self.recover(&err, &before)?;
                 Err(recovered_error(&err))
@@ -194,27 +371,21 @@ impl<B: Backend> Adapter<B> {
     /// Send only the differences. `self.live` records each request as soon as it is confirmed,
     /// so a failure part-way leaves an exact record to roll back from.
     fn reconcile(&mut self, target: &Mirror) -> Result<(), BackendError> {
-        let live_audio: Vec<String> = self
+        let live_tracks: Vec<(String, TrackKind)> = self
             .live
             .mirror
             .tracks
             .iter()
-            .filter(|(_, track)| track.kind == TrackKind::Audio)
-            .map(|(id, _)| id.clone())
+            .filter(|(_, track)| track.is_engine_track())
+            .map(|(id, track)| (id.clone(), track.kind))
             .collect();
 
-        // Tracks that go, with their clips.
-        for id in &live_audio {
-            if target.tracks.get(id).map(|track| track.kind) != Some(TrackKind::Audio) {
+        // Tracks that go or change kind, with their clips and instrument.
+        for (id, kind) in &live_tracks {
+            if target.tracks.get(id).map(|track| track.kind) != Some(*kind) {
                 self.backend
                     .remove_track(&self.live.mirror.engine_name(id))?;
-                self.live.mirror.tracks.remove(id);
-                self.live
-                    .mirror
-                    .clips
-                    .retain(|_, clip| &clip.track_id != id);
-                self.live.order.remove(id);
-                self.live.monitoring.remove(id);
+                self.live.forget_track(id);
             }
         }
         // Only now: the target's master can carry the ID of an audio track that just went
@@ -222,46 +393,16 @@ impl<B: Backend> Adapter<B> {
         self.adopt_master(target);
 
         // Clips that go or change, last index first so earlier indices stay valid.
-        let tracks: Vec<String> = self.live.order.keys().cloned().collect();
-        for track in tracks {
-            let name = self.live.mirror.engine_name(&track);
-            let mut index = self.live.order[&track].len();
-            while index > 0 {
-                index -= 1;
-                let id = self.live.order[&track][index].clone();
-                if !self.clip_matches(&id, target) {
-                    self.backend.remove_clip(&name, index)?;
-                    self.live
-                        .order
-                        .get_mut(&track)
-                        .expect("track order")
-                        .remove(index);
-                    self.live.mirror.clips.remove(&id);
-                }
-            }
-        }
+        self.remove_stale_clips(target, ClipKind::Audio)?;
+        self.remove_stale_clips(target, ClipKind::Midi)?;
 
         // Tracks that come, then field changes on every track (new ones start at defaults).
         for (id, wanted) in &target.tracks {
-            if wanted.kind == TrackKind::Audio && !self.live.mirror.tracks.contains_key(id) {
-                let name = self.live.mirror.engine_name(id);
-                self.backend.add_track(&name)?;
-                self.live
-                    .mirror
-                    .tracks
-                    .insert(id.clone(), TrackState::new(TrackKind::Audio));
-                self.live.order.insert(id.clone(), Vec::new());
-                if let Err(err) = self.backend.route_to_output(&name) {
-                    // An unrouted track is unusable; take it out again before reporting.
-                    if !err.leaves_state_unknown() {
-                        self.backend.remove_track(&name)?;
-                        self.live.mirror.tracks.remove(id);
-                        self.live.order.remove(id);
-                    }
-                    return Err(err);
-                }
+            if wanted.is_engine_track() && !self.live.mirror.tracks.contains_key(id) {
+                self.add_track(id, wanted.kind)?;
             }
             self.set_fields(id, wanted)?;
+            self.sync_instrument(id, wanted, target)?;
         }
 
         // Clips that come, appended in the engine's order.
@@ -279,13 +420,157 @@ impl<B: Backend> Adapter<B> {
                 self.live.mirror.clips.insert(id.clone(), clip);
             }
         }
+        for id in target.midi_clips.keys() {
+            if !self.live.mirror.midi_clips.contains_key(id) {
+                let clip = target.midi_clips[id].clone();
+                self.write_midi(&clip.sha256, &clip.bytes)?;
+                let load = target.midi_load(id, &self.midi_dir);
+                let name = self.live.mirror.engine_name(&clip.track_id);
+                self.backend.add_clip(&name, &load)?;
+                self.live
+                    .midi_order
+                    .get_mut(&clip.track_id)
+                    .expect("pattern clip on a live instrument track")
+                    .push(id.clone());
+                self.live.mirror.midi_clips.insert(id.clone(), clip);
+            }
+        }
 
-        // No engine state: assets are only paths until a clip uses them, and the tempo map only
-        // converts ticks to samples for seeking.
+        let wanted_loop = target.loop_samples(self.sample_rate());
+        if self.live.loop_samples != wanted_loop {
+            self.backend.set_loop(wanted_loop)?;
+            self.live.loop_samples = wanted_loop;
+        }
+
+        // No engine state of their own: assets are only paths until a clip uses them, the tempo
+        // map converts ticks to samples, and patterns play through `midi_clips`.
         self.live.mirror.assets = target.assets.clone();
         self.live.mirror.tempo_map = target.tempo_map.clone();
+        self.live.mirror.patterns = target.patterns.clone();
+        self.live.mirror.loop_ticks = target.loop_ticks;
         debug_assert_eq!(&self.live.mirror, target);
         Ok(())
+    }
+
+    fn add_track(&mut self, id: &str, kind: TrackKind) -> Result<(), BackendError> {
+        let name = self.live.mirror.engine_name(id);
+        match kind {
+            TrackKind::Instrument => self.backend.add_instrument_track(&name)?,
+            _ => self.backend.add_track(&name)?,
+        }
+        self.live
+            .mirror
+            .tracks
+            .insert(id.to_owned(), TrackState::new(kind));
+        self.live.order.insert(id.to_owned(), Vec::new());
+        self.live.midi_order.insert(id.to_owned(), Vec::new());
+        if let Err(err) = self.backend.route_to_output(&name) {
+            // An unrouted track is unusable; take it out again before reporting.
+            if !err.leaves_state_unknown() {
+                self.backend.remove_track(&name)?;
+                self.live.forget_track(id);
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn remove_stale_clips(&mut self, target: &Mirror, kind: ClipKind) -> Result<(), BackendError> {
+        let tracks: Vec<String> = self.order_of(kind).keys().cloned().collect();
+        for track in tracks {
+            let name = self.live.mirror.engine_name(&track);
+            let mut index = self.order_of(kind)[&track].len();
+            while index > 0 {
+                index -= 1;
+                let id = self.order_of(kind)[&track][index].clone();
+                let keep = match kind {
+                    ClipKind::Audio => self.clip_matches(&id, target),
+                    ClipKind::Midi => {
+                        self.live.mirror.midi_clips.get(&id) == target.midi_clips.get(&id)
+                    }
+                };
+                if !keep {
+                    self.backend.remove_clip(&name, kind, index)?;
+                    let order = match kind {
+                        ClipKind::Audio => &mut self.live.order,
+                        ClipKind::Midi => &mut self.live.midi_order,
+                    };
+                    order.get_mut(&track).expect("track order").remove(index);
+                    self.live.mirror.clips.remove(&id);
+                    self.live.mirror.midi_clips.remove(&id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn order_of(&self, kind: ClipKind) -> &BTreeMap<String, Vec<String>> {
+        match kind {
+            ClipKind::Audio => &self.live.order,
+            ClipKind::Midi => &self.live.midi_order,
+        }
+    }
+
+    /// Unload the old sound, then load the new one. The plug-in reads its zone files at load,
+    /// so a changed sound is a reload even when only one zone moved.
+    fn sync_instrument(
+        &mut self,
+        id: &str,
+        wanted: &TrackState,
+        target: &Mirror,
+    ) -> Result<(), BackendError> {
+        if self.live.mirror.tracks[id].sampler == wanted.sampler {
+            return Ok(());
+        }
+        let name = self.live.mirror.engine_name(id);
+        if self.live.mirror.tracks[id].sampler.is_some() {
+            self.backend.unload_instrument(&name)?;
+            self.live_track(id).sampler = None;
+        }
+        if let Some(sampler) = &wanted.sampler {
+            let state = target.instrument_state(sampler);
+            self.backend.load_instrument(&name, &state)?;
+            self.live_track(id).sampler = Some(sampler.clone());
+        }
+        Ok(())
+    }
+
+    /// Delete generated MIDI files the engine no longer plays. They are derived from the
+    /// project and written again when needed. Best effort: a file left behind costs only disk.
+    fn prune_midi(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.midi_dir) else {
+            return;
+        };
+        let held: std::collections::BTreeSet<String> = self
+            .live
+            .mirror
+            .midi_clips
+            .values()
+            .map(|clip| format!("{}.mid", clip.sha256))
+            .collect();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".mid") && !held.contains(&name) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    /// Write a pattern clip's MIDI file once; its name is its hash, so an existing file already
+    /// holds these bytes. Through a temporary file and a rename, so the engine never reads a
+    /// partial file.
+    fn write_midi(&self, sha256: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        let path = midi_path(&self.midi_dir, sha256);
+        if path.is_file() {
+            return Ok(());
+        }
+        let io = |err: std::io::Error| {
+            BackendError::Rejected(format!("cannot write {}: {err}", path.display()))
+        };
+        std::fs::create_dir_all(&self.midi_dir).map_err(io)?;
+        let partial = self.midi_dir.join(format!(".{sha256}.mid.partial"));
+        std::fs::write(&partial, bytes).map_err(io)?;
+        std::fs::rename(&partial, &path).map_err(io)
     }
 
     /// The master is the engine's hardware output, which always exists. Carry its live state
@@ -430,11 +715,36 @@ impl<B: Backend> Adapter<B> {
         self.backend.want_input(false);
         self.backend.restart().map_err(|err| self.fail(&err))?;
         self.live = Live::fresh();
+        self.song = Mirror::fresh();
         // A fresh engine starts at its initial tempo, stopped at zero, like a new adapter.
         self.transport = TransportState::default();
         self.failed = None;
         tracing::info!("engine restarted");
         Ok(())
+    }
+
+    fn move_to_project(&mut self, project: &Value) -> Result<(), Error> {
+        self.ready()?;
+        let target = Mirror::from_snapshot(project, &self.context())?;
+        self.check_sound_change(&target)?;
+        self.move_with_preview(&target, project)
+    }
+
+    /// `move_to`, with the pattern-mode preview taken from `project`; unchanged on failure.
+    /// A project without the previewed pattern falls back to song mode.
+    fn move_with_preview(&mut self, song: &Mirror, project: &Value) -> Result<(), Error> {
+        let before = (self.play_mode.clone(), self.preview.clone());
+        if let PlayMode::Pattern { pattern_id, .. } = &self.play_mode
+            && project
+                .get("patterns")
+                .and_then(|patterns| patterns.get(pattern_id))
+                .is_none()
+        {
+            self.play_mode = PlayMode::Song;
+        }
+        self.preview = preview_of(&self.play_mode, project);
+        self.move_to(song)
+            .inspect_err(|_| (self.play_mode, self.preview) = before)
     }
 
     fn sample_rate(&self) -> u32 {
@@ -458,7 +768,8 @@ impl<B: Backend> Adapter<B> {
                 continue;
             };
             // Engine clips are the adapter's, in order, then this take.
-            self.backend.remove_clip(&take.track, order.len())?;
+            self.backend
+                .remove_clip(&take.track, ClipKind::Audio, order.len())?;
             match publish_take(&take.path, &self.asset_root.join(TAKES_DIR)) {
                 Ok(path) => self.finished.push(FinishedTake {
                     track_id: id,
@@ -492,6 +803,7 @@ impl<B: Backend> EngineControl for Adapter<B> {
         let target = self
             .plan(std::slice::from_ref(command))
             .map_err(|(_, err)| err)?;
+        self.check_sound_change(&target)?;
         self.move_to(&target)
     }
 
@@ -500,7 +812,27 @@ impl<B: Backend> EngineControl for Adapter<B> {
         let target = self
             .plan(commands)
             .map_err(|(index, err)| (Some(index), err))?;
+        self.check_sound_change(&target)
+            .map_err(|err| (None, err))?;
         self.move_to(&target).map_err(|err| (None, err))
+    }
+
+    fn wants_project(&self, commands: &[Command]) -> bool {
+        commands.iter().any(needs_project)
+    }
+
+    /// The project after the edit is the target, so pattern clips play exactly what the
+    /// model places (`xyn_control::placed_patterns`). O(project size).
+    fn apply_with_project(&mut self, _command: &Command, project: &Value) -> Result<(), Error> {
+        self.move_to_project(project)
+    }
+
+    fn apply_transaction_with_project(
+        &mut self,
+        _commands: &[Command],
+        project: &Value,
+    ) -> Result<(), (Option<usize>, Error)> {
+        self.move_to_project(project).map_err(|err| (None, err))
     }
 
     fn transport(&mut self, command: TransportCommand) -> Result<TransportState, Error> {
@@ -606,18 +938,56 @@ impl<B: Backend> EngineControl for Adapter<B> {
     }
 
     fn restore_project(&mut self, snapshot: &Value) -> Result<(), Error> {
-        let target = Mirror::from_snapshot(
-            snapshot,
-            &Context {
-                asset_root: &self.asset_root,
-                sample_rate: self.sample_rate(),
-                sources: &self.sources,
-            },
-        )?;
+        let target = Mirror::from_snapshot(snapshot, &self.context())?;
         if self.failed.is_some() {
             self.restart()?;
+        } else {
+            self.check_sound_change(&target)?;
         }
-        self.move_to(&target)
+        self.move_with_preview(&target, snapshot)
+    }
+
+    /// Switch between the playlist and one looped pattern, and start from the top as FL Studio
+    /// does. On a refusal the mode, the engine and the position are unchanged.
+    fn set_play_mode(&mut self, mode: &PlayMode, project: &Value) -> Result<TransportState, Error> {
+        self.ready()?;
+        let song = Mirror::from_snapshot(project, &self.context())?;
+        let before = (self.play_mode.clone(), self.preview.clone());
+        self.play_mode = mode.clone();
+        if let Err(err) = self.move_with_preview(&song, project) {
+            (self.play_mode, self.preview) = before;
+            return Err(err);
+        }
+        // The switch stands even if the engine will not move the playhead.
+        match self.backend.seek(0) {
+            Ok(()) => self.transport.position_ticks = 0,
+            Err(err) if err.leaves_state_unknown() => return Err(self.fail(&err)),
+            Err(err) => tracing::warn!(%err, "play mode switched; playhead not moved"),
+        }
+        Ok(self.transport)
+    }
+
+    /// A bundle's assets live in its folder. The adapter keeps that folder for later edits; on
+    /// a refusal it keeps the old one with the old graph.
+    fn restore_project_with_context(
+        &mut self,
+        snapshot: &Value,
+        context: &ProjectContext,
+        _opening: bool,
+    ) -> Result<(), Error> {
+        let bundle_root = bundle_root_of(context);
+        let before = std::mem::replace(&mut self.bundle_root, bundle_root);
+        self.restore_project(snapshot)
+            .inspect_err(|_| self.bundle_root = before)
+    }
+
+    fn project_context_changed(&mut self, context: &ProjectContext) {
+        self.bundle_root = bundle_root_of(context);
+    }
+
+    /// The adapter loads the Xyn Sampler itself (`MaolanBackend::load_instrument`).
+    fn has_plugin_descriptor(&self, plugin_id: &str) -> bool {
+        plugin_id == crate::state::XYN_SAMPLER_PLUGIN_ID
     }
 
     fn session_sample_rate(&self) -> u32 {
@@ -700,6 +1070,23 @@ impl<B: Backend> Adapter<B> {
                     clips
                         .iter()
                         .map(|id| self.live.mirror.clip_load(id))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// Pattern clip loads in engine order per engine track name.
+    pub fn midi_clip_order(&self) -> BTreeMap<String, Vec<ClipLoad>> {
+        self.live
+            .midi_order
+            .iter()
+            .map(|(track, clips)| {
+                (
+                    self.live.mirror.engine_name(track),
+                    clips
+                        .iter()
+                        .map(|id| self.live.mirror.midi_load(id, &self.midi_dir))
                         .collect(),
                 )
             })

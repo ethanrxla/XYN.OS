@@ -403,6 +403,19 @@ pub fn action(route: &str) -> Option<Action<'_>> {
                 "bar": {"type": "integer", "minimum": 0, "maximum": u32::MAX / (4 * crate::TICKS_PER_BEAT)}}),
             json!(["clipId", "patternId", "trackId"]),
         ),
+        "instrument.set" => (
+            "Set or clear an instrument track's sampler (null clears)",
+            json!({"trackId": id, "sampler": {"oneOf": [{"type": "null"}, {
+                "type": "object", "additionalProperties": false, "required": ["zones"],
+                "properties": {"zones": {"type": "array", "minItems": 1,
+                    "maxItems": crate::MAX_INSTRUMENT_ZONES, "items": instrument_zone()}}}]}}),
+            json!(["trackId", "sampler"]),
+        ),
+        "instrument.setSample" => (
+            "Play one registered sample on every key of an instrument track",
+            json!({"trackId": id, "asset": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}),
+            json!(["trackId", "asset"]),
+        ),
         "transport.play" => ("Start playback", json!({}), json!([])),
         "transport.stop" => ("Stop playback or recording", json!({}), json!([])),
         "transport.record" => ("Start recording on armed tracks", json!({}), json!([])),
@@ -415,6 +428,11 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             "Set transport tempo in BPM",
             json!({"bpm":{"type":"number","minimum":MIN_TEMPO_BPM,"maximum":MAX_TEMPO_BPM}}),
             json!(["bpm"]),
+        ),
+        "transport.setPlayMode" => (
+            "Play the song (playlist) or loop one pattern on one instrument track, as FL Studio's pattern/song switch",
+            json!({"mode": {"enum": ["song", "pattern"]}, "patternId": id, "trackId": id}),
+            json!(["mode"]),
         ),
         "project.open" => (
             "Open and recover a project from the configured root",
@@ -578,6 +596,12 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             editable.iter().filter(|field| field["required"][0] != "gainDb").collect::<Vec<_>>() }});
         schema["anyOf"] = json!(editable);
     }
+    if route == "transport.setPlayMode" {
+        schema["if"] = json!({"properties":{"mode":{"const":"pattern"}}});
+        schema["then"] = json!({"required":["patternId","trackId"]});
+        schema["else"] =
+            json!({"not":{"anyOf":[{"required":["patternId"]},{"required":["trackId"]}]}});
+    }
     if route == "pattern.notesInRange" {
         schema["dependentRequired"] = json!({"cursor":["expectedRevision"]});
     }
@@ -611,6 +635,34 @@ pub fn action(route: &str) -> Option<Action<'_>> {
         arguments: schema,
         scope,
     })
+}
+
+/// The Xyn Sampler plug-in's zone state (`xyn-plugin-wrap`), naming its sound by a registered
+/// hash. Advanced objects (effects, modulation, filter) are checked by the plug-in at load.
+fn instrument_zone() -> Value {
+    let key = json!({"type": "integer", "minimum": 0, "maximum": 127});
+    let range = json!({"type": "array", "items": key, "minItems": 2, "maxItems": 2});
+    let frames = json!({"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2});
+    let ms = json!({"type": "integer", "minimum": 0});
+    let tension = json!({"type": "number"});
+    json!({"type": "object", "additionalProperties": false, "required": ["sha256"], "properties": {
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "root_key": key, "keys": range, "velocities": range,
+        "gain": {"type": "number", "minimum": 0}, "pan": {"type": "number", "minimum": -1, "maximum": 1},
+        "coarse_semitones": {"type": "integer", "minimum": -48, "maximum": 48},
+        "fine_cents": {"type": "number", "minimum": -100, "maximum": 100},
+        "trim": frames, "loop_points": frames, "reverse": {"type": "boolean"},
+        "gated": {"type": "boolean"},
+        "choke_group": {"type": "integer", "minimum": 0, "maximum": 255},
+        "envelope": {"type": "object", "additionalProperties": false,
+            "required": ["attack_ms", "hold_ms", "decay_ms", "sustain", "release_ms"], "properties": {
+            "delay_ms": ms, "attack_ms": ms, "hold_ms": ms, "decay_ms": ms, "release_ms": ms,
+            "sustain": {"type": "number", "minimum": 0, "maximum": 1},
+            "attack_tension": tension, "decay_tension": tension, "release_tension": tension}},
+        "start_offset": {"type": "number", "minimum": 0, "maximum": 1},
+        "ping_pong": {"type": "boolean"},
+        "declick": {"enum": ["generic", "transient", "smooth", "off"]},
+        "effects": {"type": "object"}, "modulation": {"type": "object"}, "filter": {"type": "object"}}})
 }
 
 fn fade_schema() -> Value {
@@ -952,4 +1004,18 @@ fn audio_clip_remove_schema_and_wire_require_only_the_clip_id() {
     );
     assert!(decode(json!({})).is_err());
     assert!(decode(json!({"clipId":id,"trackId":id})).is_err());
+}
+
+#[test]
+fn set_play_mode_schema_ties_the_ids_to_pattern_mode() {
+    let schema = action("transport.setPlayMode").unwrap().arguments;
+    assert_eq!(
+        schema["if"],
+        json!({"properties":{"mode":{"const":"pattern"}}})
+    );
+    assert_eq!(schema["then"]["required"], json!(["patternId", "trackId"]));
+    assert_eq!(
+        schema["else"],
+        json!({"not":{"anyOf":[{"required":["patternId"]},{"required":["trackId"]}]}})
+    );
 }

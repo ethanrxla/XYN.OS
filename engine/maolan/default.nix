@@ -28,6 +28,7 @@ let
         ../../crates/xyn-daemon
         ../../crates/xyn-media
         ../../crates/xyn-meter
+        ../../crates/xyn-midi-file
         ../../crates/xyn-midi-sched
         ../../crates/xyn-model
         ../../crates/xyn-plugin-lab

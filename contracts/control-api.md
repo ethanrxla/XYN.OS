@@ -209,12 +209,16 @@ All timeline positions are integer ticks at 960 ticks per quarter note. A step i
 | `pattern.setSteps` | `patternId`, `steps`. Replaces the velocities and sets the pattern length to the array length (1–256). Velocity 0 is a rest, 1–127 is a hit. Changes that would truncate notes or overlap clips are rejected. |
 | `pattern.setNotes` | `patternId`, `notes` (up to 64). Each note has `startTick`, positive `lengthTicks`, MIDI `pitch` (0–127) and `velocity` (1–127). Notes must fit within the pattern. Different pitches may overlap. |
 | `clip.place` | `clipId`, `trackId`, `patternId`, and exactly one of `startTick` or zero-based `bar`. Clips cannot overlap on one track. Adjacent clips are allowed. |
+| `instrument.set` | `trackId`, `sampler` (`null` clears). Replaces an instrument track's whole Xyn Sampler definition: `zones`, 1–128, in priority order. A zone is the Xyn Sampler plug-in's own state zone (`crates/xyn-plugin-wrap/src/state.rs`, snake_case), except that it names its sound by `sha256` (a registered asset hash) and has no `asset` path. Fields: `sha256`, and optional `root_key` (default 60), inclusive `keys` (default `[0,127]`) and `velocities` (default `[1,127]`), `gain` (linear), `pan` (-1–1), `coarse_semitones` (±48), `fine_cents` (±100), `trim` and `loop_points` (half-open source frames; loops need `gated`), `reverse`, `gated` (default false: one-shot), `choke_group`, `envelope` (`attack_ms`, `hold_ms`, `decay_ms`, `sustain` 0–1, `release_ms` required; `delay_ms` and the three `*_tension` optional), `start_offset` (0–1), `ping_pong`, `declick` (`generic`, `transient`, `smooth`, `off`), and the objects `effects`, `modulation` and `filter`, which the plug-in validates when the engine loads it. Until the sampler plug-in that reads them ships (#127), the Maolan adapter refuses `start_offset`, `ping_pong`, `declick`, `effects`, `modulation`, `filter` and envelope delay or tension with `Unsupported`, as the export does. `NotFound` for an unknown track or unregistered asset, `Unsupported` for a non-instrument track or one whose `pluginId` is not `org.xynos.sampler`. One undo step. |
+| `instrument.setSample` | `trackId`, `asset`. Shortcut for `instrument.set` with one gated zone over the whole sample (`{"sha256": asset, "gated": true}`). XynScript: `instrument.setSample(track, "hash")`. |
 
-Snapshots and checkpoints contain `patterns` and `clips` maps keyed by ID. Clips store canonical `startTick` and refer to the pattern's current length. These edits can be used in a transaction and undone. Removing a track removes its clips while retaining the shared patterns. Playback is outside this model-only change.
+Snapshots and checkpoints contain `patterns` and `clips` maps keyed by ID, and an instrument track's definition as `tracks.<id>.sampler` (schema 15). Clips store canonical `startTick` and refer to the pattern's current length. These edits can be used in a transaction and undone. Removing a track removes its clips while retaining the shared patterns. The Maolan engine adapter plays pattern clips on instrument tracks through the track's Xyn Sampler, and plays the enabled `loop`.
 
 ### Transport
 
 `transport.play`, `transport.stop` and `transport.record` take empty arguments. Record requires at least one armed track. `transport.seek` takes an integer `tick` from 0 through 4294967295 at 960 PPQ. `transport.setTempo` takes a finite `bpm` from 20 through 400, inclusive.
+
+`transport.setPlayMode` is FL Studio's pattern/song switch. `{"mode":"song"}` plays the playlist. `{"mode":"pattern","patternId","trackId"}` loops that pattern from tick 0 on that instrument track, over the pattern's length, ignoring the playlist and the loop region. Pattern edits are heard at once; other edits keep the mode. The switch moves the playhead to 0, and the response's transport event reports the engine's acknowledged position. When an edit, undo, restore or open removes the pattern or the instrument track, both the session and the engine fall back to song mode and a transport event reports `playMode` song. `NotFound` for an unknown pattern or track, `InvalidArgument` for a track that is not an instrument track; an engine without pattern mode answers `Unsupported`. The mode is outside undo and the saved project, and `project.get` and transport events report it as `playMode`.
 
 `EngineControl::transport` returns the acknowledged `mode`, `positionTicks` and `bpm`. The response and `project.get` expose the state the engine actually applied, including a potentially adjusted seek position. Until the first acknowledgment, `project.get` reports `transport: null`. This is the last acknowledged position, not a live playhead feed. A refusal preserves the previous state and revision. Successful actions advance the revision once and use normal request ID receipts. Transport is outside undo/redo, transactions and project checkpoints. The adapter's graph restore must preserve transport and may refuse a graph replacement it cannot safely perform. Engine implementation and audio capture are outside the mock preview.
 
@@ -788,8 +792,13 @@ loop. `tailUntilSilent` uses the renderer's bounded tail. `sampleRate`
 defaults to 48000 and also accepts 44100 and 96000. Clips with a different
 source rate are refused. The plan preserves source ranges, matching fade
 anchors, gains, mute, bus sends and tempo. For an instrument track with
-pattern clips, give its registered sample hash in `samplerAssets`, keyed
-by track ID. This creates one gated zone at MIDI key 60. Step velocities
+pattern clips, the render plays the track's saved sampler (`instrument.set`).
+`samplerAssets` (track ID to registered sample hash) overrides it for one
+render with one gated zone at MIDI key 60. Pattern clips on an instrument
+track with neither are refused and name `instrument.set`. A zone using a
+field only the plug-in plays (`start_offset`, `ping_pong`, `declick`,
+`effects`, `modulation`, `filter`, an envelope delay or tension) is
+refused as `Unsupported` rather than rendered differently. Step velocities
 trigger that key and note clips retain pitch, velocity and trimmed ticks.
 Offline rendering requires an explicit `bypassPlugins: true` if inserts
 exist. A missing mapping or unsupported audio behavior returns a typed
@@ -939,14 +948,15 @@ inventory remains a fallback.
 #### Engine project context and plug-in resolution
 
 EngineControl::restore_project_with_context receives the validated
-graph and ProjectContext { asset_root, bundle }. The absolute asset_root
-is the host's project root when storage supplies it. Bundle-local paths
-in the engine payload carry the bundle's relative prefix, so all assets
-resolve against that base. Project reads and checkpoints preserve their
-original paths. The opening argument distinguishes project switches and
-restart from history restore. project_context_changed reports attachment
-by a successful save. project.saveAs leaves the attachment unchanged.
-Default restore hooks delegate to existing adapter methods.
+graph and ProjectContext. Its asset_root is the bundle directory for a
+bundle and the host project root otherwise. For an asset marked
+rootRelative, use project_root, the absolute base of the host store.
+Project paths keep their existing form in both engine and view snapshots.
+The opening argument distinguishes project switches and restart from
+history restore. project_context_changed reports a successful save that
+attaches the current graph. project.saveAs leaves the attachment
+unchanged. Default hooks delegate to existing adapters with their
+original snapshot paths.
 
 With an installed registry, fx.add and instrument track.create with
 pluginId resolve before applying. Unknown UIDs return NOT_FOUND. A UID

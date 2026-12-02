@@ -42,8 +42,11 @@ const PAGE_STRING_BYTES: usize = 4096;
 /// Host-selected location for the asset paths in a restored model.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProjectContext {
+    /// Base for asset paths that are relative to the attached project.
     pub asset_root: Option<PathBuf>,
     pub bundle: bool,
+    /// Base for assets marked rootRelative in the snapshot.
+    pub project_root: Option<PathBuf>,
 }
 
 /// Engine adapter called exclusively on the control thread.
@@ -86,6 +89,47 @@ pub trait EngineControl {
     /// An error guarantees that the command had no effect and cannot apply later. Use the
     /// bounded SPSC handoff in `crate::rt` for work that needs the audio callback.
     fn apply(&mut self, command: &Command) -> Result<(), Error>;
+
+    /// Whether this adapter needs the whole project as it will be after `commands` to apply
+    /// them (for example to derive a pattern clip's notes from the model, rather than
+    /// re-implementing note edits). Then the session calls `apply_with_project` or
+    /// `apply_transaction_with_project` instead, at the cost of one project snapshot.
+    fn wants_project(&self, _commands: &[Command]) -> bool {
+        false
+    }
+
+    /// `apply`, with `project` the engine snapshot (as for `restore_project`) of the project
+    /// after the edit. Same contract as `apply`.
+    fn apply_with_project(&mut self, command: &Command, _project: &Value) -> Result<(), Error> {
+        self.apply(command)
+    }
+
+    /// `apply_transaction`, with the snapshot of the project after all the edits.
+    fn apply_transaction_with_project(
+        &mut self,
+        commands: &[Command],
+        _project: &Value,
+    ) -> Result<(), (Option<usize>, Error)> {
+        self.apply_transaction(commands)
+    }
+
+    /// FL Studio's pattern/song switch. Song plays the playlist; pattern loops one pattern from
+    /// tick 0 on one instrument track, ignoring the playlist and the loop region, until the
+    /// mode changes back. `project` is the engine snapshot of the current project; later edits
+    /// keep arriving as usual, and the engine keeps the mode across them and across restores.
+    /// Returns the transport state after the switch (the engine starts from the top, as FL
+    /// Studio does, when it can move the playhead). The default refuses, so an engine that
+    /// cannot play a pattern says so.
+    fn set_play_mode(
+        &mut self,
+        _mode: &xyn_protocol::PlayMode,
+        _project: &Value,
+    ) -> Result<TransportState, Error> {
+        Err(error(
+            ErrorCode::Unsupported,
+            "this engine has no pattern mode",
+        ))
+    }
 
     /// Apply all staged edits atomically. On failure the engine is unchanged.
     /// A failed edit is reported with its zero-based command index.
@@ -213,6 +257,8 @@ pub struct Session<E> {
     revision: u64,
     history: History,
     transport: Option<TransportState>,
+    /// FL Studio's pattern/song switch; outside undo and the saved project.
+    play_mode: xyn_protocol::PlayMode,
     receipts: VecDeque<(Request, Response)>,
     events: Events,
     launches: launch::LaunchSchedule,
@@ -240,6 +286,7 @@ impl<E: EngineControl> Session<E> {
             revision: 0,
             history: History::default(),
             transport: None,
+            play_mode: xyn_protocol::PlayMode::Song,
             receipts: VecDeque::new(),
             events: Events::default(),
             launches: launch::LaunchSchedule::default(),
@@ -436,13 +483,18 @@ impl<E: EngineControl> Session<E> {
             return self.failed(request.request_id, err);
         }
         let response = match self.execute(&request, &command) {
-            Ok(result) => Response {
-                request_id: request.request_id.clone(),
-                revision: self.revision,
-                status: Status::Applied,
-                result,
-                error: None,
-            },
+            Ok(result) => {
+                if !is_query {
+                    self.settle_play_mode();
+                }
+                Response {
+                    request_id: request.request_id.clone(),
+                    revision: self.revision,
+                    status: Status::Applied,
+                    result,
+                    error: None,
+                }
+            }
             Err(err) => self.failed(request.request_id.clone(), err),
         };
         if !is_query {
@@ -675,6 +727,7 @@ impl<E: EngineControl> Session<E> {
             snapshot["projectPath"] =
                 serde_json::json!(self.attached_project().map(|(path, _)| path));
             snapshot["transport"] = serde_json::json!(self.transport);
+            snapshot["playMode"] = serde_json::json!(self.play_mode);
             snapshot["engineStatus"] = self.engine_status_payload();
             let encoded = serde_json::to_string(&snapshot)
                 .map_err(|err| error(ErrorCode::IoError, err.to_string()))?;
@@ -755,7 +808,7 @@ impl<E: EngineControl> Session<E> {
                 Self::save_project,
             )?;
             if changes_attachment {
-                let context = self.project_context(self.bundle_origin.is_some());
+                let context = self.project_context(self.bundle_origin.as_deref());
                 self.engine.project_context_changed(&context);
             }
             self.events.publish(
@@ -778,7 +831,7 @@ impl<E: EngineControl> Session<E> {
         if matches!(command, Command::ProjectNew(_)) {
             let project = Project::default();
             let payload = project_payload(&project)?;
-            let context = self.project_context(false);
+            let context = self.project_context(None);
             self.call_engine(|engine| {
                 engine.restore_project_with_context(&payload, &context, true)
             })?;
@@ -798,6 +851,22 @@ impl<E: EngineControl> Session<E> {
         }
         if let Command::SessionCapture(args) = command {
             return self.capture(args, next);
+        }
+        if let Command::TransportSetPlayMode(mode) = command {
+            if let xyn_protocol::PlayMode::Pattern {
+                pattern_id,
+                track_id,
+            } = mode
+            {
+                self.project.check_pattern_preview(pattern_id, track_id)?;
+            }
+            let payload = bundle::engine_payload(&self.project)?;
+            let acknowledged = self.call_engine(|engine| engine.set_play_mode(mode, &payload))?;
+            self.transport = Some(acknowledged);
+            self.play_mode = mode.clone();
+            self.revision = next;
+            self.publish_transport(next);
+            return Ok(Some(serde_json::json!(mode)));
         }
         let transport = match command {
             Command::TransportSeek(args) => match (args.tick, &args.marker_id) {
@@ -844,9 +913,9 @@ impl<E: EngineControl> Session<E> {
                 .target(undo)
                 .ok_or_else(|| error(ErrorCode::NotFound, "history is empty"))?;
             checkpoint::check_history_size(target)?;
-            let payload = bundle::engine_payload(target, self.bundle_origin.as_deref())?;
+            let payload = bundle::engine_payload(target)?;
             let locations = self.restore_plugin_locations(target);
-            let context = self.project_context(self.bundle_origin.is_some());
+            let context = self.project_context(self.bundle_origin.as_deref());
             let edit = if undo {
                 Edit::Undo {
                     project: target,
@@ -892,11 +961,19 @@ impl<E: EngineControl> Session<E> {
         checkpoint::check_history_size(&staged)?;
         let (record, delta) = self.prepare_commands(next, std::slice::from_ref(command))?;
         let location = self.plugin_location_for(command)?;
+        let after = if self.engine.wants_project(std::slice::from_ref(command)) {
+            Some(bundle::engine_payload(&staged)?)
+        } else {
+            None
+        };
         self.call_engine(|engine| {
             if let Some(location) = &location {
                 engine.resolve_plugin(location);
             }
-            engine.apply(command)
+            match &after {
+                Some(project) => engine.apply_with_project(command, project),
+                None => engine.apply(command),
+            }
         })?;
         let changed = staged.transport_metadata_changed(&self.project);
         self.commit_edit(
@@ -921,7 +998,7 @@ impl<E: EngineControl> Session<E> {
     ) -> Result<Option<Value>, Error> {
         let (staged, commands) = self.stage_transaction(request, transaction, None)?;
         let (record, delta) = self.prepare_commands(next, &commands)?;
-        self.apply_engine_transaction(&commands)?;
+        self.apply_engine_transaction(&commands, &staged)?;
         let changed = staged.transport_metadata_changed(&self.project);
         self.commit_edit(staged, None, &commands);
         let outcome = self.finish_journal(next, record);
@@ -930,6 +1007,24 @@ impl<E: EngineControl> Session<E> {
             self.publish_transport(next);
         }
         Ok(outcome)
+    }
+
+    /// Pattern mode plays its pattern on its instrument track. When an edit, undo, restore or
+    /// open takes either away, fall back to song mode (the engine does the same as it applies
+    /// the change) and say so. O(log patterns + log tracks).
+    fn settle_play_mode(&mut self) {
+        if let xyn_protocol::PlayMode::Pattern {
+            pattern_id,
+            track_id,
+        } = &self.play_mode
+            && self
+                .project
+                .check_pattern_preview(pattern_id, track_id)
+                .is_err()
+        {
+            self.play_mode = xyn_protocol::PlayMode::Song;
+            self.publish_transport(self.revision);
+        }
     }
 
     /// Publish the latest acknowledged mode and the committed timeline metadata.
@@ -946,6 +1041,7 @@ impl<E: EngineControl> Session<E> {
             .transport
             .map_or_else(|| serde_json::json!({}), |state| serde_json::json!(state));
         payload["loop"] = serde_json::json!(self.project.loop_region());
+        payload["playMode"] = serde_json::json!(self.play_mode);
         payload["nextMarker"] = serde_json::json!(self.project.next_marker(self.session_tick()));
         if let Some(session) = session {
             payload["session"] = session;
@@ -984,9 +1080,9 @@ impl<E: EngineControl> Session<E> {
                 );
                 session.mark_missing(&mut recovered.project);
                 let origin = active.files.is_bundle().then_some(active.path.as_str());
-                let payload = bundle::engine_payload(&recovered.project, origin)?;
+                let payload = bundle::engine_payload(&recovered.project)?;
                 let locations = session.restore_plugin_locations(&recovered.project);
-                let context = session.project_context(origin.is_some());
+                let context = session.project_context(origin);
                 let offline = match session.call_engine(|engine| {
                     plugins::restore_with_plugins(engine, &payload, &context, &locations, true)
                 }) {

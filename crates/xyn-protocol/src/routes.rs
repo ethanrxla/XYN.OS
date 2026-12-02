@@ -1,6 +1,6 @@
 use crate::{
     AssetRegister, AudioClipFade, AudioClipPlace, AudioClipRemove, AudioClipSplit, AudioClipTrim,
-    AutomationClear, AutomationSetPoints, Capability, Error, ErrorCode, RenderCancel,
+    AutomationClear, AutomationSetPoints, Capability, Error, ErrorCode, PlayMode, RenderCancel,
     RenderRequest, Request, Restrict, Subscribe, TempoMapSet, TransportCommand, TransportSeek,
     TransportSetTempo,
 };
@@ -8,6 +8,7 @@ use crate::{
     BackToArrangement, LaunchScene, LaunchSlot, SceneCreate, SceneRemove, SceneRename,
     SceneReorder, SessionCapture, SessionGet, SlotClear, SlotSet, StopAll, StopTrack,
 };
+use crate::{InstrumentSet, InstrumentSetSample};
 use crate::{LibraryPage, PatchDestinations, PluginScan, RecallQuery, RecallSave};
 use crate::{LoopRegion, Marker, MarkerMove, MarkerRemove, MarkerRename, MeterEdit};
 use crate::{
@@ -132,6 +133,8 @@ routes! {
     PatternDuplicate(PatternDuplicate) => "pattern.duplicate": Edit,
     NotesInRange(NotesInRange) => "pattern.notesInRange": Read,
     ClipPlace(ClipPlace) => "clip.place": Edit,
+    InstrumentSet(InstrumentSet) => "instrument.set": Edit,
+    InstrumentSetSample(InstrumentSetSample) => "instrument.setSample": Edit,
     AssetRegister(AssetRegister) => "asset.register": Edit,
     SceneCreate(SceneCreate) => "scene.create": Edit,
     SceneRemove(SceneRemove) => "scene.remove": Edit,
@@ -166,6 +169,7 @@ routes! {
     TransportRecord(Empty) => "transport.record": Transport,
     TransportSeek(TransportSeek) => "transport.seek": Transport,
     TransportSetTempo(TransportSetTempo) => "transport.setTempo": Transport,
+    TransportSetPlayMode(PlayMode) => "transport.setPlayMode": Transport,
 }
 
 impl Command {
@@ -202,6 +206,8 @@ impl Command {
                 | Self::NoteDuplicate(_)
                 | Self::PatternDuplicate(_)
                 | Self::ClipPlace(_)
+                | Self::InstrumentSet(_)
+                | Self::InstrumentSetSample(_)
                 | Self::SceneCreate(_)
                 | Self::SceneRemove(_)
                 | Self::SceneRename(_)

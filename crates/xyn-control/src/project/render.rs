@@ -3,7 +3,10 @@ use std::ops::Range;
 
 use serde_json::{Value, json};
 use xyn_model::GainDb;
-use xyn_protocol::{AutomationTarget, Error, ErrorCode, RenderRange, RenderRequest, SendTap};
+use xyn_protocol::{
+    AutomationTarget, Error, ErrorCode, InstrumentZone, RenderRange, RenderRequest,
+    SamplerDefinition, SendTap,
+};
 use xyn_render::{
     Clip, Fade, FadeCurve, Instrument, MidiEvent, RenderPlan, Send, Tap, TempoMeter, TempoPoint,
     Track,
@@ -218,6 +221,26 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
                 format!("track {id}: sampler asset {hash} is not registered"),
             ));
         }
+    }
+    for id in project.tracks.keys() {
+        // A saved sound nothing plays stays out of the render, so its samples are not needed.
+        let plays = request.sampler_assets.contains_key(id)
+            || project.clips.values().any(|clip| &clip.track_id == id);
+        let Some(sound) = sampler(project, request, id).filter(|_| plays) else {
+            continue;
+        };
+        if let Some(field) = sound
+            .zones
+            .iter()
+            .find_map(InstrumentZone::plugin_only_field)
+        {
+            return Err(unsupported(
+                id,
+                &format!(
+                    "the sampler field `{field}` (the live engine plays it; the export does not yet)"
+                ),
+            ));
+        }
         if !tracks[id.as_str()].clips.is_empty() {
             return Err(unsupported(id, "sampler and audio clips on the same track"));
         }
@@ -231,68 +254,43 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
         plan.instruments.insert(id.clone(), instrument);
     }
     let mut event_count = 0;
-    for clip in project.clips.values() {
+    for (id, clip) in &project.clips {
         let Some(instrument) = plan.instruments.get_mut(&clip.track_id) else {
             return Err(unsupported(
                 &clip.track_id,
-                "pattern clips without an explicit samplerAssets source",
+                "pattern clips before the instrument's sound is set (instrument.set)",
             ));
         };
-        let pattern = &project.patterns[&clip.pattern_id];
-        let length = clip
-            .length_ticks
-            .unwrap_or(project.pattern_ticks(&clip.pattern_id)? - clip.offset_ticks);
-        let end = clip.offset_ticks + length;
-        plan.length_frames =
-            plan.length_frames
-                .max(tick_frame(project, clip.start_tick + length, rate)?);
-        let steps = pattern
-            .steps
-            .iter()
-            .enumerate()
-            .filter(|(_, velocity)| **velocity != 0)
-            .map(|(index, &velocity)| {
-                let duration = xyn_protocol::TICKS_PER_BEAT / 4;
-                (index as u32 * duration, duration, 0, 60, velocity)
-            });
-        for (start, duration, channel, key, velocity) in
-            steps.chain(pattern.notes.iter().map(|note| {
-                (
-                    note.start_tick,
-                    note.length_ticks,
-                    1,
-                    note.pitch,
-                    note.velocity,
-                )
-            }))
-        {
-            let first = start.max(clip.offset_ticks);
-            let last = (start + duration).min(end);
-            if first >= last {
-                continue;
-            }
-            if event_count == MAX_INSTRUMENT_EVENTS {
-                return Err(error(
-                    ErrorCode::ResourceLimit,
-                    "too many offline sampler events",
-                ));
-            }
-            event_count += 2;
-            instrument.events.extend([
-                MidiEvent {
-                    tick: u64::from(clip.start_tick + (first - clip.offset_ticks)),
-                    message: Message::NoteOn {
-                        channel,
-                        key,
-                        velocity,
-                    },
-                },
-                MidiEvent {
-                    tick: u64::from(clip.start_tick + (last - clip.offset_ticks)),
-                    message: Message::NoteOff { channel, key },
-                },
-            ]);
+        let placed = placed_pattern(project, id)?;
+        plan.length_frames = plan.length_frames.max(tick_frame(
+            project,
+            clip.start_tick + placed.length_ticks,
+            rate,
+        )?);
+        if event_count + placed.events.len() > MAX_INSTRUMENT_EVENTS {
+            return Err(error(
+                ErrorCode::ResourceLimit,
+                "too many offline sampler events",
+            ));
         }
+        event_count += placed.events.len();
+        instrument
+            .events
+            .extend(placed.events.iter().map(|event| MidiEvent {
+                tick: u64::from(placed.start_tick + event.tick),
+                message: if event.velocity == 0 {
+                    Message::NoteOff {
+                        channel: event.channel,
+                        key: event.key,
+                    }
+                } else {
+                    Message::NoteOn {
+                        channel: event.channel,
+                        key: event.key,
+                        velocity: event.velocity,
+                    }
+                },
+            }));
     }
     for instrument in plan.instruments.values_mut() {
         instrument
@@ -361,7 +359,20 @@ pub(crate) fn file_plan(
         .tracks
         .iter()
         .flat_map(|track| track.clips.iter().map(|clip| clip.source.as_str()))
-        .chain(request.sampler_assets.values().map(String::as_str))
+        .chain(plan.instruments.keys().flat_map(|id| {
+            sampler(project, request, id)
+                .expect("planned instrument has a sound")
+                .zones
+                .into_iter()
+                .map(|zone| {
+                    project
+                        .assets
+                        .get_key_value(&zone.sha256)
+                        .expect("registered")
+                        .0
+                        .as_str()
+                })
+        }))
         .collect();
     let assets = ids
         .iter()
@@ -389,10 +400,13 @@ pub(crate) fn file_plan(
                 Message::NoteOff { channel, key } => json!({"kind":"noteOff","tick":event.tick,"channel":channel,"key":key}),
                 _ => unreachable!("plan only generates note messages"),
             }).collect();
-            channel["instrument"] = json!({
-                "zones":[{"source":request.sampler_assets[&track.id],"rootKey":60,"mode":"gated"}],
-                "events":events
-            });
+            let zones: Vec<_> = sampler(project, request, &track.id)
+                .expect("planned instrument has a sound")
+                .zones
+                .iter()
+                .map(zone_json)
+                .collect();
+            channel["instrument"] = json!({"zones":zones,"events":events});
         }
         channel
     }).collect::<Vec<_>>();
@@ -417,6 +431,165 @@ pub(crate) fn file_plan(
         frames: plan.length_frames,
         rate: plan.sample_rate,
     })
+}
+
+/// The sound of an instrument track for this render: the request's `samplerAssets` override
+/// (one whole-range zone, as exports did before instruments were saved), else the project's own
+/// definition. O(log tracks).
+fn sampler(project: &Project, request: &RenderRequest, track: &str) -> Option<SamplerDefinition> {
+    if let Some(hash) = request.sampler_assets.get(track) {
+        return Some(SamplerDefinition {
+            zones: vec![InstrumentZone::whole(hash.clone())],
+        });
+    }
+    project.instrument(track).cloned()
+}
+
+/// The export document's zone (camelCase, `source` for the hash, the mode spelled out) from
+/// the model's plug-in-shaped zone. Callers refuse plug-in-only fields first.
+fn zone_json(zone: &InstrumentZone) -> Value {
+    let mut value = json!({
+        "source": zone.sha256,
+        "mode": if zone.gated { "gated" } else { "oneShot" },
+    });
+    let object = value.as_object_mut().expect("zone object");
+    let mut put = |key: &str, field: Option<Value>| {
+        if let Some(field) = field {
+            object.insert(key.into(), field);
+        }
+    };
+    put("rootKey", zone.root_key.map(Value::from));
+    put("keyRange", zone.keys.map(|range| json!(range)));
+    put("velocityRange", zone.velocities.map(|range| json!(range)));
+    put("gain", zone.gain.map(Value::from));
+    put("pan", zone.pan.map(Value::from));
+    put("coarseSemitones", zone.coarse_semitones.map(Value::from));
+    put("fineCents", zone.fine_cents.map(Value::from));
+    put("trim", zone.trim.map(|range| json!(range)));
+    put("reverse", zone.reverse.then_some(Value::Bool(true)));
+    put("loopPoints", zone.loop_points.map(|range| json!(range)));
+    put("chokeGroup", zone.choke_group.map(Value::from));
+    put(
+        "envelope",
+        zone.envelope.map(|env| {
+            json!({"attackMs": env.attack_ms, "holdMs": env.hold_ms, "decayMs": env.decay_ms,
+                "sustain": env.sustain, "releaseMs": env.release_ms})
+        }),
+    );
+    value
+}
+
+/// One note message of a placed pattern clip. `tick` counts from the clip's start on the
+/// timeline; `velocity` 0 is a note-off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatternEvent {
+    pub tick: u32,
+    pub channel: u8,
+    pub key: u8,
+    pub velocity: u8,
+}
+
+/// A pattern clip as its instrument hears it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacedPattern {
+    pub clip_id: String,
+    pub track_id: String,
+    pub start_tick: u32,
+    pub length_ticks: u32,
+    /// Ordered by tick, note-offs before note-ons at the same tick.
+    pub events: Vec<PatternEvent>,
+}
+
+/// The single source of a pattern clip's note events, for the export and the live engine:
+/// steps are key 60 on channel 0, a 16th each; piano-roll notes are on channel 1; both are cut
+/// to the clip's offset and length. O(steps + notes log notes).
+pub(crate) fn placed_pattern(project: &Project, clip_id: &str) -> Result<PlacedPattern, Error> {
+    let clip = &project.clips[clip_id];
+    let pattern = &project.patterns[&clip.pattern_id];
+    let length = match clip.length_ticks {
+        Some(length) => length,
+        None => project.pattern_ticks(&clip.pattern_id)? - clip.offset_ticks,
+    };
+    let end = clip.offset_ticks + length;
+    let duration = xyn_protocol::TICKS_PER_BEAT / 4;
+    let steps = pattern
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, velocity)| **velocity != 0)
+        .map(|(index, &velocity)| (index as u32 * duration, duration, 0, 60, velocity));
+    let notes = pattern.notes.iter().map(|note| {
+        (
+            note.start_tick,
+            note.length_ticks,
+            1,
+            note.pitch,
+            note.velocity,
+        )
+    });
+    let mut events = Vec::new();
+    for (start, duration, channel, key, velocity) in steps.chain(notes) {
+        let first = start.max(clip.offset_ticks);
+        let last = (start + duration).min(end);
+        if first >= last {
+            continue;
+        }
+        events.push(PatternEvent {
+            tick: first - clip.offset_ticks,
+            channel,
+            key,
+            velocity,
+        });
+        events.push(PatternEvent {
+            tick: last - clip.offset_ticks,
+            channel,
+            key,
+            velocity: 0,
+        });
+    }
+    events.sort_by_key(|event| (event.tick, event.velocity != 0));
+    Ok(PlacedPattern {
+        clip_id: clip_id.to_owned(),
+        track_id: clip.track_id.clone(),
+        start_tick: clip.start_tick,
+        length_ticks: length,
+        events,
+    })
+}
+
+/// Every placed pattern clip of an engine snapshot (the value `EngineControl::restore_project`
+/// and `apply_with_project` receive), with its notes exactly as the export plays them.
+/// O(clips × (steps + notes log notes)).
+pub fn placed_patterns(snapshot: &Value) -> Result<Vec<PlacedPattern>, Error> {
+    let field = |name: &str| snapshot.get(name).cloned().unwrap_or_else(|| json!({}));
+    let project = Project {
+        patterns: serde_json::from_value(field("patterns")).map_err(|err| {
+            error(
+                ErrorCode::InvalidArgument,
+                format!("snapshot patterns: {err}"),
+            )
+        })?,
+        clips: serde_json::from_value(field("clips"))
+            .map_err(|err| error(ErrorCode::InvalidArgument, format!("snapshot clips: {err}")))?,
+        ..Project::default()
+    };
+    if let Some(clip) = project
+        .clips
+        .values()
+        .find(|clip| !project.patterns.contains_key(&clip.pattern_id))
+    {
+        return Err(error(
+            ErrorCode::InvalidArgument,
+            format!("snapshot clip plays unknown pattern {}", clip.pattern_id),
+        ));
+    }
+    project
+        .clips
+        .keys()
+        .map(|id| placed_pattern(&project, id))
+        .collect()
 }
 
 fn track_json(track: &Track) -> Value {
@@ -539,5 +712,97 @@ mod tests {
             assert_eq!(err.code, ErrorCode::Unsupported);
             assert!(err.message.contains("on the master"), "{}", err.message);
         }
+    }
+
+    fn apply_all(project: &mut Project, edits: Vec<(&str, Value)>) {
+        for (route, args) in edits {
+            let cmd =
+                Command::decode(&tool_request(route.into(), route.into(), args, None)).unwrap();
+            project.apply(&cmd).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_saved_sound_renders_exactly_like_the_old_override() {
+        let mut project = Project::default();
+        let id = "00000000-0000-4000-8000-000000000001";
+        let pattern = "00000000-0000-4000-8000-000000000002";
+        let hash = "b".repeat(64);
+        apply_all(
+            &mut project,
+            vec![
+                (
+                    "track.create",
+                    json!({"trackId":id,"name":"Drums","kind":"instrument"}),
+                ),
+                (
+                    "asset.register",
+                    json!({"sha256":hash,"path":"kick.wav","frames":4800,"sampleRate":48000}),
+                ),
+                (
+                    "pattern.create",
+                    json!({"patternId":pattern,"name":"Beat","lengthSteps":16}),
+                ),
+                (
+                    "pattern.setSteps",
+                    json!({"patternId":pattern,"steps":[100,0,0,0,90,0,0,0,100,0,0,0,90,0,0,0]}),
+                ),
+                (
+                    "clip.place",
+                    json!({"patternId":pattern,"trackId":id,"clipId":"00000000-0000-4000-8000-000000000003","startTick":0,"offsetTicks":240,"lengthTicks":3000}),
+                ),
+            ],
+        );
+        let song: RenderRequest = serde_json::from_value(json!({"path":"Mix"})).unwrap();
+        let refused = render_plan(&project, &song).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unsupported);
+        assert!(
+            refused.message.contains("instrument.set"),
+            "{}",
+            refused.message
+        );
+        assert!(!refused.message.contains("samplerAssets"));
+
+        let overridden: RenderRequest =
+            serde_json::from_value(json!({"path":"Mix","samplerAssets":{id:hash}})).unwrap();
+        let before = file_plan(&project, &overridden, None).unwrap();
+        apply_all(
+            &mut project,
+            vec![("instrument.setSample", json!({"trackId":id,"asset":hash}))],
+        );
+        let after = file_plan(&project, &song, None).unwrap();
+        // The worker renders the document alone, so the same document is the same audio. Its
+        // zone leaves the ranges to `SamplerZone::new`, as the old one-zone document did.
+        assert_eq!(before.document, after.document);
+        let zone = &after.document["tracks"][0]["instrument"]["zones"][0];
+        assert_eq!(zone, &json!({"source":hash,"mode":"gated"}));
+        let defaults = xyn_sampler::SamplerZone::new(
+            std::sync::Arc::from([0.0_f32; 2]),
+            xyn_sampler::Channels::Mono,
+            48_000,
+        );
+        assert_eq!((defaults.keys, defaults.velocities), (0..=127, 1..=127));
+        assert_eq!(before.assets.len(), after.assets.len());
+
+        // The override still wins over the model's definition.
+        apply_all(
+            &mut project,
+            vec![(
+                "instrument.set",
+                json!({"trackId":id,"sampler":{"zones":[{"sha256":hash,"root_key":48}]}}),
+            )],
+        );
+        let model = file_plan(&project, &song, None).unwrap();
+        assert_eq!(
+            model.document["tracks"][0]["instrument"]["zones"][0]["rootKey"],
+            48
+        );
+        // A zone without `gated` is one-shot, as in the plug-in.
+        assert_eq!(
+            model.document["tracks"][0]["instrument"]["zones"][0]["mode"],
+            "oneShot"
+        );
+        let wins = file_plan(&project, &overridden, None).unwrap();
+        assert_eq!(wins.document, before.document);
     }
 }

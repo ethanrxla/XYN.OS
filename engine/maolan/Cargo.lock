@@ -1824,6 +1824,7 @@ dependencies = [
  "tracing-subscriber",
  "xyn-control",
  "xyn-daemon",
+ "xyn-midi-file",
  "xyn-model",
  "xyn-protocol",
 ]
@@ -1844,6 +1845,13 @@ name = "xyn-meter"
 version = "0.0.0"
 dependencies = [
  "ebur128",
+]
+
+[[package]]
+name = "xyn-midi-file"
+version = "0.0.0"
+dependencies = [
+ "midly",
 ]
 
 [[package]]

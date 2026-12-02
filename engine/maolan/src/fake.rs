@@ -9,8 +9,8 @@ use std::{
 };
 
 use crate::backend::{
-    Backend, BackendError, BackendResult, ClipLoad, DeviceInfo, MASTER_OUTPUT, RecordedTake,
-    RecordingStop,
+    Backend, BackendError, BackendResult, ClipKind, ClipLoad, DeviceInfo, MASTER_OUTPUT,
+    RecordedTake, RecordingStop,
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -20,6 +20,10 @@ pub(crate) struct FakeTrack {
     pub(crate) armed: bool,
     pub(crate) monitoring: bool,
     pub(crate) clips: Vec<ClipLoad>,
+    /// An instrument track (MIDI in, no audio in).
+    pub(crate) instrument_track: bool,
+    /// The loaded instrument's state, on an instrument track.
+    pub(crate) instrument: Option<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -30,6 +34,7 @@ pub(crate) struct Fake {
     pub(crate) playing: bool,
     pub(crate) position: u64,
     pub(crate) tempo: f64,
+    pub(crate) loop_range: Option<(u64, u64)>,
     pub(crate) restarts: usize,
     pub(crate) calls: Vec<String>,
     /// Fail the first call whose log line starts with the prefix, without effect.
@@ -59,6 +64,7 @@ impl Default for Fake {
             playing: false,
             position: 0,
             tempo: 120.0,
+            loop_range: None,
             restarts: 0,
             calls: Vec::new(),
             fail: Vec::new(),
@@ -149,8 +155,20 @@ impl Backend for Shared {
     fn add_clip(&mut self, track: &str, clip: &ClipLoad) -> BackendResult<()> {
         self.borrow_mut().add_clip(track, clip)
     }
-    fn remove_clip(&mut self, track: &str, index: usize) -> BackendResult<()> {
-        self.borrow_mut().remove_clip(track, index)
+    fn add_instrument_track(&mut self, name: &str) -> BackendResult<()> {
+        self.borrow_mut().add_instrument_track(name)
+    }
+    fn load_instrument(&mut self, track: &str, state: &[u8]) -> BackendResult<()> {
+        self.borrow_mut().load_instrument(track, state)
+    }
+    fn unload_instrument(&mut self, track: &str) -> BackendResult<()> {
+        self.borrow_mut().unload_instrument(track)
+    }
+    fn set_loop(&mut self, range: Option<(u64, u64)>) -> BackendResult<()> {
+        self.borrow_mut().set_loop(range)
+    }
+    fn remove_clip(&mut self, track: &str, kind: ClipKind, index: usize) -> BackendResult<()> {
+        self.borrow_mut().remove_clip(track, kind, index)
     }
     fn play(&mut self) -> BackendResult<()> {
         self.borrow_mut().play()
@@ -286,6 +304,7 @@ impl Backend for Fake {
                 };
                 self.tracks.get_mut(&name).unwrap().clips.push(ClipLoad {
                     clip_id: format!("maolan-{}", self.takes),
+                    kind: ClipKind::Audio,
                     path,
                     start: take.start,
                     offset: 0,
@@ -302,16 +321,78 @@ impl Backend for Fake {
 
     fn add_clip(&mut self, track: &str, clip: &ClipLoad) -> BackendResult<()> {
         self.call(format!("add_clip {track} {}", clip.clip_id))?;
+        if (clip.kind == ClipKind::Midi) != self.track(track)?.instrument_track {
+            return Err(BackendError::Rejected(
+                "clip kind does not fit the track".into(),
+            ));
+        }
         self.track(track)?.clips.push(clip.clone());
         Ok(())
     }
 
-    fn remove_clip(&mut self, track: &str, index: usize) -> BackendResult<()> {
-        self.call(format!("remove_clip {track} {index}"))?;
+    fn remove_clip(&mut self, track: &str, kind: ClipKind, index: usize) -> BackendResult<()> {
+        let line = match kind {
+            ClipKind::Audio => format!("remove_clip {track} {index}"),
+            ClipKind::Midi => format!("remove_midi_clip {track} {index}"),
+        };
+        self.call(line)?;
         let clips = &mut self.track(track)?.clips;
-        if index < clips.len() {
-            clips.remove(index);
+        if let Some(at) = clips
+            .iter()
+            .enumerate()
+            .filter(|(_, clip)| clip.kind == kind)
+            .nth(index)
+            .map(|(at, _)| at)
+        {
+            clips.remove(at);
         }
+        Ok(())
+    }
+
+    fn add_instrument_track(&mut self, name: &str) -> BackendResult<()> {
+        self.call(format!("add_instrument_track {name}"))?;
+        if self.tracks.contains_key(name) {
+            return Err(BackendError::Rejected("duplicate".into()));
+        }
+        self.tracks.insert(
+            name.into(),
+            FakeTrack {
+                instrument_track: true,
+                ..FakeTrack::default()
+            },
+        );
+        Ok(())
+    }
+
+    fn load_instrument(&mut self, track: &str, state: &[u8]) -> BackendResult<()> {
+        self.call(format!("load_instrument {track}"))?;
+        if self.playing {
+            return Err(BackendError::Rejected(
+                "stop playback before loading CLAP plugins".into(),
+            ));
+        }
+        let held = self.track(track)?;
+        if !held.instrument_track || held.instrument.is_some() {
+            return Err(BackendError::Rejected(
+                "not an empty instrument track".into(),
+            ));
+        }
+        held.instrument = Some(state.to_vec());
+        Ok(())
+    }
+
+    fn unload_instrument(&mut self, track: &str) -> BackendResult<()> {
+        self.call(format!("unload_instrument {track}"))?;
+        self.track(track)?.instrument = None;
+        Ok(())
+    }
+
+    fn set_loop(&mut self, range: Option<(u64, u64)>) -> BackendResult<()> {
+        self.call(match range {
+            Some((start, end)) => format!("loop {start}..{end}"),
+            None => "loop off".into(),
+        })?;
+        self.loop_range = range;
         Ok(())
     }
 
@@ -352,6 +433,7 @@ impl Backend for Fake {
         self.record_enabled = false;
         self.position = 0;
         self.tempo = 120.0;
+        self.loop_range = None;
         self.restarts += 1;
         self.capture = self.input_wanted && self.input_available;
         Ok(())
