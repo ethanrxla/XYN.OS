@@ -57,6 +57,7 @@ use xyn_shell_core::roll::{Edit, Roll, Sheet as Notes, Tool};
 
 mod channel;
 mod editors;
+mod settings;
 
 /// The height of the scroll bar over the foot of the strips.
 const SCROLL: f32 = 6.0;
@@ -77,7 +78,10 @@ const POLL: Duration = Duration::from_millis(250);
 /// The mixer `main` opened, for the application to take when it starts.
 static OPENED: Mutex<Option<Mixer>> = Mutex::new(None);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Whether the shell is on the `xynd` user service's own socket, the service Settings' Apply restarts.
+static ON_SERVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[derive(Debug, Clone, PartialEq)]
 enum Message {
     /// A fader was taken hold of, at this position.
     Grabbed(usize, f32),
@@ -128,6 +132,8 @@ enum Message {
     OpenChannel(usize),
     /// Something done in the channel settings window.
     Channel(channel::Act),
+    /// Something in the Settings window.
+    Settings(settings::Message),
 }
 
 struct Shell {
@@ -166,6 +172,8 @@ struct Shell {
     hovered: Option<Over>,
     /// Which chord does which action: what the shell acts on and the hint line shows.
     keys: Keys,
+    /// The Settings window (F10).
+    settings: settings::Settings,
     /// What is shown over the mixer.
     pane: Pane,
     /// The channel rack and the row the piano roll edits, by its key so that it stays chosen across refreshes.
@@ -273,6 +281,11 @@ impl Shell {
             polled: Cell::new(Instant::now()),
             hovered: None,
             keys: Keys::xynos(),
+            settings: {
+                let mut settings = settings::Settings::default();
+                settings.managed = ON_SERVICE.load(std::sync::atomic::Ordering::Relaxed);
+                settings
+            },
             pane: Pane::default(),
             rack,
             focus: None,
@@ -313,6 +326,9 @@ impl Shell {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        if message == Message::Poll {
+            self.settings.tick();
+        }
         // What the session refuses stays as it was, and the bar says why (`Mixer::status`).
         let _ = match message {
             // The pointer moving changes nothing but the hint line, so the strips are not drawn again.
@@ -460,6 +476,13 @@ impl Shell {
                 });
                 Ok(())
             }
+            Message::Settings(message) => {
+                return match self.settings.update(message) {
+                    settings::Effect::None => Task::none(),
+                    settings::Effect::Task(task) => task.map(Message::Settings),
+                    settings::Effect::RestartEngine => self.update(Message::RestartEngine),
+                };
+            }
             Message::Undo => self.mixer.undo(),
             // On a failure the bar says why (`Mixer::status`), and the next poll tries again.
             Message::Poll => match self.mixer.refresh() {
@@ -531,6 +554,7 @@ impl Shell {
             action::NOTE_DELETE => Some(Message::Roll(Edit::RemoveSelected)),
             action::NOTE_UP => Some(Message::Roll(Edit::Transpose(1))),
             action::NOTE_DOWN => Some(Message::Roll(Edit::Transpose(-1))),
+            action::SETTINGS => Some(Message::Settings(settings::Message::Toggle)),
             _ => None,
         }
     }
@@ -688,14 +712,17 @@ impl Shell {
                 chrome::PLAYLIST,
             ));
         }
-        container(page)
+        let window: Element<'_, Message> = container(page)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_| container::Style {
                 background: Some(Background::Color(colour(Design::get().chassis))),
                 ..container::Style::default()
             })
-            .into()
+            .into();
+        // Settings (F10, or the AUDIO menu) floats over the page, under the menu row, whose hint line keeps naming
+        // what the pointer is on.
+        self.settings.over(window, 24.0)
     }
 
     fn paint(&self, frame: &mut Frame, shapes: &[Shape]) {
@@ -1120,6 +1147,9 @@ impl canvas::Program<Message> for Framed<'_> {
                     Some(Press::Record) => Message::Record,
                     Some(Press::RestartEngine) => Message::RestartEngine,
                     Some(Press::Pane(pane)) => Message::Pane(pane),
+                    Some(Press::Settings) => {
+                        Message::Settings(settings::Message::Open(settings::Tab::Audio))
+                    }
                     Some(Press::Tell(words)) => Message::Told(words),
                     None if chrome::MIXER.holds(at.x, at.y) => {
                         return Some(canvas::Action::capture());
@@ -1348,10 +1378,20 @@ fn attach(socket: std::path::PathBuf) -> Mixer {
 fn main() -> iced::Result {
     let mut args = std::env::args().skip(1);
     let mixer = match (args.next().as_deref(), args.next(), args.next()) {
-        (Some("--socket"), Some(path), None) => attach(path.into()),
+        (Some("--socket"), Some(path), None) => {
+            // The service's own socket, named on the command line, is still the service Settings restarts.
+            let path = std::path::PathBuf::from(path);
+            if default_socket().is_some_and(|own| own == path) {
+                ON_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            attach(path)
+        }
         (Some("--demo"), None, None) => Mixer::demo(),
         (None, None, None) => match default_socket() {
-            Some(socket) => attach(socket),
+            Some(socket) => {
+                ON_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+                attach(socket)
+            }
             None => {
                 eprintln!("set XDG_RUNTIME_DIR or pass --socket PATH\n{USAGE}");
                 std::process::exit(2);
@@ -1522,7 +1562,7 @@ mod tests {
         }
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            let _ = shell.update(*message);
+            let _ = shell.update(message.clone());
         }
         acts(sent)
     }
@@ -1591,7 +1631,7 @@ mod tests {
         ]);
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            let _ = shell.update(*message);
+            let _ = shell.update(message.clone());
         }
         acts(sent)
     }
@@ -1929,7 +1969,7 @@ mod tests {
         let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: at })]);
         let sent: Vec<Message> = ui.into_messages().collect();
         assert_eq!(sent, [Message::Hover(Over::Bar(Button::Play))]);
-        let _ = shell.update(sent[0]);
+        let _ = shell.update(sent[0].clone());
         let line = shell.hint().expect("a hint");
         assert_eq!(
             (line.name.as_str(), line.rest.as_str()),
@@ -1994,7 +2034,7 @@ mod tests {
         ]);
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            let _ = shell.update(*message);
+            let _ = shell.update(message.clone());
         }
         let line = shell.hint().expect("a hint");
         assert!(line.rest.starts_with("4."), "{} after {sent:?}", line.rest);
@@ -2063,7 +2103,7 @@ mod tests {
         }
         let sent: Vec<Message> = ui.into_messages().collect();
         for message in &sent {
-            let _ = shell.update(*message);
+            let _ = shell.update(message.clone());
         }
         acts(sent)
     }
@@ -2080,6 +2120,62 @@ mod tests {
             }
         }
         let _ = shot.matches_image(folder.join(name));
+    }
+
+    #[test]
+    fn f10_opens_settings_its_controls_act_and_each_tab_is_drawn() {
+        use settings::{Message as Set, Tab};
+        let mut shell = Shell::new();
+        let (fixture, dir) = settings::tests::fixture("window");
+        shell.settings = fixture;
+        let f10 = Chord::parse("F10").unwrap();
+        let _ = shell.update(Message::Key(f10));
+        assert!(shell.settings.open, "F10 opens Settings");
+        let size = chrome_size();
+        // A press on the window's own keys reaches it: MIDI's tab, then the controller's light.
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        ui.click("MIDI").expect("the MIDI tab is drawn");
+        let sent: Vec<Message> = ui.into_messages().collect();
+        assert!(
+            sent.contains(&Message::Settings(Set::Tab(Tab::Midi))),
+            "{sent:?}"
+        );
+        for message in sent {
+            let _ = shell.update(message);
+        }
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        ui.click("Scarlett 2i2 USB MIDI 1")
+            .expect("the controller is listed");
+        let node = dir.join("dev/midiC1D0").display().to_string();
+        assert!(
+            ui.into_messages()
+                .any(|message| message == Message::Settings(Set::Midi(node.clone()))),
+            "a press on the light lights the input"
+        );
+        // Each tab, for the record.
+        for (tab, name) in [
+            (Tab::Audio, "settings-audio"),
+            (Tab::Midi, "settings-midi"),
+            (Tab::General, "settings-general"),
+            (Tab::File, "settings-file"),
+        ] {
+            let _ = shell.update(Message::Settings(Set::Tab(tab)));
+            keep_shot(&shell, name);
+        }
+        let plugins = dir.join("clap/Xyn/XynSampler.clap");
+        settings::tests::put(&plugins, "");
+        let _ = shell.update(Message::Settings(Set::Tab(Tab::Plugins)));
+        let _ = shell.update(Message::Settings(Set::Found(
+            xyn_shell_core::system::find_plugins(&[xyn_shell_core::system::PluginFolder {
+                format: xyn_shell_core::system::Format::Clap,
+                path: dir.join("clap"),
+                on: true,
+                added: true,
+            }]),
+        )));
+        keep_shot(&shell, "settings-plugins");
+        let _ = shell.update(Message::Key(f10));
+        assert!(!shell.settings.open, "F10 closes it again");
     }
 
     fn row_of(shell: &Shell, name: &str) -> usize {

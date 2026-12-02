@@ -29,6 +29,10 @@ pub struct DeviceConfig {
     /// Record from the silent input as if it were a real one (takes of silence). Only for
     /// tests on the `null` device, where no capture device exists.
     pub record_silent_input: bool,
+    /// Raw MIDI devices (`/dev/snd/midiC1D0`) to open as inputs once the audio device is open.
+    /// One that will not open is reported by `MaolanBackend::midi_inputs` and does not stop the
+    /// engine.
+    pub midi_inputs: Vec<String>,
 }
 
 impl Default for DeviceConfig {
@@ -41,6 +45,7 @@ impl Default for DeviceConfig {
             period_frames: 1024,
             nperiods: 2,
             record_silent_input: false,
+            midi_inputs: Vec::new(),
         }
     }
 }

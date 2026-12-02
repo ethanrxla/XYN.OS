@@ -119,6 +119,15 @@ pub struct MaolanBackend {
     /// Capture from the default input at the next prepare ([`Backend::want_input`]).
     input_wanted: bool,
     counters: Arc<Counters>,
+    midi_inputs: Vec<MidiInput>,
+}
+
+/// A MIDI input the configuration asked for, and whether the engine opened it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MidiInput {
+    pub device: String,
+    /// Why it is not open, or `None` when it is.
+    pub refused: Option<String>,
 }
 
 /// Forward responses and query replies to the control thread; keep counters from events;
@@ -164,6 +173,7 @@ impl MaolanBackend {
             },
             input_wanted: false,
             counters,
+            midi_inputs: Vec::new(),
         };
         backend.prepare_patiently()?;
         Ok(backend)
@@ -171,6 +181,44 @@ impl MaolanBackend {
 
     pub fn counters(&self) -> &Counters {
         &self.counters
+    }
+
+    /// The counters, to read from another thread (the daemon's status file).
+    pub fn shared_counters(&self) -> Arc<Counters> {
+        Arc::clone(&self.counters)
+    }
+
+    /// The device as asked for.
+    pub fn config(&self) -> &DeviceConfig {
+        &self.config
+    }
+
+    /// The MIDI inputs the configuration named, each open or with the engine's refusal.
+    pub fn midi_inputs(&self) -> &[MidiInput] {
+        &self.midi_inputs
+    }
+
+    /// Open the configured MIDI inputs. A refusal is kept and logged, never fatal: a controller
+    /// that was unplugged must not keep the engine from starting.
+    fn open_midi_inputs(&mut self) {
+        let wanted = self.config.midi_inputs.clone();
+        self.midi_inputs = wanted
+            .into_iter()
+            .map(|device| {
+                let refused = self
+                    .request(
+                        Action::OpenMidiInputDevice(device.clone()),
+                        "MIDI input",
+                        |a| matches!(a, Action::OpenMidiInputDevice(_)),
+                    )
+                    .err()
+                    .map(|err| err.to_string());
+                if let Some(why) = &refused {
+                    tracing::warn!(%device, %why, "MIDI input not opened");
+                }
+                MidiInput { device, refused }
+            })
+            .collect();
     }
 
     /// [`Self::prepare`], retrying a refused open on a fresh engine until [`OPEN_PATIENCE`]
@@ -225,6 +273,7 @@ impl MaolanBackend {
             matches!(a, Action::SetSessionPath(_))
         })?;
         self.device = self.open_device(input)?;
+        self.open_midi_inputs();
         self.request(Action::SetClipPlaybackEnabled(true), "clip playback", |a| {
             matches!(a, Action::SetClipPlaybackEnabled(_))
         })?;
