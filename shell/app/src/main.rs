@@ -231,7 +231,7 @@ struct Shell {
     /// A sample held by the pointer, dragged from the browser.
     carry: Option<browser::Carry>,
     /// The player of the sample chosen last, and its file.
-    player: Option<std::process::Child>,
+    player: Option<(std::process::Child, usize)>,
     previewed: Option<std::path::PathBuf>,
 }
 
@@ -562,12 +562,7 @@ impl Shell {
         if message == Message::Poll {
             self.settings.tick();
             self.follow_settings();
-            // A sample that finished playing leaves its player to be gathered.
-            if let Some(player) = &mut self.player
-                && player.try_wait().is_ok_and(|done| done.is_some())
-            {
-                self.player = None;
-            }
+            self.follow_preview();
         }
         if let Message::Library(act) = message {
             let edited = matches!(act, browser::Act::Imported(..));
@@ -3728,5 +3723,27 @@ mod tests {
             1,
             "registered once"
         );
+    }
+
+    #[test]
+    fn a_sample_dropped_on_a_channel_keeps_its_other_zones_and_settings() {
+        let (old, new) = ("a".repeat(64), "b".repeat(64));
+        let project = json!({"tracks": {"t": {"sampler": {"zones": [
+            {"sha256": old, "root_key": 36, "trim": [10, 400], "loop_points": [20, 300], "gated": true},
+            {"sha256": "c".repeat(64), "keys": [40, 40]},
+        ]}}, "u": {}}});
+        let (command, args) = browser::swap_sample(&project, "t", &new);
+        assert_eq!(command, "instrument.set");
+        let zones = args["sampler"]["zones"].as_array().unwrap();
+        assert_eq!(zones.len(), 2);
+        assert_eq!(
+            zones[0],
+            json!({"sha256": new, "root_key": 36, "gated": true})
+        );
+        assert_eq!(zones[1]["keys"], json!([40, 40]));
+        // A track with no sampler yet: the sample on every key.
+        let (command, args) = browser::swap_sample(&project, "u", &new);
+        assert_eq!(command, "instrument.setSample");
+        assert_eq!(args, json!({"trackId": "u", "asset": new}));
     }
 }

@@ -355,11 +355,31 @@ pub fn import(source: &Path, root: &Path, rate: u32) -> Result<Imported, String>
         path: format!("{SAMPLES}/{name}"),
         sample_rate: rate,
         frames: report.frames,
-        name: source.file_stem().map_or_else(
-            || "Sample".into(),
-            |stem| stem.to_string_lossy().into_owned(),
-        ),
+        name: track_name(source),
     })
+}
+
+/// The longest name a channel or track is given from a file, within the session's 128-character labels with
+/// room for "Add " before it in the step's name.
+const NAME_MOST: usize = 100;
+
+/// A track's name from a sample's file: its stem without control characters, cut short, or "Sample".
+pub fn track_name(source: &Path) -> String {
+    let stem = source
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let clean: String = stem
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(NAME_MOST)
+        .collect();
+    let clean = clean.trim();
+    if clean.is_empty() {
+        "Sample".into()
+    } else {
+        clean.to_owned()
+    }
 }
 
 /// The sample at which a tick of the project falls, at `rate`, through its tempo map.
@@ -508,6 +528,11 @@ mod tests {
         // The same sound again is the same file, and nothing is left behind.
         assert_eq!(import(&source, &root, 48_000).unwrap(), imported);
         assert_eq!(fs::read_dir(root.join(SAMPLES)).unwrap().count(), 1);
+        assert_eq!(
+            track_name(Path::new(&format!("/s/{}.wav", "k".repeat(300)))).len(),
+            NAME_MOST
+        );
+        assert_eq!(track_name(Path::new("/s/ \u{7}.wav")), "Sample");
         // A file that is not audio says so.
         let text = dir.join("Not audio.wav");
         fs::write(&text, b"hello").unwrap();

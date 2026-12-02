@@ -17,7 +17,6 @@ use xyn_shell_core::library::{self, Details, Imported, Kind as RowKind, Row};
 use xyn_shell_core::mixer::{Kind, new_id};
 use xyn_shell_core::paint::{Design, Face};
 use xyn_shell_core::playlist::{HEAD, Spot, View};
-use xyn_shell_core::rack::Spot as RackSpot;
 use xyn_shell_core::system::DEFAULT_RATE;
 use xyn_shell_core::windows::Window;
 
@@ -197,7 +196,12 @@ impl Shell {
         if cfg!(test) {
             return;
         }
-        for player in PLAYERS {
+        self.play_with(path, 0);
+    }
+
+    /// Plays a sample with the first player from `from` on that starts.
+    fn play_with(&mut self, path: &Path, from: usize) {
+        for (index, player) in PLAYERS.iter().enumerate().skip(from) {
             match Command::new(player)
                 .arg(path)
                 .stdin(Stdio::null())
@@ -206,7 +210,7 @@ impl Shell {
                 .spawn()
             {
                 Ok(child) => {
-                    self.player = Some(child);
+                    self.player = Some((child, index));
                     return;
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
@@ -216,13 +220,37 @@ impl Shell {
                 }
             }
         }
-        self.mixer
-            .tell("No player to hear samples with (pw-play, paplay or aplay)");
+        self.mixer.tell(if from == 0 {
+            "No player to hear samples with (pw-play, paplay or aplay)"
+        } else {
+            "The sample could not be played (pw-play, paplay and aplay all failed)"
+        });
     }
 
-    /// Stops the sample playing, and gathers a player that has finished.
+    /// Called as the shell polls: a player that finished is gathered, and one that failed hands the sample to the
+    /// next player.
+    pub(crate) fn follow_preview(&mut self) {
+        let Some((child, index)) = &mut self.player else {
+            return;
+        };
+        let index = *index;
+        match child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(status)) => {
+                self.player = None;
+                if !status.success()
+                    && let Some(path) = self.previewed.clone()
+                {
+                    self.play_with(&path, index + 1);
+                }
+            }
+            Err(_) => self.player = None,
+        }
+    }
+
+    /// Stops the sample playing: stopped on purpose, it is not handed to another player.
     pub(crate) fn stop_preview(&mut self) {
-        if let Some(mut child) = self.player.take() {
+        if let Some((mut child, _)) = self.player.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -242,10 +270,8 @@ impl Shell {
         match window {
             Window::ChannelRack => {
                 let view = self.rack_view(content.w, content.h);
-                let line = match self.rack.spot(view, x, y) {
-                    Some(RackSpot::Choose(line) | RackSpot::Step(line, _)) => Some(line),
-                    _ => None,
-                };
+                // Anywhere on a row, between its steps too, is that row.
+                let line = self.rack.line_at(view, y);
                 let strip = line.and_then(|line| self.rack.lines.get(line)?.strip);
                 Some(match strip {
                     Some(index) if kind_of(index) == Some(Kind::Instrument) => {
@@ -323,10 +349,7 @@ impl Shell {
                 Some(id)
             }
             Target::Channel(id) => {
-                edits.push((
-                    "instrument.setSample",
-                    json!({"trackId": id, "asset": sample.sha256}),
-                ));
+                edits.push(swap_sample(self.mixer.project(), &id, &sample.sha256));
                 Some(id)
             }
             Target::Clip { track, tick } => {
@@ -349,8 +372,15 @@ impl Shell {
         };
         self.mixer
             .edit_together(&format!("Add {}", sample.name), &edits)?;
-        if let Some(index) = selected.and_then(|id| self.mixer.index_of(&id)) {
-            self.mixer.select(index);
+        if let Some(id) = selected {
+            // Open channel settings on this channel read it again, so that their next edit does not put the old
+            // sample back.
+            if self.channel.as_ref().is_some_and(|open| open.track == id) {
+                self.channel = Some(xyn_shell_core::channel::Channel::open(&self.mixer, &id));
+            }
+            if let Some(index) = self.mixer.index_of(&id) {
+                self.mixer.select(index);
+            }
         }
         Ok(())
     }
@@ -380,6 +410,37 @@ impl Shell {
                 .position(Point::new(carry.at.x + 14.0, carry.at.y + 10.0))
                 .into(),
         )
+    }
+}
+
+/// The edit that puts a sample on an instrument track. A track whose sampler has zones keeps them, with their
+/// keys, envelopes and the rest: only the first zone's sample changes, without the trim and loop points, which
+/// count frames of the old sample. A track with no sampler gets one that plays the sample on every key.
+pub fn swap_sample(
+    project: &serde_json::Value,
+    track: &str,
+    sha256: &str,
+) -> (&'static str, serde_json::Value) {
+    let zones = project["tracks"][track]["sampler"]["zones"]
+        .as_array()
+        .filter(|zones| !zones.is_empty());
+    match zones {
+        Some(zones) => {
+            let mut zones = zones.clone();
+            if let Some(first) = zones[0].as_object_mut() {
+                first.insert("sha256".into(), json!(sha256));
+                first.remove("trim");
+                first.remove("loop_points");
+            }
+            (
+                "instrument.set",
+                json!({"trackId": track, "sampler": {"zones": zones}}),
+            )
+        }
+        None => (
+            "instrument.setSample",
+            json!({"trackId": track, "asset": sha256}),
+        ),
     }
 }
 
