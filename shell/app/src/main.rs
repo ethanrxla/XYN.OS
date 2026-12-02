@@ -104,6 +104,8 @@ enum Message {
     Opened(window::Id),
     /// Time to read the control service's project again.
     Poll,
+    /// The mixer's strips were scrolled sideways to this far.
+    StripsScrolled(f32),
     /// Starts recording on the armed tracks.
     Record,
     /// The window's size changed: the page is scaled to fill it.
@@ -191,6 +193,8 @@ struct Shell {
     /// How far each editor is scrolled. Kept here rather than in its canvas, since a window brought forward
     /// moves its canvas in the stack and Iced makes a moved canvas's state anew.
     scrolled: Scrolled,
+    /// How far the mixer's strips are scrolled sideways, put back when a change of window order rebuilds them.
+    strips_scrolled: f32,
     /// When a title bar was last pressed, for a double press.
     titled: Cell<Option<(Window, Instant)>>,
     /// Where the window arrangement is kept between runs.
@@ -326,6 +330,7 @@ impl Shell {
             windows: Windows::new(),
             window_layers: Vec::new(),
             scrolled: Scrolled::default(),
+            strips_scrolled: 0.0,
             titled: Cell::new(None),
             saved: None,
             wheeled: None,
@@ -428,6 +433,24 @@ impl Shell {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let order: Vec<Window> = self.windows.shown().map(|placed| placed.window).collect();
+        let task = self.answer(message);
+        // A change in the windows' order builds the mixer's strips anew, which forgets how far they were scrolled.
+        let reordered = !self.windows.shown().map(|placed| placed.window).eq(order);
+        if reordered && self.windows.is_open(Window::Mixer) {
+            let back = iced::widget::operation::scroll_to(
+                STRIPS_SCROLL,
+                scrollable::AbsoluteOffset {
+                    x: Some(self.strips_scrolled),
+                    y: None,
+                },
+            );
+            return Task::batch([task, back]);
+        }
+        task
+    }
+
+    fn answer(&mut self, message: Message) -> Task<Message> {
         // What the session refuses stays as it was, and the bar says why (`Mixer::status`).
         let _ = match message {
             // The pointer moving changes nothing but the hint line, so the strips are not drawn again.
@@ -488,6 +511,10 @@ impl Shell {
                 Ok(())
             }
             Message::AddTrack => self.mixer.add_track(),
+            Message::StripsScrolled(x) => {
+                self.strips_scrolled = x;
+                return Task::none();
+            }
             Message::Show(window) => {
                 self.windows.toggle(window);
                 self.save_windows();
@@ -796,6 +823,7 @@ impl Shell {
         // coordinates, so what a press is on does not change.
         scrollable(stacked.push(part(None)))
             .id(STRIPS_SCROLL)
+            .on_scroll(|viewport| Message::StripsScrolled(viewport.absolute_offset().x))
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new()
                     .width(SCROLL)
@@ -1212,17 +1240,8 @@ impl canvas::Program<Message> for Strips<'_> {
                 hover(&mut pointer.over, now)
             }
             Event::Mouse(mouse::Event::CursorLeft) => hover(&mut pointer.over, None),
-            Event::Window(window::Event::RedrawRequested(now)) => {
-                let linked = shell.mixer.linked();
-                if linked && *now >= shell.polled.get() + POLL {
-                    shell.polled.set(*now);
-                    return Some(canvas::Action::publish(Message::Poll));
-                }
-                let poll = linked.then(|| shell.polled.get() + POLL);
-                let frame = shell.animate.then(|| *now + FRAME);
-                Some(canvas::Action::request_redraw_at(
-                    frame.into_iter().chain(poll).min()?,
-                ))
+            Event::Window(window::Event::RedrawRequested(now)) if shell.animate => {
+                Some(canvas::Action::request_redraw_at(*now + FRAME))
             }
             _ => None,
         }
@@ -1460,18 +1479,24 @@ impl canvas::Program<Message> for Framed<'_> {
                 let message = press(shell.chrome.press(at.x, at.y)?);
                 Some(canvas::Action::publish(message).and_capture())
             }
-            (Part::Counter, Event::Window(window::Event::RedrawRequested(now)))
-                if shell.transport.playing =>
-            {
-                Some(canvas::Action::request_redraw_at(*now + FRAME))
+            // The counter is always there, so it reads the project on time whether or not the mixer is open.
+            (Part::Counter, Event::Window(window::Event::RedrawRequested(now))) => {
+                let linked = shell.mixer.linked();
+                if linked && *now >= shell.polled.get() + POLL {
+                    shell.polled.set(*now);
+                    return Some(canvas::Action::publish(Message::Poll));
+                }
+                let poll = linked.then(|| shell.polled.get() + POLL);
+                let frame = shell.transport.playing.then(|| *now + FRAME);
+                Some(canvas::Action::request_redraw_at(
+                    frame.into_iter().chain(poll).min()?,
+                ))
             }
             (
                 Part::Shield(window),
-                Event::Mouse(
-                    mouse::Event::ButtonPressed(_)
-                    | mouse::Event::ButtonReleased(_)
-                    | mouse::Event::WheelScrolled { .. },
-                ),
+                // A release is let through: a drag begun in a window behind (a fader, a knob, a note) ends wherever the
+                // button is let go.
+                Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. }),
             ) => {
                 let at = cursor.position_in(bounds)?;
                 let frame = shell.windows.frame(window);
@@ -1618,6 +1643,13 @@ fn handle(
             state.pressed = shell.windows.front() != Some(window);
             if *button != mouse::Button::Left {
                 return None;
+            }
+            // The title bar's buttons and the resize corner come before anything drawn under them.
+            if matches!(zone, Zone::Close | Zone::Maximize | Zone::Grip) {
+                state.pressed = false;
+                return Some(
+                    canvas::Action::publish(Message::WindowPress(at.x, at.y)).and_capture(),
+                );
             }
             if let Some(press) = shell
                 .chrome
@@ -2037,7 +2069,12 @@ mod tests {
     /// What a canvas published, less the hint line's messages, which every move of the pointer may send.
     fn acts(sent: Vec<Message>) -> Vec<Message> {
         sent.into_iter()
-            .filter(|message| !matches!(message, Message::Hover(_) | Message::Unhover(_)))
+            .filter(|message| {
+                !matches!(
+                    message,
+                    Message::Hover(_) | Message::Unhover(_) | Message::StripsScrolled(_)
+                )
+            })
             .collect()
     }
 
@@ -2444,7 +2481,15 @@ mod tests {
             Event::Mouse(mouse::Event::CursorMoved { position: key }),
             press().unwrap(),
         ]);
-        let sent = acts(ui.into_messages().collect());
+        let sent: Vec<Message> = ui.into_messages().collect();
+        // How far the strips went is kept, to be put back when the windows' order builds them anew.
+        for message in &sent {
+            if let Message::StripsScrolled(_) = message {
+                let _ = shell.update(*message);
+            }
+        }
+        assert!(shell.strips_scrolled > 0.0, "the strips' scroll is kept");
+        let sent = acts(sent);
         assert_eq!(sent, [Message::Arm(last)]);
         for message in sent {
             let _ = shell.update(message);

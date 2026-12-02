@@ -84,9 +84,11 @@ impl Window {
     /// The smallest it may be made: its title bar's controls and some of its content.
     pub fn least(self) -> (f32, f32) {
         match self {
-            Self::Playlist => (520.0, 200.0),
+            // Wide enough for its title bar's snap, rows and buttons.
+            Self::Playlist => (820.0, 200.0),
             Self::ChannelRack => (400.0, 120.0),
-            Self::PianoRoll => (480.0, 200.0),
+            // Wide enough for its tools, its snap and the two buttons.
+            Self::PianoRoll => (620.0, 200.0),
             Self::Mixer => (818.0, 392.0),
         }
     }
