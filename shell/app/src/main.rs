@@ -606,7 +606,10 @@ impl Shell {
         // the playlist where the mockup has it.
         let sized = |at: PaintRect| (Length::Fixed(at.w), Length::Fixed(at.h));
         let (wide, high) = sized(chrome::PLAYLIST);
-        let main: Element<'_, Message> = if self.pane == Pane::Roll {
+        let roll = self.pane == Pane::Roll;
+        let main: Element<'_, Message> = if roll {
+            // The piano roll stops above the mixer window, so that its velocity lane is never under it.
+            let (wide, high) = sized(chrome::ROLL);
             Canvas::new(editors::Roll { shell: self })
                 .width(wide)
                 .height(high)
@@ -617,7 +620,10 @@ impl Shell {
                 .height(high)
                 .into()
         };
-        page = page.push(place(main, chrome::PLAYLIST));
+        page = page.push(place(
+            main,
+            if roll { chrome::ROLL } else { chrome::PLAYLIST },
+        ));
         if self.pane == Pane::Rack {
             let (wide, high) = sized(chrome::RACK);
             page = page.push(place(
@@ -1049,6 +1055,19 @@ impl canvas::Program<Message> for Framed<'_> {
                     .map(Over::Bar);
                 hover(last, now)
             }
+            // The mixer window keeps every other press and the wheel from what lies under it.
+            (
+                Part::Presses,
+                Event::Mouse(
+                    mouse::Event::ButtonPressed(mouse::Button::Right | mouse::Button::Middle)
+                    | mouse::Event::WheelScrolled { .. },
+                ),
+            ) => {
+                let at = cursor.position_in(bounds)?;
+                chrome::MIXER
+                    .holds(at.x, at.y)
+                    .then(canvas::Action::capture)
+            }
             (Part::Presses, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))) => {
                 let at = cursor.position_in(bounds)?;
                 let message = match shell.chrome.press(at.x, at.y) {
@@ -1462,6 +1481,33 @@ mod tests {
             let _ = shell.update(*message);
         }
         acts(sent)
+    }
+
+    #[test]
+    fn the_rack_and_the_mixer_keep_presses_from_what_lies_under_them() {
+        let mut shell = Shell::with(Mixer::demo_without_clips());
+        let _ = shell.update(Message::Pane(Pane::Rack));
+        let tracks = shell.mixer.strips().len();
+        let mut sent = Vec::new();
+        for (at, button) in [
+            // The rack's title, over the playlist's rows.
+            (Point::new(545.0, 765.0), mouse::Button::Left),
+            (Point::new(545.0, 765.0), mouse::Button::Right),
+            // The mixer's title bar, over the playlist's lanes.
+            (Point::new(1500.0, 676.0), mouse::Button::Right),
+        ] {
+            let mut ui = Simulator::with_size(settings(), chrome_size(), shell.view());
+            ui.point_at(at);
+            let _ = ui.simulate([
+                Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                Event::Mouse(mouse::Event::ButtonPressed(button)),
+            ]);
+            sent.extend(acts(ui.into_messages().collect()));
+        }
+        assert!(sent.is_empty(), "{sent:?}");
+        assert_eq!(shell.mixer.strips().len(), tracks);
+        // The piano roll ends above the mixer window, so none of it is under it.
+        const { assert!(chrome::ROLL.y + chrome::ROLL.h <= chrome::MIXER.y) };
     }
 
     #[test]

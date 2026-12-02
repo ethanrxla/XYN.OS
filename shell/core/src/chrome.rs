@@ -24,6 +24,8 @@ pub const MIXER: Rect = Rect::new(1088.0, 662.0, 818.0, 392.0);
 pub const STRIPS: Rect = Rect::new(1089.0, 691.0, 620.0, 362.0);
 /// The selected track's panel, right of the strips.
 pub const PANEL: Rect = Rect::new(1709.0, 691.0, 196.0, 362.0);
+/// The piano roll, in the playlist's window above the mixer's.
+pub const ROLL: Rect = Rect::new(377.0, 97.0, 1538.0, 560.0);
 /// The hint line's sunk display in the menu row.
 pub const HINT: Rect = Rect::new(438.1, 2.5, 433.3, 18.0);
 /// The channel rack's floating window, over the playlist (`design/preview/layout.html`, `#rack`).
