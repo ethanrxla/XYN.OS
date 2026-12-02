@@ -23,7 +23,9 @@ pub enum Act {
     Target(Target),
     /// A toggle or choice clicked; `true` steps a choice back.
     Press(Control, bool),
-    Set(Control, f32),
+    /// A knob dragged to a value; `Settle` when it is let go.
+    Drag(Control, f32),
+    Settle,
     Reset(Control),
     /// Scroll notches on a knob.
     Step(Control, f32),
@@ -45,7 +47,8 @@ impl Shell {
             Act::Tab(tab) => open.tab = tab,
             Act::Target(target) => open.target = target,
             Act::Press(control, back) => open.press(control, back),
-            Act::Set(control, value) => open.set(control, value),
+            Act::Drag(control, value) => open.drag(control, value),
+            Act::Settle => open.settle(),
             Act::Reset(control) => {
                 open.set(control, channel::Settings::default_of(control, open.target));
             }
@@ -129,7 +132,7 @@ impl canvas::Program<Message> for Settings<'_> {
                         Drag::Knob(control, from, press_y) => {
                             let travel = if state.fine { TRAVEL * 5.0 } else { TRAVEL };
                             let spec = control.spec();
-                            send(Act::Set(
+                            send(Act::Drag(
                                 control,
                                 spec.value_at(from + (press_y - y) / travel),
                             ))
@@ -191,7 +194,9 @@ impl canvas::Program<Message> for Settings<'_> {
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(_)) if state.drag.is_some() => {
-                state.drag = None;
+                if let Some(Drag::Knob(..)) = state.drag.take() {
+                    return send(Act::Settle);
+                }
                 Some(canvas::Action::capture())
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if inside => {

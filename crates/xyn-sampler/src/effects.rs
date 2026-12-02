@@ -97,6 +97,9 @@ impl SourceEffects {
     }
 }
 
+/// The most frames a time stretch may make: about 11 minutes at 48 kHz.
+const MAX_STRETCHED_FRAMES: usize = 1 << 25;
+
 /// The zone the voices will read: its precomputed effects baked into a new
 /// buffer, with the trim and loop points moved to match and `effects` reset.
 /// For drawing a sample as it will play. A zone with no effects comes back
@@ -171,34 +174,42 @@ pub(crate) fn render(zone: &SamplerZone) -> Result<SamplerZone, &'static str> {
             None => 1.0,
         } * f64::from(st.multiplier);
         let pitch = (f64::from(st.pitch_cents) / 1200.0).exp2();
-        let (stretched, factor) = match st.mode {
-            // Playing back slower by `target` lowers the pitch with it; the
-            // pitch shift then speeds it up again by `pitch`.
-            StretchMode::Resample => {
-                let factor = target / pitch;
-                (resample(&pcm, ch, factor), factor)
-            }
-            StretchMode::Stretch => {
-                let window = (zone.sample_rate as usize / 25).max(64);
-                let long = wsola(&pcm, ch, target * pitch, window);
-                let factor = target;
-                (resample(&long, ch, 1.0 / pitch), factor)
-            }
+        // Only the trimmed part is stretched: the rest is never played, and stretching it could cost far
+        // more than the part that is. Sizes are checked before anything is allocated.
+        let (from, len) = (zone.trim.start, zone.trim.len());
+        let (factor, longest) = match st.mode {
+            StretchMode::Resample => (target / pitch, target / pitch),
+            StretchMode::Stretch => (target, target * pitch.max(1.0)),
         };
-        if stretched.len() / ch < 2 || stretched.len() / ch > (1 << 31) {
+        let biggest = len as f64 * longest;
+        if !(len as f64 * factor >= 2.0 && biggest <= MAX_STRETCHED_FRAMES as f64) {
             return Err("stretch makes the sample too short or too long");
         }
+        let part = &pcm[from * ch..(from + len) * ch];
+        let stretched = match st.mode {
+            // Playing back slower by `target` lowers the pitch with it; the
+            // pitch shift then speeds it up again by `pitch`.
+            StretchMode::Resample => resample(part, ch, factor),
+            StretchMode::Stretch => {
+                let window = (zone.sample_rate as usize / 25)
+                    .max(64)
+                    .min(len / 2)
+                    .max(16);
+                let long = wsola(part, ch, target * pitch, window);
+                resample(&long, ch, 1.0 / pitch)
+            }
+        };
         let new_frames = stretched.len() / ch;
-        let scale = |at: usize| ((at as f64 * factor).round() as usize).min(new_frames);
-        out.trim = scale(zone.trim.start)..scale(zone.trim.end).max(scale(zone.trim.start) + 1);
-        out.trim.end = out.trim.end.min(new_frames);
-        if out.trim.is_empty() {
-            return Err("stretch leaves an empty trim");
+        if new_frames < 2 {
+            return Err("stretch makes the sample too short or too long");
         }
+        let scale = |at: usize| {
+            ((at.saturating_sub(from) as f64 * factor).round() as usize).min(new_frames)
+        };
+        out.trim = 0..new_frames;
         out.loop_points = zone.loop_points.as_ref().map(|points| {
-            let start = scale(points.start).max(out.trim.start);
-            let end = scale(points.end).min(out.trim.end).max(start + 1);
-            start..end.min(out.trim.end)
+            let start = scale(points.start).min(new_frames - 1);
+            start..scale(points.end).clamp(start + 1, new_frames)
         });
         pcm = stretched;
     }
@@ -544,6 +555,45 @@ mod tests {
         assert!((out.samples.len() as i64 - 48_000).abs() <= 1);
         let period = period_of(&out.samples[4000..44_000]);
         assert!((period - 50.0).abs() < 0.5, "{period}");
+    }
+
+    #[test]
+    fn stretch_reads_only_the_trim() {
+        let mut zone = SamplerZone::new(sine(10_000, 50.0), Channels::Mono, 48_000);
+        zone.mode = crate::TriggerMode::Gated;
+        zone.trim = 1000..1100;
+        zone.loop_points = Some(1020..1080);
+        zone.effects.stretch.multiplier = 2.0;
+        let out = render(&zone).unwrap();
+        assert_eq!(out.samples.len(), 200);
+        assert_eq!(out.trim, 0..200);
+        assert_eq!(out.loop_points, Some(40..160));
+    }
+
+    #[test]
+    fn a_stretch_too_long_is_refused_before_it_is_made() {
+        // A one-frame trim of a long sample, stretched to 10 minutes: once the whole
+        // sample was scaled by that ratio. Refused, and nothing huge allocated.
+        let mut zone = SamplerZone::new(sine(480_000, 50.0), Channels::Mono, 48_000);
+        zone.trim = 0..2;
+        zone.effects.stretch.time = Some(Duration::from_secs(600));
+        zone.effects.stretch.multiplier = 4.0;
+        assert!(render(&zone).is_err());
+    }
+
+    #[test]
+    fn a_short_clip_still_stretches_without_changing_pitch() {
+        // 100 ms at 48 kHz is under two of the usual 40 ms windows.
+        let mut zone = SamplerZone::new(sine(4_800, 100.0), Channels::Mono, 48_000);
+        zone.effects.stretch = TimeStretch {
+            mode: StretchMode::Stretch,
+            pitch_cents: 1200.0,
+            ..TimeStretch::default()
+        };
+        let out = render(&zone).unwrap();
+        assert!((out.samples.len() as i64 - 4_800).abs() <= 1);
+        let period = period_of(&out.samples[600..4200]);
+        assert!((period - 50.0).abs() < 1.0, "{period}");
     }
 
     #[test]

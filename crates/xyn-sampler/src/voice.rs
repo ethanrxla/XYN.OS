@@ -191,9 +191,11 @@ impl Voice {
         }
         let mut gain = self.velocity * level * fade_in.min(fade_out);
         if let Some(lfo) = &modulation.volume_lfo {
-            // Tremolo: full level at the wave's top, 1 - |depth| at its bottom.
-            let wave = lfo.value(self.age);
-            gain *= 1.0 - (lfo.amount.abs() - wave * lfo.amount.signum()) * 0.5;
+            // Tremolo: full level at the wave's top, 1 - |depth| at its bottom (the other way round for a
+            // negative amount). Depth grows with the LFO's delay and attack, so the note starts at full level.
+            let (wave, ramp) = lfo.parts(self.age);
+            let depth = lfo.amount.abs() * ramp;
+            gain *= 1.0 - depth * (1.0 - lfo.amount.signum() * wave) * 0.5;
         }
         let gains = match &modulation.pan {
             None => zone.gains,

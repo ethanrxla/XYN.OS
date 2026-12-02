@@ -10,7 +10,12 @@
 //!
 //! Like [`crate::rack`], this turns state into plain shapes and says what a point is on, with no toolkit in it.
 
-use std::{fs::File, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use serde_json::{Value, json};
 use xyn_sampler::{
@@ -753,6 +758,14 @@ impl Settings {
         Self::default().get(control, target)
     }
 
+    /// The loop points kept inside the trim, start before end, whatever order the markers were dragged in.
+    pub fn loop_span(&self) -> (f32, f32) {
+        let (t0, t1) = (self.trim.0.min(self.trim.1), self.trim.0.max(self.trim.1));
+        let start = self.loop_points.0.max(t0).min(t1);
+        let end = self.loop_points.1.max(start).min(t1);
+        (start, end)
+    }
+
     fn frames(&self, frames: usize) -> ((usize, usize), Option<(usize, usize)>) {
         let at = |f: f32| ((f * frames as f32).round() as usize).min(frames);
         let start = at(self.trim.0).min(frames - 1);
@@ -937,7 +950,8 @@ impl Sample {
             *byte = u8::from_str_radix(&sha256[i * 2..i * 2 + 2], 16)
                 .map_err(|_| "the asset's hash is not hex".to_owned())?;
         }
-        let file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let file = File::open(asset_file(&path, projects_root().as_deref()))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let mut pcm = Vec::new();
         let info =
             xyn_media::decode_verified_file(file, xyn_media::AssetHash(hash), |spec, block| {
@@ -973,6 +987,19 @@ impl Sample {
     }
 }
 
+/// Where the daemon keeps projects (`DaemonConfig::from_environment`): registered asset paths are relative to it.
+pub fn projects_root() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join("XynOS/Projects"))
+}
+
+/// An asset's file: its registered path, under the projects root unless it is already absolute.
+pub fn asset_file(path: &Path, root: Option<&Path>) -> PathBuf {
+    match root {
+        Some(root) if path.is_relative() => root.join(path),
+        _ => path.to_owned(),
+    }
+}
+
 /// The audio assets of the project, as (sha256, path), in path order.
 pub fn audio_assets(project: &Value) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = project["assets"]
@@ -993,11 +1020,11 @@ pub fn audio_assets(project: &Value) -> Vec<(String, PathBuf)> {
 /// The sample drawn as the voices read it, and the note the sampler plays.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Preview {
-    /// Lowest and highest value per column of the baked sample (mono mix), 0 to 1 wide.
+    /// Lowest and highest value per column of the sample with its effects but the stretch (mono mix).
     pub wave: Vec<(f32, f32)>,
-    /// Trim, loop and start offset as fractions of the baked sample.
+    /// The part that plays (after silence trimming and length) and the start offset, as fractions of the
+    /// source.
     pub trim: (f32, f32),
-    pub loop_points: Option<(f32, f32)>,
     pub start: f32,
     /// The rendered note (left plus right over two), per column.
     pub note: Vec<(f32, f32)>,
@@ -1030,7 +1057,11 @@ fn peaks(values: impl ExactSizeIterator<Item = f32> + Clone, columns: usize) -> 
 impl Preview {
     pub fn of(settings: &Settings, sample: &Sample) -> Self {
         let zone = settings.zone(sample);
-        let baked = match xyn_sampler::precompute(&zone) {
+        // The picture is the source with the effects that keep its length, so markers (fractions of the source)
+        // line up with it; the stretch only changes what the note below plays.
+        let mut unstretched = zone.clone();
+        unstretched.effects.stretch = TimeStretch::default();
+        let picture = match xyn_sampler::precompute(&unstretched) {
             Ok(baked) => baked,
             Err(why) => {
                 return Self {
@@ -1039,29 +1070,39 @@ impl Preview {
                 };
             }
         };
-        let ch = baked.channels.count();
-        let frames = baked.samples.len() / ch;
-        let mono = baked
+        // What the voices read, baked once here so the sampler below does not bake it again.
+        let baked = if zone.effects.stretch == TimeStretch::default() {
+            picture.clone()
+        } else {
+            match xyn_sampler::precompute(&zone) {
+                Ok(baked) => baked,
+                Err(why) => {
+                    return Self {
+                        error: Some(why.to_owned()),
+                        ..Self::default()
+                    };
+                }
+            }
+        };
+        let ch = picture.channels.count();
+        let frames = picture.samples.len() / ch;
+        let mono = picture
             .samples
             .chunks(ch)
             .map(|f| f.iter().sum::<f32>() / ch as f32);
         let fraction = |f: usize| f as f32 / frames as f32;
-        let trim_len = baked.trim.len().max(1);
+        let trim_len = picture.trim.len().max(1);
         let start_frame = (settings.start_offset * trim_len as f32) as usize;
-        let start = if baked.reverse {
-            fraction(baked.trim.end - start_frame.min(trim_len))
+        let start = if picture.reverse {
+            fraction(picture.trim.end - start_frame.min(trim_len))
         } else {
-            fraction(baked.trim.start + start_frame)
+            fraction(picture.trim.start + start_frame)
         };
         let mut preview = Self {
             wave: peaks(mono, COLUMNS),
-            trim: (fraction(baked.trim.start), fraction(baked.trim.end)),
-            loop_points: baked
-                .loop_points
-                .as_ref()
-                .map(|p| (fraction(p.start), fraction(p.end))),
+            trim: (fraction(picture.trim.start), fraction(picture.trim.end)),
             start,
-            seconds: trim_len as f32 / baked.sample_rate as f32,
+            seconds: baked.trim.len() as f32 / baked.sample_rate as f32,
             ..Self::default()
         };
         let config = SamplerConfig {
@@ -1069,7 +1110,7 @@ impl Preview {
             voice_count: 2,
             ..SamplerConfig::default()
         };
-        let mut sampler = match Sampler::new(config, vec![zone]) {
+        let mut sampler = match Sampler::new(config, vec![baked]) {
             Ok(sampler) => sampler,
             Err(error) => {
                 preview.error = Some(error.to_string());
@@ -1151,6 +1192,10 @@ pub struct Channel {
     pub target: Target,
     pub settings: Settings,
     pub sample: Option<Sample>,
+    /// The project asset chosen (its hash), loaded or not, so browsing goes on past one that will not load.
+    pub asset: Option<String>,
+    /// A knob held on a control whose picture is slow to make: the pictures wait for its release.
+    pub stale: bool,
     /// Why the sample could not be loaded, or that the project has none.
     pub problem: Option<String>,
     pub preview: Preview,
@@ -1171,6 +1216,8 @@ impl Channel {
             target: Target::Volume,
             settings: Settings::default(),
             sample: None,
+            asset: None,
+            stale: false,
             problem: None,
             preview: Preview::default(),
         };
@@ -1180,9 +1227,13 @@ impl Channel {
 
     /// Load the project's audio asset `step` places from the current one (wrapping round).
     pub fn pick(&mut self, mixer: &Mixer, step: isize) {
-        let assets = audio_assets(mixer.project());
+        self.pick_from(&audio_assets(mixer.project()), step);
+    }
+
+    fn pick_from(&mut self, assets: &[(String, PathBuf)], step: isize) {
         if assets.is_empty() {
             self.sample = None;
+            self.asset = None;
             self.problem = Some(
                 "The project has no audio files yet: add a sample to the project to load it here."
                     .to_owned(),
@@ -1191,14 +1242,15 @@ impl Channel {
             return;
         }
         let now = self
-            .sample
+            .asset
             .as_ref()
-            .and_then(|s| assets.iter().position(|(sha, _)| *sha == s.sha256));
+            .and_then(|chosen| assets.iter().position(|(sha, _)| sha == chosen));
         let index = match now {
             None => 0,
             Some(at) => (at as isize + step).rem_euclid(assets.len() as isize) as usize,
         };
         let (sha, path) = &assets[index];
+        self.asset = Some(sha.clone());
         match Sample::load(path.clone(), sha) {
             Ok(sample) => {
                 self.sample = Some(sample);
@@ -1214,6 +1266,7 @@ impl Channel {
 
     /// Work the pictures out again from the settings.
     pub fn refresh(&mut self) {
+        self.stale = false;
         self.preview = match &self.sample {
             Some(sample) => Preview::of(&self.settings, sample),
             None => Preview::default(),
@@ -1228,6 +1281,27 @@ impl Channel {
         let before = self.settings.clone();
         self.settings.set(control, self.target, value);
         if self.settings != before {
+            self.refresh();
+        }
+    }
+
+    /// A knob turned by dragging: as `set`, but the time stretch, which can take a while to work out on a long
+    /// sample, waits for `settle` (the knob let go) before the pictures and the note are made again.
+    pub fn drag(&mut self, control: Control, value: f32) {
+        if !matches!(
+            control,
+            Control::StretchPitch | Control::StretchMul | Control::StretchTime
+        ) {
+            return self.set(control, value);
+        }
+        let before = self.settings.clone();
+        self.settings.set(control, self.target, value);
+        self.stale |= self.settings != before;
+    }
+
+    /// The knob let go: make the pictures a held knob put off.
+    pub fn settle(&mut self) {
+        if self.stale {
             self.refresh();
         }
     }
@@ -1249,23 +1323,26 @@ impl Channel {
 
     /// Move a marker to a fraction of the sample.
     pub fn drag_marker(&mut self, marker: Marker, at: f32) {
-        // The picture is of the baked sample; markers are fractions of the source, the same fractions unless
-        // the sample was reversed, which flips them.
+        // Markers are fractions of the source, drawn and hit in the source's order (reverse plays it backwards
+        // but keeps the picture). min/max rather than clamp: the bounds may meet after the trim moves.
         let at = at.clamp(0.0, 1.0);
         let s = &mut self.settings;
         let gap = 0.002;
         match marker {
-            Marker::TrimStart => s.trim.0 = at.min(s.trim.1 - gap),
-            Marker::TrimEnd => s.trim.1 = at.max(s.trim.0 + gap),
+            Marker::TrimStart => s.trim.0 = at.min(s.trim.1 - gap).max(0.0),
+            Marker::TrimEnd => s.trim.1 = at.max(s.trim.0 + gap).min(1.0),
             Marker::LoopStart => {
                 s.loop_on = true;
-                s.loop_points.0 = at.clamp(s.trim.0, s.loop_points.1 - gap);
+                let (_, end) = s.loop_span();
+                s.loop_points.0 = at.min(end - gap).max(s.trim.0);
             }
             Marker::LoopEnd => {
                 s.loop_on = true;
-                s.loop_points.1 = at.clamp(s.loop_points.0 + gap, s.trim.1);
+                let (start, _) = s.loop_span();
+                s.loop_points.1 = at.max(start + gap).min(s.trim.1);
             }
         }
+        s.loop_points = s.loop_span();
         self.refresh();
     }
 
@@ -1342,7 +1419,7 @@ impl Channel {
             Hit::Marker(marker) => {
                 let (s, e) = match marker {
                     Marker::TrimStart | Marker::TrimEnd => self.settings.trim,
-                    Marker::LoopStart | Marker::LoopEnd => self.settings.loop_points,
+                    Marker::LoopStart | Marker::LoopEnd => self.settings.loop_span(),
                 };
                 let at = if matches!(marker, Marker::TrimStart | Marker::LoopStart) {
                     s
@@ -1633,11 +1710,11 @@ impl Channel {
                     let mut markers =
                         vec![(Marker::TrimStart, s.trim.0), (Marker::TrimEnd, s.trim.1)];
                     if s.loop_on {
-                        markers.insert(0, (Marker::LoopEnd, s.loop_points.1));
-                        markers.insert(0, (Marker::LoopStart, s.loop_points.0));
+                        let (ls, le) = s.loop_span();
+                        markers.insert(0, (Marker::LoopEnd, le));
+                        markers.insert(0, (Marker::LoopStart, ls));
                     }
-                    let flip = |f: f32| if s.reverse { 1.0 - f } else { f };
-                    if let Some((marker, _)) = markers.iter().find(|(_, f)| near(flip(*f))) {
+                    if let Some((marker, _)) = markers.iter().find(|(_, f)| near(*f)) {
                         return Some(Hit::Marker(*marker));
                     }
                     return Some(Hit::Wave);
@@ -1667,8 +1744,7 @@ impl Channel {
 
     /// The fraction of the waveform at window x.
     pub fn wave_at(&self, x: f32) -> f32 {
-        let f = ((x - WAVE.x) / WAVE.w).clamp(0.0, 1.0);
-        if self.settings.reverse { 1.0 - f } else { f }
+        ((x - WAVE.x) / WAVE.w).clamp(0.0, 1.0)
     }
 
     /// The window drawn as shapes, its corner at (0, 0).
@@ -1913,9 +1989,11 @@ impl Channel {
             });
         };
         if self.sample.is_some() && p.error.is_none() {
-            line(out, p.trim.0, design.text, "S");
-            line(out, p.trim.1, design.text, "E");
-            if let Some((ls, le)) = p.loop_points {
+            let s = &self.settings;
+            line(out, s.trim.0, design.text, "S");
+            line(out, s.trim.1, design.text, "E");
+            if s.loop_on {
+                let (ls, le) = s.loop_span();
                 line(out, ls, design.play, "L");
                 line(out, le, design.play, "L");
             }
@@ -2469,6 +2547,8 @@ mod tests {
             target: Target::Volume,
             settings: Settings::default(),
             sample: Some(sample()),
+            asset: None,
+            stale: false,
             problem: None,
             preview: Preview::default(),
         };
@@ -2512,6 +2592,105 @@ mod tests {
         let zone = channel.model_zone().unwrap();
         assert!(zone.get("asset").is_none());
         assert_eq!(zone["sha256"], "0".repeat(64));
+    }
+
+    fn channel() -> Channel {
+        let mut channel = Channel {
+            track: "t".to_owned(),
+            name: "Kick".to_owned(),
+            tab: Tab::Sample,
+            target: Target::Volume,
+            settings: Settings::default(),
+            sample: Some(sample()),
+            asset: None,
+            stale: false,
+            problem: None,
+            preview: Preview::default(),
+        };
+        channel.refresh();
+        channel
+    }
+
+    #[test]
+    fn loop_markers_survive_a_trim_dragged_across_them() {
+        let mut channel = channel();
+        channel.drag_marker(Marker::LoopStart, 0.3);
+        channel.drag_marker(Marker::LoopEnd, 0.4);
+        // The sample end dragged in past both loop points, then the loop markers dragged: once a panic.
+        channel.drag_marker(Marker::TrimEnd, 0.1);
+        channel.drag_marker(Marker::LoopStart, 0.05);
+        channel.drag_marker(Marker::LoopEnd, 0.9);
+        channel.drag_marker(Marker::TrimStart, 0.95);
+        channel.drag_marker(Marker::LoopEnd, 0.0);
+        let s = &channel.settings;
+        let (ls, le) = s.loop_span();
+        assert!(s.trim.0 <= ls && ls <= le && le <= s.trim.1, "{s:?}");
+        assert_eq!(s.loop_points, (ls, le));
+        assert!(channel.preview.error.is_none());
+    }
+
+    #[test]
+    fn markers_keep_their_place_when_the_sample_is_reversed() {
+        let mut channel = channel();
+        channel.drag_marker(Marker::TrimStart, 0.2);
+        channel.press(Control::Reverse, false);
+        assert!(channel.settings.reverse);
+        let x = WAVE.x + 0.2 * WAVE.w;
+        assert_eq!(
+            channel.hit(x, WAVE.y + 50.0),
+            Some(Hit::Marker(Marker::TrimStart))
+        );
+        assert!((channel.wave_at(x) - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stretch_knobs_wait_for_release_and_the_picture_keeps_the_source() {
+        let mut channel = channel();
+        let before = channel.preview.clone();
+        channel.drag(Control::StretchMul, 2.0);
+        assert!(channel.stale);
+        assert_eq!(
+            channel.preview, before,
+            "nothing made while the knob is held"
+        );
+        channel.settle();
+        assert!(!channel.stale);
+        assert!((channel.preview.seconds - 2.0).abs() < 0.01);
+        // The waveform is still the source's: a stretch only changes the note.
+        assert_eq!(channel.preview.wave, before.wave);
+        channel.drag(Control::Cutoff, 0.5);
+        assert!(!channel.stale, "other knobs work at once");
+    }
+
+    #[test]
+    fn browsing_goes_on_past_a_sample_that_will_not_load() {
+        let mut channel = channel();
+        let assets = vec![
+            ("a".repeat(64), PathBuf::from("/nowhere/a.wav")),
+            ("b".repeat(64), PathBuf::from("/nowhere/b.wav")),
+            ("c".repeat(64), PathBuf::from("/nowhere/c.wav")),
+        ];
+        channel.pick_from(&assets, 0);
+        assert!(channel.sample.is_none() && channel.problem.is_some());
+        channel.pick_from(&assets, 1);
+        assert_eq!(channel.asset, Some("b".repeat(64)));
+        channel.pick_from(&assets, 1);
+        assert_eq!(channel.asset, Some("c".repeat(64)));
+        channel.pick_from(&assets, -1);
+        assert_eq!(channel.asset, Some("b".repeat(64)));
+    }
+
+    #[test]
+    fn asset_paths_are_found_under_the_projects_root() {
+        let root = Path::new("/home/me/XynOS/Projects");
+        assert_eq!(
+            asset_file(Path::new("song/audio/kick.wav"), Some(root)),
+            root.join("song/audio/kick.wav")
+        );
+        assert_eq!(
+            asset_file(Path::new("/srv/kick.wav"), Some(root)),
+            PathBuf::from("/srv/kick.wav")
+        );
     }
 
     #[test]

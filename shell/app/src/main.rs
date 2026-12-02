@@ -2217,7 +2217,7 @@ mod tests {
             if tab == Tab::Envelope {
                 let _ = shell.update(Message::Channel(channel::Act::Target(Target::ModX)));
                 let _ = shell.update(Message::Channel(channel::Act::Press(Control::EnvOn, false)));
-                let _ = shell.update(Message::Channel(channel::Act::Set(
+                let _ = shell.update(Message::Channel(channel::Act::Drag(
                     Control::EnvAmount,
                     -0.6,
                 )));
@@ -2232,7 +2232,7 @@ mod tests {
                     0.6,
                 )));
                 let _ = shell.update(Message::Channel(channel::Act::TuneLoop));
-                let _ = shell.update(Message::Channel(channel::Act::Set(Control::FadeIn, 40.0)));
+                let _ = shell.update(Message::Channel(channel::Act::Drag(Control::FadeIn, 40.0)));
             }
             let mut ui = Simulator::with_size(settings(), size, shell.view());
             let shot = ui.snapshot(&theme()).expect("the window is drawn");

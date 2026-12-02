@@ -233,8 +233,14 @@ impl PreparedLfo {
 
     /// Wave times depth, in `-|amount|..=|amount|`.
     pub(crate) fn value(&self, age: u64) -> f64 {
+        let (wave, ramp) = self.parts(age);
+        wave * ramp * self.amount
+    }
+
+    /// The raw wave in `-1..=1` and the delay-and-attack ramp in `0..=1`.
+    pub(crate) fn parts(&self, age: u64) -> (f64, f64) {
         if age < self.delay {
-            return 0.0;
+            return (0.0, 0.0);
         }
         let age = age - self.delay;
         let ramp = if self.attack == 0 {
@@ -263,7 +269,7 @@ impl PreparedLfo {
                 }
             }
         };
-        wave * ramp * self.amount
+        (wave, ramp)
     }
 }
 

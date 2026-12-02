@@ -169,6 +169,25 @@ fn volume_lfo_is_a_tremolo_that_never_exceeds_full_level() {
 }
 
 #[test]
+fn negative_tremolo_dips_at_the_wave_top_and_fades_in_with_the_attack() {
+    let pcm: Arc<[f32]> = vec![1.0; 8000].into();
+    let mut zone = SamplerZone::new(pcm, Channels::Mono, RATE);
+    zone.modulation.volume_lfo = Lfo {
+        enabled: true,
+        amount: -0.5,
+        shape: LfoShape::Pulse,
+        rate_hz: 10.0,
+        ..Lfo::default()
+    };
+    let out = run(zone.clone(), 800, &[on(0)]);
+    assert_eq!(out[100][0], 0.5, "the top of the wave dips");
+    assert_eq!(out[500][0], 1.0);
+    zone.modulation.volume_lfo.delay = Duration::from_millis(100);
+    let out = run(zone, 800, &[on(0)]);
+    assert_eq!(out[100][0], 1.0, "full level during the delay");
+}
+
+#[test]
 fn filter_cutoff_follows_mod_x() {
     let render = |x_amount: f32| {
         let mut zone = SamplerZone::new(sine(8000, 4.0), Channels::Mono, RATE);
