@@ -153,7 +153,8 @@ pkgs.testers.runNixOSTest {
     with subtest("the hint line names what the pointer is over"):
         # The tablet takes absolute places, 0 to 32767 across the 1280 × 800 screen. The pointer goes in steps to
         # a place, so that the window sees it move onto what lies there; the hint row then names it. The places
-        # are the window's as it opens at the top left: the first clip of Drums, then the Play key.
+        # are the window's as it opens maximized, its 1920 by 1080 page scaled by two thirds under a 29-pixel title
+        # bar: the first clip of Drums, then the Play key.
         qmp = machine.qmp_client
         assert qmp is not None, "the driver has a QMP session once the machine runs"
         # The driver types the arguments as strings only; the event list is what QMP takes.
@@ -170,9 +171,9 @@ pkgs.testers.runNixOSTest {
                 time.sleep(0.2)
             time.sleep(1)
 
-        point(313, 147)
+        point(520, 113)
         machine.screenshot("hint")
-        point(48, 89)
+        point(275, 57)
         machine.screenshot("hint-play")
         machine.succeed("pgrep -u developer -f bin/xyn-shell")
 

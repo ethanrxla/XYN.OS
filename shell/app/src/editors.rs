@@ -83,7 +83,11 @@ impl canvas::Program<Message> for Rack<'_> {
             Event::Mouse(mouse::Event::CursorLeft) => hover(&mut state.over, None),
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let at = cursor.position_in(bounds)?;
-                let message = match shell.rack.spot(view, at.x, at.y)? {
+                // The rack is a window over the playlist: a press on no control of it stops here.
+                let Some(spot) = shell.rack.spot(view, at.x, at.y) else {
+                    return Some(canvas::Action::capture());
+                };
+                let message = match spot {
                     rack::Spot::Light(index) => Message::Mute(index),
                     rack::Spot::Pan(_) => Message::Told("Pan has no engine call yet"),
                     rack::Spot::Swing => Message::Told("Swing has no engine call yet"),
@@ -98,14 +102,25 @@ impl canvas::Program<Message> for Rack<'_> {
                 };
                 Some(canvas::Action::publish(message).and_capture())
             }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+            // Right-click on a channel's button opens its channel settings.
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+                if cursor.position_in(bounds).is_some_and(|at| {
+                    matches!(
+                        shell.rack.spot(view, at.x, at.y),
+                        Some(rack::Spot::Choose(_))
+                    )
+                }) =>
+            {
                 let at = cursor.position_in(bounds)?;
-                match shell.rack.spot(view, at.x, at.y)? {
-                    rack::Spot::Choose(line) => {
-                        Some(canvas::Action::publish(Message::OpenChannel(line)).and_capture())
-                    }
-                    _ => None,
-                }
+                let Some(rack::Spot::Choose(line)) = shell.rack.spot(view, at.x, at.y) else {
+                    return None;
+                };
+                Some(canvas::Action::publish(Message::OpenChannel(line)).and_capture())
+            }
+            // Nor do its other buttons' presses reach the playlist under it.
+            Event::Mouse(mouse::Event::ButtonPressed(_)) => {
+                cursor.position_in(bounds)?;
+                Some(canvas::Action::capture())
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
                 if state.knob.is_some() =>
