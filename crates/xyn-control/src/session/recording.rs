@@ -58,6 +58,9 @@ pub struct RecordedNote {
 
 const TICKS_PER_STEP: u32 = TICKS_PER_BEAT / 4;
 const STEPS_PER_BAR: u32 = 16;
+/// The note data one take batch may carry, half a message frame: its model event repeats
+/// the commands, and the rest of the frame is the event around them.
+const TAKE_BATCH_BYTES: usize = xyn_protocol::MAX_MESSAGE_BYTES / 2;
 
 /// One pattern's worth of a MIDI take: where it goes on the timeline, how long it is, and its
 /// notes in ticks from its start.
@@ -247,8 +250,8 @@ impl<E: EngineControl> Session<E> {
             .track_name(&take.track_id)
             .unwrap_or("Track")
             .to_owned();
-        let mut patterns = Vec::new();
-        let mut clips = Vec::new();
+        // Each part is a pattern (create, notes) and the clip that places it.
+        let mut made = Vec::with_capacity(parts.len());
         for part in &parts {
             let pattern = fresh_id().map_err(|err| file_error(err, ErrorCode::IoError))?;
             let bar = part.start_tick / (STEPS_PER_BAR * TICKS_PER_STEP) + 1;
@@ -256,26 +259,60 @@ impl<E: EngineControl> Session<E> {
                 .chars()
                 .take(MAX_LABEL_CHARS)
                 .collect();
-            patterns.push(json!({"command":"pattern.create","args":{
-                "patternId":pattern,"name":name.trim_end(),"lengthSteps":part.steps.max(1)}}));
-            patterns.push(json!({"command":"pattern.setNotes","args":{
-                "patternId":pattern,"notes":part.notes}}));
-            clips.push(json!({"command":"clip.place","args":{
+            let pattern_commands = [
+                json!({"command":"pattern.create","args":{
+                    "patternId":pattern,"name":name.trim_end(),"lengthSteps":part.steps.max(1)}}),
+                json!({"command":"pattern.setNotes","args":{
+                    "patternId":pattern,"notes":part.notes}}),
+            ];
+            let clip = json!({"command":"clip.place","args":{
                 "clipId":fresh_id().map_err(|err| file_error(err, ErrorCode::IoError))?,
-                "trackId":take.track_id,"patternId":pattern,"startTick":part.start_tick}}));
+                "trackId":take.track_id,"patternId":pattern,"startTick":part.start_tick}});
+            let bytes = pattern_commands
+                .iter()
+                .chain([&clip])
+                .map(|command| serde_json::to_vec(command).map_or(usize::MAX, |b| b.len()))
+                .fold(0usize, usize::saturating_add);
+            made.push((pattern_commands, clip, bytes));
         }
-        // One transaction holds at most 32 commands: up to ten patterns with their clips (160
-        // bars), so one undo takes a take of that length away. A longer take is committed in
-        // several such steps.
+        // One transaction holds at most 32 commands (ten parts with their clips, 160 bars),
+        // and its model event must fit one message frame, so dense parts go in smaller
+        // batches. One undo takes one batch away. A part alone always fits: 4096 notes are
+        // well under the budget.
+        let mut batches: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut start = 0;
+        let mut bytes = 0usize;
+        for (index, (_, _, size)) in made.iter().enumerate() {
+            if index > start
+                && (index - start == 10 || bytes.saturating_add(*size) > TAKE_BATCH_BYTES)
+            {
+                batches.push(start..index);
+                start = index;
+                bytes = 0;
+            }
+            bytes = bytes.saturating_add(*size);
+        }
+        if start < made.len() {
+            batches.push(start..made.len());
+        }
         let mut journal = None;
         let mut unplaced = None;
-        for (patterns, clips) in patterns.chunks(20).zip(clips.chunks(10)) {
-            let placed = [patterns, clips].concat();
+        for batch in batches {
+            let parts = &made[batch];
+            let patterns: Vec<Value> = parts
+                .iter()
+                .flat_map(|(pattern, _, _)| pattern.iter().cloned())
+                .collect();
+            let placed: Vec<Value> = patterns
+                .iter()
+                .cloned()
+                .chain(parts.iter().map(|(_, clip, _)| clip.clone()))
+                .collect();
             let warning = match self.commit_take(placed) {
                 Ok(warning) => warning,
                 // The clips do not fit (another clip is in the way, or the project holds as
                 // many as it can): keep the notes as patterns without clips.
-                Err(err) => match self.commit_take(patterns.to_vec()) {
+                Err(err) => match self.commit_take(patterns) {
                     Ok(warning) => {
                         unplaced = Some(err.message);
                         warning
@@ -297,9 +334,19 @@ impl<E: EngineControl> Session<E> {
             };
             journal = journal.or(warning);
         }
-        if let Some(path) = &take.source {
-            let _ = fs::remove_file(path);
-        }
+        // A batch that is in the project but not in its journal is lost if the daemon exits
+        // before a save, so the file stays until then and the warning names it.
+        let journal = match (journal, &take.source) {
+            (Some(warning), Some(path)) => Some(format!(
+                "{warning}; the take is also kept in {}",
+                path.display()
+            )),
+            (journal, Some(path)) => {
+                let _ = fs::remove_file(path);
+                journal
+            }
+            (journal, None) => journal,
+        };
         self.events.publish(
             self.revision,
             EventKind::RecordTake,
@@ -307,8 +354,9 @@ impl<E: EngineControl> Session<E> {
             None,
         );
         Ok(match (unplaced, journal) {
-            (Some(why), _) => Some(format!(
-                "the notes are kept as a pattern that is not on the track: {why}"
+            (Some(why), journal) => Some(format!(
+                "the notes are kept as a pattern that is not on the track: {why}{}",
+                journal.map(|j| format!("; {j}")).unwrap_or_default()
             )),
             (None, journal) => journal,
         })

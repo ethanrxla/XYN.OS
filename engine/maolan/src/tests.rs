@@ -2105,3 +2105,50 @@ fn arming_an_audio_track_while_recording_midi_waits_for_the_stop() {
     rig.ok("track.set", json!({"trackId": A, "arm": true}));
     assert!(rig.fake.borrow().capture);
 }
+
+#[test]
+fn a_dense_midi_take_is_committed_in_batches_that_fit_one_message() {
+    let mut rig = midi_rig();
+    // A sixteen-note chord every sixteenth for 64 bars: four patterns of 4096 notes. One step
+    // holding all four would make a model event larger than half a message frame.
+    let sixteenth = 6_000;
+    rig.fake.borrow_mut().played = (0..64 * 16)
+        .flat_map(|step| (0..16).map(move |n| (step * sixteenth, 3_000, 60 + n, 100)))
+        .collect();
+    // The project is too large for the rig's checks, which read it in one message.
+    let before = rig.call("transport.record", json!({})).revision;
+    let stop = rig.call("transport.stop", json!({}));
+    assert_eq!(stop.status, Status::Applied, "{stop:?}");
+    let result = stop.result.unwrap();
+    assert!(result.get("takeWarnings").is_none(), "{result}");
+    // One revision for the stop itself, then one for each batch: two parts would make one.
+    assert!(stop.revision - before > 2, "dense parts go in smaller batches");
+}
+
+#[test]
+fn a_midi_take_the_journal_could_not_keep_stays_on_disk() {
+    let mut rig = recording_rig();
+    rig.fake.borrow_mut().midi_devices = vec!["midiC1D0".into()];
+    rig.ok("project.save", json!({"path": "song.json"}));
+    rig.ok("project.open", json!({"path": "song.json"}));
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok("track.set", json!({"trackId": KEYS, "arm": true}));
+    // The journal changes under the session, so the take's edit cannot be appended to it.
+    let journal = rig.root.join(".xyn-journals").join("song.json");
+    let mut file = std::fs::OpenOptions::new().append(true).open(&journal).unwrap();
+    std::io::Write::write_all(&mut file, b"x").unwrap();
+    rig.fake.borrow_mut().played = vec![(0, 4_800, 60, 100)];
+    rig.ok("transport.record", json!({}));
+    let state = rig.ok("transport.stop", json!({}));
+    let warnings = state["takeWarnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{state}");
+    let reason = warnings[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("journal sync failed"), "{reason}");
+    assert!(reason.contains("the take is also kept in"), "{reason}");
+    let kept: Vec<_> = std::fs::read_dir(rig.root.join("takes"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "mid"))
+        .collect();
+    assert_eq!(kept.len(), 1, "the take's file is kept until a save");
+}
