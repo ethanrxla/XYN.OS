@@ -437,3 +437,37 @@ predates the daemon's new workspace dependencies. Claude owns that
 package and live-engine, PipeWire, Nix and VM verification.
 
 Block P and the Codex 2 chain are complete.
+
+## Prompt 39, Block W review fixes
+
+Branch `codex/c2-review-fixes-8` starts at `9b5d34e` from `origin/codex/c2-daemon-parity`, including Claude's Maolan adapter and packaging changes. Implementation and fixtures ran from `D:\XYN.OS\codex-2`.
+
+- A missing remembered checkpoint warns while a healthy engine remains available. `renamed_checkpoint_can_be_opened_after_a_missing_startup_warning` and `a_refused_switch_keeps_a_missing_checkpoint_remembered` cover both attachment outcomes.
+- `socket_client_keeps_startup_warning_when_reassembling_project_pages` guards the warning forwarding already present in the base. `latency_output_matches_golden_report` covers nonzero bus compensation.
+- `waiting_scan_enters_a_fresh_budget_after_exhaustion` checks that a later submission starts when the daemon renews the budget. The test models a spent budget without needing scanner namespaces in CI. `lab_only_builds_are_individually_pageable_and_unavailable_for_restore` covers the separate archive entries and restore inventory.
+- `existing_mute_override_displaces_the_new_output_default` and `explicit_collision_names_both_actions` cover TUI key precedence.
+- `periodic_checkpoint_keeps_long_gain_sessions_writable_and_recovers_the_last_edit` and `failed_automatic_checkpoint_emits_a_project_warning_and_preserves_edits` cover durable autosave, failed checkpoint events and the attached path.
+- Windows `cargo test --locked -p xyn-model -p xyn-protocol` passed 14 tests. The native Windows control build stops in Linux-only `seccompiler`. In the initial Linux run, `engine-maolan` passed and `check` failed. The rerun is pending. No dependency or licence changes. Revert the implementation to roll back, keeping checkpoint and journal backups together.
+
+## Prompt 40, engine context and audio clip removal
+
+Branch codex/c2-engine-context stacks on prompt 39 and preserves Claude's Maolan adapter changes.
+
+- opening_bundle_resolves_audio_against_the_engine_asset_base checks the context in a mock with bundled audio. Claude can resolve restored asset paths against asset_root.
+- installed_registry_lookups_precede_engine_edits_and_restore_missing_placeholders checks known, unknown and quarantined descriptors and placeholder recovery. Claude can recheck the registered hash in resolve_plugin.
+- removing_audio_is_acknowledged_undoable_and_replayed_with_exact_clip_metadata covers removal, model history and the journal. audio_clip_remove_schema_and_wire_require_only_the_clip_id checks schema and decode.
+- Windows model and protocol tests passed all 15. Linux CI is pending. No dependency or licence changes. Revert the implementation to roll back, retaining checkpoint and journal backups together.
+
+## Prompt 41, recording take wiring
+
+Branch codex/c2-take-wiring is based on prompt 40 and merges the two
+published Codex 1 take-import commits from PR #95. The standalone
+Maolan packaging for the new dependency is pending under the Block W
+engine ownership rule.
+
+- stopped_recording_imports_and_undoes_one_asset_and_clip_transaction checks the actual WAV import, event and atomic undo.
+- truncated_recording_warns_and_keeps_the_original_without_placing_a_clip checks the typed warning and unchanged source.
+- two_recorded_tracks_are_placed_with_distinct_clip_ids checks independent take commits and identical asset reuse.
+- startup_salvages_a_torn_take_without_changing_the_original checks daemon startup recovery.
+- Prompt 39 commit 6c887cf passed the GitHub check and engine-maolan jobs in run 46735106012. Prompt 40 commit 488c98a passed all 15 native Windows model and protocol tests and all ten Linux bundle tests. Prompt 41 verification is pending.
+- The shared UUID helper uses the getrandom version already in the workspace. No third-party package or licence changes. Revert the implementation to roll back and keep recording sources and journals.

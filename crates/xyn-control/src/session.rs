@@ -3,10 +3,14 @@ mod engine_health;
 mod launch;
 mod meters;
 pub use meters::MeterTrack;
+mod plugins;
+mod recording;
+pub use recording::{FinishedTake, WaveEncoding};
 mod render;
 
 use std::collections::VecDeque;
 use std::io;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use serde_json::Value;
@@ -14,7 +18,7 @@ use xyn_protocol::{
     API_VERSION, Capabilities, Command, EngineStatus, Error, ErrorCode, EventKind,
     MAX_MESSAGE_BYTES, MAX_TRANSACTION_COMMANDS, PluginInstance, PluginManifest, PluginParameter,
     ProjectOpen, Request, Response, Status, Transaction, TransactionCommand, TransportCommand,
-    TransportState, tool_request,
+    TransportMode, TransportState, tool_request,
 };
 
 use crate::events::{Events, Subscription, gain_gesture};
@@ -23,7 +27,7 @@ use crate::journal::{Edit, Journal};
 use crate::manifests::Manifests;
 use crate::project::{MAX_LABEL_CHARS, Project, error};
 use crate::storage::{ProjectFileAccess, ProjectStore, validate_path};
-use crate::{checkpoint, libraries::LibraryServices};
+use crate::{PluginLocation, checkpoint, libraries::LibraryServices};
 
 pub(crate) const MAX_ERROR_MESSAGE_BYTES: usize = 512;
 const MAX_PREVIEW_ASSET_BYTES: u64 = 16 * 1024 * 1024;
@@ -34,6 +38,13 @@ const MAX_NOTE_RECEIPT_BYTES: usize = 384 * 1024;
 const SNAPSHOT_ENVELOPE_RESERVE: usize = 1024;
 const PAGE_BYTES: usize = 128 * 1024;
 const PAGE_STRING_BYTES: usize = 4096;
+
+/// Host-selected location for the asset paths in a restored model.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProjectContext {
+    pub asset_root: Option<PathBuf>,
+    pub bundle: bool,
+}
 
 /// Engine adapter called exclusively on the control thread.
 pub trait EngineControl {
@@ -97,6 +108,12 @@ pub trait EngineControl {
         ))
     }
 
+    /// Return closed files from the recording that just stopped. Hand off
+    /// trusted frame counts and capture geometry from the recording operation.
+    fn recording_finished(&mut self) -> Vec<FinishedTake> {
+        Vec::new()
+    }
+
     /// Atomically replace the project graph with a validated snapshot and keep
     /// the independent transport state intact.
     /// On failure the engine is unchanged. Used for history and project restore.
@@ -122,10 +139,32 @@ pub trait EngineControl {
         48_000
     }
 
+    /// Replace the graph with the context for its asset paths. A project switch
+    /// clears old runtime launch state. Legacy adapters keep their restore hooks.
+    fn restore_project_with_context(
+        &mut self,
+        snapshot: &Value,
+        _context: &ProjectContext,
+        opening: bool,
+    ) -> Result<(), Error> {
+        if opening {
+            self.restore_open_project(snapshot)
+        } else {
+            self.restore_project(snapshot)
+        }
+    }
+
+    /// A save attached an existing graph to a different checkpoint.
+    fn project_context_changed(&mut self, _context: &ProjectContext) {}
+
     /// A project switch clears old runtime launch state in the engine.
     fn restore_open_project(&mut self, snapshot: &Value) -> Result<(), Error> {
         self.restore_project(snapshot)
     }
+
+    /// Provide a registry lookup ahead of the validated edit or graph restore.
+    /// Recheck the content identity before loading code from this path.
+    fn resolve_plugin(&mut self, _location: &PluginLocation) {}
 
     /// Whether the host registry can instantiate this descriptor at restore.
     fn has_plugin_descriptor(&self, _plugin_id: &str) -> bool {
@@ -282,7 +321,7 @@ impl<E: EngineControl> Session<E> {
         );
         match result {
             Err(err) if err.code == ErrorCode::NotFound => {
-                self.warn_startup(&err);
+                self.warn_startup(&err, false);
                 Ok(self
                     .startup_warning
                     .as_ref()
@@ -294,13 +333,33 @@ impl<E: EngineControl> Session<E> {
 
     /// Preserve startup health even when there is no remembered checkpoint.
     pub fn record_initial_engine_health(&mut self) -> Option<&str> {
-        if self.startup_warning.is_none()
+        if self.restart_restore_error.is_none()
             && let Err(err) = self.require_engine()
         {
-            self.warn_startup(&err);
+            self.warn_startup(&err, true);
             return self.startup_warning.as_deref();
         }
         None
+    }
+
+    /// Number of stored edits since the last checkpoint for a writable attachment.
+    pub fn attached_journal_records(&self) -> usize {
+        self.active_file
+            .as_ref()
+            .filter(|active| !active.read_only)
+            .and_then(|active| active.journal.as_ref())
+            .map_or(0, Journal::record_count)
+    }
+
+    /// Notify the existing project event feed without advancing the revision.
+    pub fn report_checkpoint_warning(&mut self, warning: &str) {
+        let warning = &warning[..warning.floor_char_boundary(MAX_ERROR_MESSAGE_BYTES)];
+        self.events.publish(
+            self.revision,
+            EventKind::Project,
+            serde_json::json!({"command":"project.checkpoint", "status":"failed", "journalWarning":warning}),
+            None,
+        );
     }
 
     /// O(model and checkpoint bytes + storage sync). Keep the current revision.
@@ -613,6 +672,8 @@ impl<E: EngineControl> Session<E> {
             snapshot["undoDepth"] = undo.into();
             snapshot["redoDepth"] = redo.into();
             snapshot["masterTrackId"] = self.project.master_track_id().into();
+            snapshot["projectPath"] =
+                serde_json::json!(self.attached_project().map(|(path, _)| path));
             snapshot["transport"] = serde_json::json!(self.transport);
             snapshot["engineStatus"] = self.engine_status_payload();
             let encoded = serde_json::to_string(&snapshot)
@@ -685,6 +746,7 @@ impl<E: EngineControl> Session<E> {
                     "cannot save over a registered audio asset",
                 ));
             }
+            let changes_attachment = self.attached_project() != Some((file.path.as_str(), false));
             let outcome = self.with_project_file(
                 &file.path,
                 false,
@@ -692,6 +754,10 @@ impl<E: EngineControl> Session<E> {
                 ErrorCode::IoError,
                 Self::save_project,
             )?;
+            if changes_attachment {
+                let context = self.project_context(self.bundle_origin.is_some());
+                self.engine.project_context_changed(&context);
+            }
             self.events.publish(
                 self.revision,
                 EventKind::Project,
@@ -712,7 +778,10 @@ impl<E: EngineControl> Session<E> {
         if matches!(command, Command::ProjectNew(_)) {
             let project = Project::default();
             let payload = project_payload(&project)?;
-            self.call_engine(|engine| engine.restore_open_project(&payload))?;
+            let context = self.project_context(false);
+            self.call_engine(|engine| {
+                engine.restore_project_with_context(&payload, &context, true)
+            })?;
             self.launches = launch::LaunchSchedule::default();
             self.project = project;
             self.active_file = None;
@@ -753,11 +822,18 @@ impl<E: EngineControl> Session<E> {
                     ));
                 }
             }
+            let ending_recording = action == TransportCommand::Stop
+                && self
+                    .transport
+                    .is_some_and(|state| state.mode == TransportMode::Recording);
             let acknowledged = self.call_engine(|engine| engine.transport(action))?;
             self.transport = Some(acknowledged);
             self.revision = next;
-            let state = serde_json::json!(acknowledged);
+            let mut state = serde_json::json!(acknowledged);
             self.publish_transport(next);
+            if ending_recording && acknowledged.mode == TransportMode::Stopped {
+                self.finish_recording(&mut state);
+            }
             return Ok(Some(state));
         }
         self.require_writer()?;
@@ -768,7 +844,9 @@ impl<E: EngineControl> Session<E> {
                 .target(undo)
                 .ok_or_else(|| error(ErrorCode::NotFound, "history is empty"))?;
             checkpoint::check_history_size(target)?;
-            let payload = bundle::engine_payload(target)?;
+            let payload = bundle::engine_payload(target, self.bundle_origin.as_deref())?;
+            let locations = self.restore_plugin_locations(target);
+            let context = self.project_context(self.bundle_origin.is_some());
             let edit = if undo {
                 Edit::Undo {
                     project: target,
@@ -782,7 +860,9 @@ impl<E: EngineControl> Session<E> {
             };
             let record = self.prepare_journal(next, edit)?;
             let changed = target.transport_metadata_changed(&self.project);
-            self.call_engine(|engine| engine.restore_project(&payload))?;
+            self.call_engine(|engine| {
+                plugins::restore_with_plugins(engine, &payload, &context, &locations, false)
+            })?;
             self.history.apply(undo, &mut self.project);
             self.launches.retain_tracks(&self.project);
             let outcome = self.finish_journal(next, record);
@@ -801,17 +881,7 @@ impl<E: EngineControl> Session<E> {
             return Ok(outcome);
         }
         if let Command::ProjectTransaction(transaction) = command {
-            let (staged, commands) = self.stage_transaction(request, transaction, None)?;
-            let (record, delta) = self.prepare_commands(next, &commands)?;
-            self.apply_engine_transaction(&commands)?;
-            let changed = staged.transport_metadata_changed(&self.project);
-            self.commit_edit(staged, None, &commands);
-            let outcome = self.finish_journal(next, record);
-            self.events.publish(next, EventKind::Model, delta, None);
-            if changed {
-                self.publish_transport(next);
-            }
-            return Ok(outcome);
+            return self.apply_transaction(request, transaction, next);
         }
         let command = &self
             .manifests
@@ -821,7 +891,13 @@ impl<E: EngineControl> Session<E> {
         self.check_asset(command, None)?;
         checkpoint::check_history_size(&staged)?;
         let (record, delta) = self.prepare_commands(next, std::slice::from_ref(command))?;
-        self.call_engine(|engine| engine.apply(command))?;
+        let location = self.plugin_location_for(command)?;
+        self.call_engine(|engine| {
+            if let Some(location) = &location {
+                engine.resolve_plugin(location);
+            }
+            engine.apply(command)
+        })?;
         let changed = staged.transport_metadata_changed(&self.project);
         self.commit_edit(
             staged,
@@ -831,6 +907,25 @@ impl<E: EngineControl> Session<E> {
         let outcome = self.finish_journal(next, record);
         self.events
             .publish(next, EventKind::Model, delta, gain_gesture(command));
+        if changed {
+            self.publish_transport(next);
+        }
+        Ok(outcome)
+    }
+
+    fn apply_transaction(
+        &mut self,
+        request: &Request,
+        transaction: &Transaction,
+        next: u64,
+    ) -> Result<Option<Value>, Error> {
+        let (staged, commands) = self.stage_transaction(request, transaction, None)?;
+        let (record, delta) = self.prepare_commands(next, &commands)?;
+        self.apply_engine_transaction(&commands)?;
+        let changed = staged.transport_metadata_changed(&self.project);
+        self.commit_edit(staged, None, &commands);
+        let outcome = self.finish_journal(next, record);
+        self.events.publish(next, EventKind::Model, delta, None);
         if changed {
             self.publish_transport(next);
         }
@@ -888,13 +983,17 @@ impl<E: EngineControl> Session<E> {
                     saved.journal_coverage,
                 );
                 session.mark_missing(&mut recovered.project);
-                let payload = bundle::engine_payload(&recovered.project)?;
-                let offline =
-                    match session.call_engine(|engine| engine.restore_open_project(&payload)) {
-                        Ok(()) => None,
-                        Err(err) if startup => Some(err),
-                        Err(err) => return Err(err),
-                    };
+                let origin = active.files.is_bundle().then_some(active.path.as_str());
+                let payload = bundle::engine_payload(&recovered.project, origin)?;
+                let locations = session.restore_plugin_locations(&recovered.project);
+                let context = session.project_context(origin.is_some());
+                let offline = match session.call_engine(|engine| {
+                    plugins::restore_with_plugins(engine, &payload, &context, &locations, true)
+                }) {
+                    Ok(()) => None,
+                    Err(err) if startup => Some(err),
+                    Err(err) => return Err(err),
+                };
                 session.bundle_origin = active.files.is_bundle().then(|| active.path.clone());
                 session.launches = launch::LaunchSchedule::default();
                 let mut journal = recovered.journal;
@@ -918,7 +1017,7 @@ impl<E: EngineControl> Session<E> {
                 }));
 
                 if let Some(err) = offline {
-                    session.warn_startup(&err);
+                    session.warn_startup(&err, true);
                 }
                 if startup && let Some(reason) = &session.startup_warning {
                     warning = Some(warning.map_or_else(
@@ -1192,6 +1291,8 @@ impl<E: EngineControl> Session<E> {
             }
             staged
                 .apply(&command)
+                .map_err(|err| indexed_error(index, err))?;
+            self.plugin_location_for(&command)
                 .map_err(|err| indexed_error(index, err))?;
             self.check_asset(&command, asset_budget.as_mut())
                 .map_err(|err| indexed_error(index, err))?;

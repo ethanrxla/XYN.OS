@@ -1,10 +1,11 @@
 //! Control-thread adapters for host-configured audio services.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs::File,
     io::{self, Read},
-    path::Path,
+    os::unix::ffi::OsStringExt,
+    path::{Path, PathBuf},
     time::Instant,
 };
 
@@ -29,6 +30,7 @@ use crate::project::error;
 
 const MAX_CATALOG_BYTES: u64 = 1024 * 1024;
 const PAGE: usize = 32;
+const SCAN_BATCH_INTERVAL_MS: u64 = 1_000;
 const MAX_RECALL_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Default)]
@@ -36,6 +38,7 @@ pub struct LibraryServices {
     recall: Option<Box<dyn RecallAccess>>,
     trace: Option<Graph>,
     catalog: BTreeMap<String, String>,
+    installed: Option<BTreeMap<String, Vec<PluginLocation>>>,
     lab: Option<xyn_plugin_lab::Registry>,
     scans: Option<Scans>,
 }
@@ -45,6 +48,7 @@ struct Scans {
     queue: ScanQueue,
     candidates: BTreeMap<String, Candidate>,
     epoch: Instant,
+    next_batch_at: u64,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +63,31 @@ struct RegistryFile {
 struct Descriptor {
     plugin_id: String,
     name: String,
+}
+
+/// Installed plug-in location supplied to adapters, never to socket clients.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginLocation {
+    pub plugin_id: String,
+    pub format: xyn_plugin_scan::Format,
+    pub path: PathBuf,
+    pub sha256: [u8; 32],
+    pub quarantined: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstalledRegistry {
+    version: u32,
+    entries: Vec<InstalledPlugin>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstalledPlugin {
+    path: Vec<u8>,
+    hash: [u8; 32],
+    manifest: xyn_plugin_scan::Manifest,
 }
 
 impl LibraryServices {
@@ -82,6 +111,9 @@ impl LibraryServices {
         if bytes.len() as u64 > MAX_CATALOG_BYTES {
             return Err(io::Error::other("plugin registry exceeds its byte limit"));
         }
+        if let Ok(registry) = serde_json::from_slice::<InstalledRegistry>(&bytes) {
+            return self.load_installed(registry);
+        }
         let config: RegistryFile = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
         if config.schema_version != 1 {
             return Err(io::Error::other("unsupported plugin registry version"));
@@ -96,7 +128,67 @@ impl LibraryServices {
             }
         }
         self.catalog = catalog;
+        self.installed = None;
         Ok(())
+    }
+
+    fn load_installed(&mut self, registry: InstalledRegistry) -> io::Result<()> {
+        if registry.version != 1 {
+            return Err(io::Error::other(
+                "unsupported installed plug-in registry version",
+            ));
+        }
+        let mut paths = BTreeSet::new();
+        let mut catalog = BTreeMap::new();
+        let mut locations = BTreeMap::<String, Vec<PluginLocation>>::new();
+        for entry in registry.entries {
+            let path = PathBuf::from(std::ffi::OsString::from_vec(entry.path));
+            if !xyn_plugin_scan::valid_path(&path)
+                || !paths.insert(path.clone())
+                || !xyn_plugin_scan::valid_manifest(&entry.manifest)
+            {
+                return Err(io::Error::other("invalid installed plug-in registry entry"));
+            }
+            let id = entry.manifest.uid;
+            catalog.entry(id.clone()).or_insert(entry.manifest.name);
+            locations
+                .entry(id.clone())
+                .or_default()
+                .push(PluginLocation {
+                    plugin_id: id,
+                    format: entry.manifest.format,
+                    path,
+                    sha256: entry.hash,
+                    quarantined: false,
+                });
+        }
+        self.catalog = catalog;
+        self.installed = Some(locations);
+        Ok(())
+    }
+
+    pub fn has_installed_registry(&self) -> bool {
+        self.installed.is_some()
+    }
+
+    pub(crate) fn plugin_location(&self, id: &str) -> Option<PluginLocation> {
+        let mut first_quarantined = None;
+        for location in self.installed.as_ref()?.get(id)? {
+            if self.scans.as_ref().is_some_and(|scan| {
+                matches!(
+                    scan.queue.status(&location.path),
+                    Some(QueueStatus::Quarantined { .. })
+                )
+            }) {
+                first_quarantined.get_or_insert(location);
+            } else {
+                return Some(location.clone());
+            }
+        }
+        first_quarantined.map(|location| PluginLocation {
+            quarantined: true,
+            ..location.clone()
+        })
     }
 
     pub fn set_trace(&mut self, graph: Graph) {
@@ -123,6 +215,7 @@ impl LibraryServices {
             queue,
             candidates,
             epoch: Instant::now(),
+            next_batch_at: SCAN_BATCH_INTERVAL_MS,
         });
     }
 
@@ -132,8 +225,11 @@ impl LibraryServices {
 
     pub(crate) fn poll(&mut self) {
         if let Some(scan) = &mut self.scans {
-            scan.queue
-                .poll(scan.epoch.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
+            let now = scan.epoch.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+            if now >= scan.next_batch_at && scan.queue.begin_batch_if_exhausted() {
+                scan.next_batch_at = now.saturating_add(SCAN_BATCH_INTERVAL_MS);
+            }
+            scan.queue.poll(now);
         }
     }
 
@@ -226,10 +322,13 @@ impl LibraryServices {
     }
 
     pub(crate) fn plugin_list(&self, cursor: usize) -> Value {
-        let descriptors = self.catalog.iter().map(|(id, name)| {
-            let builds: Vec<_> = self.lab.iter().flat_map(|lab| lab.by_uid(id))
-                .take(8).map(|record| json!({"hash":record.hash,"format":record.format,"version":record.vendor_version})).collect();
-            json!({"pluginId":id,"name":name,"builds":builds})
+        let descriptors = self
+            .catalog
+            .iter()
+            .map(|(id, name)| json!({"kind":"installed","pluginId":id,"name":name}));
+        let builds = self.lab.iter().flat_map(|lab| lab.builds()).map(|record| {
+            json!({"kind":"labBuild","hash":record.hash,"format":record.format,
+                "version":record.vendor_version,"classUids":record.class_uids})
         });
         let candidates = self.scans.iter().flat_map(|scans| {
             scans.candidates.iter().map(move |(id, candidate)| {
@@ -243,10 +342,10 @@ impl LibraryServices {
                     Some(QueueStatus::Changed) => "changed",
                     Some(QueueStatus::StartFailed(_)) => "startFailed",
                 };
-                json!({"candidateId":id,"format":candidate.format,"scanStatus":state})
+                json!({"kind":"scanCandidate","candidateId":id,"format":candidate.format,"scanStatus":state})
             })
         });
-        page(descriptors.chain(candidates), cursor)
+        page(descriptors.chain(builds).chain(candidates), cursor)
     }
 
     pub(crate) fn plugin_scan(&mut self, id: &str) -> Result<Value, Error> {
@@ -560,5 +659,71 @@ mod tests {
         let state = apply("project.get", json!({}));
         assert!(state["tracks"][track]["effects"][known]["missing"].is_null());
         assert_eq!(state["tracks"][track]["effects"][missing]["missing"], true);
+    }
+
+    #[test]
+    fn lab_only_builds_are_individually_pageable_and_unavailable_for_restore() {
+        use xyn_plugin_lab::{Format, Limits, Metadata, Registration, Registry};
+        let directory = tempfile::tempdir().unwrap();
+        let mut lab = Registry::new(Limits {
+            settle_ticks: 1,
+            ..Limits::default()
+        });
+        let uid = "00112233445566778899AABBCCDDEEFF";
+        let mut registered = Vec::new();
+        for n in 0..(PAGE + 1) {
+            let path = directory.path().join(format!("Build{n}.vst3"));
+            let contents = path.join("Contents");
+            let architecture = contents.join("x86_64-linux");
+            std::fs::create_dir_all(&architecture).unwrap();
+            std::fs::write(architecture.join("module.so"), n.to_le_bytes()).unwrap();
+            std::fs::write(
+                contents.join("moduleinfo.json"),
+                json!({
+                    "Name":"Example", "Version":"1.2.3", "Factory Info":{"Vendor":"Test"},
+                    "Classes":[{"CID":uid,"Category":"Audio Module Class"}]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let tick = (2 * n) as u64;
+            assert!(matches!(
+                lab.register(&path, Format::Vst3, &Metadata::default(), tick)
+                    .unwrap(),
+                Registration::Pending
+            ));
+            let Registration::Registered(build) = lab
+                .register(&path, Format::Vst3, &Metadata::default(), tick + 1)
+                .unwrap()
+            else {
+                panic!("expected a distinct Lab build");
+            };
+            registered.push(build.hash);
+        }
+        let mut libraries = LibraryServices::default();
+        libraries.set_lab(lab);
+        libraries
+            .catalog
+            .insert("installed:id".into(), "Installed".into());
+        assert!(libraries.has_descriptor("installed:id"));
+        assert!(!libraries.has_descriptor(uid));
+        let first = libraries.plugin_list(0);
+        assert_eq!(first["entries"][0]["kind"], "installed");
+        assert_eq!(first["nextCursor"], PAGE);
+        let second = libraries.plugin_list(PAGE);
+        assert!(second["nextCursor"].is_null());
+        let builds: Vec<_> = first["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .chain(second["entries"].as_array().unwrap())
+            .collect();
+        assert_eq!(builds.len(), registered.len());
+        for hash in registered {
+            assert!(builds.iter().any(|entry| entry["kind"] == "labBuild"
+                && entry["hash"] == json!(hash)
+                && entry["classUids"] == json!([uid])));
+        }
     }
 }

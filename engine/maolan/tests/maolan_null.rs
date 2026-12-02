@@ -132,8 +132,10 @@ fn adapter_drives_the_real_engine() {
     std::thread::sleep(std::time::Duration::from_millis(200));
     let stopped = engine.transport(TransportCommand::Stop).unwrap();
     assert_eq!(stopped.mode, TransportMode::Stopped);
+    // The null device captures nothing, so there is nothing to record.
     let err = engine.transport(TransportCommand::Record).unwrap_err();
     assert_eq!(err.code, ErrorCode::Unsupported);
+    assert!(err.message.contains("no audio input"), "{}", err.message);
     assert!(engine.failure().is_none());
 }
 
@@ -178,8 +180,9 @@ fn session_edits_and_undo_reach_the_real_engine() {
     call("project.new", json!({}));
     call("project.open", json!({"path": "song.json"}));
 
-    // `project.saveAs` publishes a portable bundle with the asset copied inside. The engine interface does
-    // not say where the bundle is, so the adapter refuses to guess (README, "Known gaps").
+    // `project.saveAs` publishes a portable bundle with the asset copied inside, under its hash
+    // and without a `.wav` name, which Maolan cannot open by type. Refused, not guessed
+    // (README, "Known gaps").
     call("project.saveAs", json!({"path": "song.xyn"}));
     call("project.new", json!({}));
     let response = session.dispatch(tool_request(
@@ -190,5 +193,76 @@ fn session_edits_and_undo_reach_the_real_engine() {
     ));
     let err = response.error.expect("bundle assets are refused");
     assert_eq!(err.code, ErrorCode::Unsupported);
-    assert!(err.message.contains("bundle"), "{}", err.message);
+    assert!(
+        err.message.contains("bundle") || err.message.contains(".wav"),
+        "{}",
+        err.message
+    );
+}
+
+/// Maolan records an armed track (silence, on the null device), writes the take as it stops,
+/// and the session places it: the engine then holds the take once, as the project's clip.
+#[test]
+fn a_take_recorded_by_the_real_engine_becomes_a_clip() {
+    let root = scratch("record");
+    let device = DeviceConfig {
+        record_silent_input: true,
+        ..null_device()
+    };
+    let engine = MaolanEngine::start(device, &root.join("engine"), &root).unwrap();
+    let mut session =
+        Session::new(engine).with_project_store(RootedProjectStore::new(&root).unwrap());
+    let mut n = 0;
+    let mut call = |session: &mut Session<MaolanEngine>, name: &str, args: Value| {
+        n += 1;
+        let response = session.dispatch(tool_request(format!("r{n}"), name.into(), args, None));
+        assert_eq!(
+            response.status,
+            Status::Applied,
+            "{name}: {:?}",
+            response.error
+        );
+        response.result.unwrap_or(Value::Null)
+    };
+    call(
+        &mut session,
+        "track.create",
+        json!({"trackId": A, "name": "Mic"}),
+    );
+    call(
+        &mut session,
+        "track.set",
+        json!({"trackId": A, "arm": true}),
+    );
+    let state = call(&mut session, "transport.record", json!({}));
+    assert_eq!(state["mode"], "recording");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let state = call(&mut session, "transport.stop", json!({}));
+    assert_eq!(state["mode"], "stopped");
+    assert!(state.get("takeWarnings").is_none(), "{state}");
+
+    let model = call(&mut session, "project.get", json!({}));
+    let clips = model["audioClips"].as_object().unwrap();
+    assert_eq!(clips.len(), 1, "{model}");
+    let clip = clips.values().next().unwrap();
+    assert_eq!(clip["trackId"], A);
+    assert!(clip["lengthSamples"].as_u64().unwrap() > 0);
+    let asset = &model["assets"][clip["assetSha256"].as_str().unwrap()];
+    let path = root.join(asset["path"].as_str().unwrap());
+    assert!(path.starts_with(root.join("takes")), "{}", path.display());
+    let wav = hound::WavReader::open(&path).unwrap();
+    assert_eq!(
+        (wav.spec().channels, wav.spec().sample_rate),
+        (2, 48_000),
+        "a stereo take at the engine's rate"
+    );
+
+    // Play again: only the placed clip plays, and nothing records.
+    assert_eq!(
+        call(&mut session, "transport.play", json!({}))["mode"],
+        "playing"
+    );
+    call(&mut session, "transport.stop", json!({}));
+    let model = call(&mut session, "project.get", json!({}));
+    assert_eq!(model["audioClips"].as_object().unwrap().len(), 1);
 }

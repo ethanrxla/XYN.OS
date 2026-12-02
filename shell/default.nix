@@ -44,6 +44,17 @@ let
         ../crates/xyn-control
         ../crates/xyn-protocol
         ../crates/xyn-model
+        # What xyn-control reaches by path since the daemon chain (as engine/maolan/default.nix).
+        ../crates/xyn-media
+        ../crates/xyn-meter
+        ../crates/xyn-midi-sched
+        ../crates/xyn-plugin-lab
+        ../crates/xyn-plugin-scan
+        ../crates/xyn-recall
+        ../crates/xyn-render
+        ../crates/xyn-sampler
+        ../crates/xyn-take
+        ../crates/xyn-trace
         ../design/tokens/xyn.tokens.json
         ../design/assets/skin
         (lib.fileset.difference ./. (

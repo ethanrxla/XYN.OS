@@ -47,12 +47,14 @@ impl<E: EngineControl> Session<E> {
         }
     }
 
-    pub(super) fn warn_startup(&mut self, err: &Error) {
+    pub(super) fn warn_startup(&mut self, err: &Error, engine_failed: bool) {
         let mut reason = format!("project startup recovery: {}", err.message);
         reason.truncate(reason.floor_char_boundary(MAX_ERROR_MESSAGE_BYTES / 2));
         self.startup_warning = Some(reason.clone());
-        self.restart_restore_error = Some(reason);
-        self.refresh_engine();
+        if engine_failed {
+            self.restart_restore_error = Some(reason);
+            self.refresh_engine();
+        }
     }
 
     pub(super) fn engine_status_payload(&self) -> Value {
@@ -80,7 +82,18 @@ impl<E: EngineControl> Session<E> {
     }
 
     pub(super) fn apply_engine_transaction(&mut self, commands: &[Command]) -> Result<(), Error> {
+        let locations = commands
+            .iter()
+            .enumerate()
+            .map(|(index, command)| {
+                self.plugin_location_for(command)
+                    .map_err(|err| indexed_error(index, err))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         self.call_engine(|engine| {
+            for location in locations.iter().flatten() {
+                engine.resolve_plugin(location);
+            }
             engine
                 .apply_transaction(commands)
                 .map_err(|(index, err)| match index {
@@ -92,7 +105,8 @@ impl<E: EngineControl> Session<E> {
 
     /// O(project snapshot + adapter restart and restore + subscribers on change).
     pub(super) fn restart_engine(&mut self) -> Result<Value, Error> {
-        let snapshot = bundle::engine_payload(&self.project)?;
+        let snapshot = bundle::engine_payload(&self.project, self.bundle_origin.as_deref())?;
+        let context = self.project_context(self.bundle_origin.is_some());
         if let Err(err) = self.engine.restart() {
             self.refresh_engine();
             return Err(err);
@@ -107,7 +121,14 @@ impl<E: EngineControl> Session<E> {
             None,
         );
         self.refresh_meter_bus();
-        let restored = self.engine.restore_open_project(&snapshot);
+        let locations = self.restore_plugin_locations(&self.project);
+        let restored = super::plugins::restore_with_plugins(
+            &mut self.engine,
+            &snapshot,
+            &context,
+            &locations,
+            true,
+        );
         self.restart_restore_error = restored.as_ref().err().map(|err| {
             let reason = &err.message;
             format!(

@@ -884,7 +884,236 @@ fn a_refused_switch_keeps_a_missing_checkpoint_remembered() {
         .result
         .unwrap();
     assert!(model["journalWarning"].as_str().is_some());
-    let denied = request(socket, "switch", "project.new", json!({}));
-    assert_eq!(denied.error.unwrap().code, ErrorCode::EngineUnavailable);
+    let denied = request(
+        socket,
+        "switch",
+        "project.open",
+        json!({"path":"StillMissing.json"}),
+    );
+    assert_eq!(denied.error.unwrap().code, ErrorCode::NotFound);
     assert_eq!(fs::read(active).unwrap(), attachment);
+}
+
+fn recording_wav(frames: usize, truncated: bool) -> Vec<u8> {
+    let data = (frames * 2) as u32;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&48_000u32.to_le_bytes());
+    wav.extend_from_slice(&96_000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data.to_le_bytes());
+    for sample in 0..(frames - usize::from(truncated)) {
+        wav.extend_from_slice(&(sample as i16).to_le_bytes());
+    }
+    wav
+}
+
+struct RecordingEngine {
+    root: Option<PathBuf>,
+    tracks: Vec<(&'static str, bool)>,
+}
+
+impl EngineControl for RecordingEngine {
+    fn apply(&mut self, _: &Command) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn apply_transaction(&mut self, _: &[Command]) -> Result<(), (Option<usize>, Error)> {
+        Ok(())
+    }
+
+    fn restore_project(&mut self, _: &Value) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn project_context_changed(&mut self, context: &xyn_control::ProjectContext) {
+        self.root.clone_from(&context.asset_root);
+    }
+
+    fn transport(
+        &mut self,
+        command: xyn_protocol::TransportCommand,
+    ) -> Result<xyn_protocol::TransportState, Error> {
+        let mode = if command == xyn_protocol::TransportCommand::Record {
+            xyn_protocol::TransportMode::Recording
+        } else {
+            xyn_protocol::TransportMode::Stopped
+        };
+        Ok(xyn_protocol::TransportState {
+            mode,
+            ..Default::default()
+        })
+    }
+
+    fn recording_finished(&mut self) -> Vec<xyn_control::FinishedTake> {
+        let root = self.root.as_ref().unwrap();
+        let directory = root.join("takes");
+        fs::create_dir_all(&directory).unwrap();
+        std::mem::take(&mut self.tracks)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (track, truncated))| {
+                let path = directory.join(format!("take{index}.wav"));
+                fs::write(&path, recording_wav(4, truncated)).unwrap();
+                xyn_control::FinishedTake {
+                    path,
+                    track_id: track.into(),
+                    start_sample: 120,
+                    channels: 1,
+                    sample_rate: 48_000,
+                    frames: 4,
+                    encoding: xyn_control::WaveEncoding::Pcm16,
+                    capture_offset_frames: None,
+                }
+            })
+            .collect()
+    }
+}
+
+fn recording_server(tracks: Vec<(&'static str, bool)>) -> Server {
+    let server = Server::start(
+        RecordingEngine {
+            root: None,
+            tracks: tracks.clone(),
+        },
+        Capabilities::full(),
+    );
+    for (index, (track, _)) in tracks.into_iter().enumerate() {
+        let create = request(
+            &server.socket,
+            &format!("track{index}"),
+            "track.create",
+            json!({"trackId":track,"name":"Recording track"}),
+        );
+        assert_eq!(create.status, Status::Applied, "{create:?}");
+        let arm = request(
+            &server.socket,
+            &format!("arm{index}"),
+            "track.set",
+            json!({"trackId":track,"arm":true}),
+        );
+        assert_eq!(arm.status, Status::Applied, "{arm:?}");
+    }
+    let save = request(
+        &server.socket,
+        "save",
+        "project.save",
+        json!({"path":"Song.json"}),
+    );
+    assert_eq!(save.status, Status::Applied, "{save:?}");
+    server
+}
+
+fn record_and_stop(socket: &Path) -> Response {
+    let recorded = request(socket, "record", "transport.record", json!({}));
+    assert_eq!(recorded.status, Status::Applied, "{recorded:?}");
+    let stopped = request(socket, "stop", "transport.stop", json!({}));
+    assert_eq!(stopped.status, Status::Applied, "{stopped:?}");
+    stopped
+}
+
+#[test]
+fn stopped_recording_imports_and_undoes_one_asset_and_clip_transaction() {
+    let server = recording_server(vec![(TRACK, false)]);
+    let socket = &server.socket;
+    let (_, events) = subscribe(
+        socket,
+        &tool_request(
+            "feed".into(),
+            "events.subscribe".into(),
+            json!({"kinds":["record.take"]}),
+            None,
+        ),
+    )
+    .unwrap();
+    let mut events = events.unwrap();
+    let stop = record_and_stop(socket);
+    let event = events.read_event().unwrap().unwrap();
+    assert_eq!(event.kind, EventKind::RecordTake);
+    assert_eq!(event.revision, stop.revision);
+    assert_eq!(event.payload["trackId"], TRACK);
+    assert_eq!(event.payload["lengthSamples"], 4);
+    let clip = event.payload["clipId"].as_str().unwrap();
+    let model = request(socket, "get", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(model["audioClips"][clip]["startSample"], 120);
+    assert_eq!(model["assets"].as_object().unwrap().len(), 1);
+    let undone = request(socket, "undo", "project.undo", json!({}));
+    assert_eq!(undone.status, Status::Applied, "{undone:?}");
+    let model = request(socket, "after", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert!(model["audioClips"].as_object().unwrap().is_empty());
+    assert!(model["assets"].as_object().unwrap().is_empty());
+}
+
+#[test]
+fn truncated_recording_warns_and_keeps_the_original_without_placing_a_clip() {
+    let server = recording_server(vec![(TRACK, true)]);
+    let socket = &server.socket;
+    let (_, events) = subscribe(
+        socket,
+        &tool_request(
+            "feed".into(),
+            "events.subscribe".into(),
+            json!({"kinds":["record.warning"]}),
+            None,
+        ),
+    )
+    .unwrap();
+    let stopped = record_and_stop(socket);
+    let event = events.unwrap().read_event().unwrap().unwrap();
+    assert_eq!(event.kind, EventKind::RecordWarning);
+    assert_eq!(event.payload["trackId"], TRACK);
+    assert_eq!(event.payload["code"], "LOAD_FAILED");
+    assert_eq!(stopped.result.unwrap()["takeWarnings"][0], event.payload);
+    let model = request(socket, "get", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert!(model["audioClips"].as_object().unwrap().is_empty());
+    assert!(model["assets"].as_object().unwrap().is_empty());
+    assert_eq!(
+        fs::read(server.root.join("projects/takes/take0.wav")).unwrap(),
+        recording_wav(4, true)
+    );
+}
+
+#[test]
+fn two_recorded_tracks_are_placed_with_distinct_clip_ids() {
+    let server = recording_server(vec![(TRACK, false), (OTHER, false)]);
+    let socket = &server.socket;
+    record_and_stop(socket);
+    let model = request(socket, "get", "project.get", json!({}))
+        .result
+        .unwrap();
+    let clips = model["audioClips"].as_object().unwrap();
+    assert_eq!(clips.len(), 2);
+    assert!(clips.values().any(|clip| clip["trackId"] == TRACK));
+    assert!(clips.values().any(|clip| clip["trackId"] == OTHER));
+    // Both WAV files have identical content, so the second take reuses the asset.
+    assert_eq!(model["assets"].as_object().unwrap().len(), 1);
+}
+
+#[test]
+fn startup_salvages_a_torn_take_without_changing_the_original() {
+    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = env::temp_dir().join(format!("xynd-test-{}-{serial}", std::process::id()));
+    let takes = root.join("projects/takes");
+    fs::create_dir_all(&takes).unwrap();
+    let original = recording_wav(4, true);
+    fs::write(takes.join("torn.wav"), &original).unwrap();
+    let _server = Server::start_in(NullEngine::default(), Capabilities::full(), root);
+    assert_eq!(fs::read(takes.join("torn.wav")).unwrap(), original);
+    assert_eq!(
+        fs::read(takes.join("torn.recovered.wav")).unwrap(),
+        recording_wav(3, false)
+    );
 }

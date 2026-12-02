@@ -13,8 +13,10 @@ use xyn_engine_maolan::{Backend, DeviceConfig, MaolanEngine};
 const USAGE: &str = "usage: xynd-maolan [--projects ABSOLUTE-DIR] [--engine-dir ABSOLUTE-DIR] \
                      [--device ALSA-PCM] [--input-device ALSA-PCM] [--rate HZ] \
                      [--period FRAMES] [--periods N]\n\
-                     --input-device defaults to `null` (silence): recording is not wired yet, \
-                     so no capture device is opened";
+                     --input-device: where recordings come from, opened at start. Unset, \
+                     nothing is captured until a track is armed or hears its input; then the \
+                     output device's own capture side, or silence (recording refused) if it \
+                     has none. `null` never opens a capture device";
 
 fn usage(message: impl Into<String>) -> DaemonError {
     DaemonError::Config(message.into())
@@ -180,7 +182,7 @@ mod tests {
         assert_eq!(options.device.period_frames, 256);
         assert_eq!(options.device.nperiods, 3);
         let defaults = parse(Vec::new()).unwrap().unwrap();
-        assert_eq!(defaults.device.input_device.as_deref(), Some("null"));
+        assert_eq!(defaults.device.input_device, None);
     }
 
     #[test]

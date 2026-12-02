@@ -36,6 +36,7 @@ use tokio::{
 
 use crate::backend::{
     Backend, BackendError, BackendResult, ClipLoad, DeviceConfig, DeviceInfo, MASTER_OUTPUT,
+    RecordedTake, RecordingStop, SILENT_INPUT,
 };
 
 /// Pinned engine version (ADR 004), reported by [`Backend::identity`].
@@ -58,6 +59,10 @@ const STALL_AFTER: Duration = Duration::from_secs(1);
 /// ENOENT). A refused open is retried on a fresh engine for this long before it is reported.
 const OPEN_PATIENCE: Duration = Duration::from_secs(20);
 const OPEN_RETRY: Duration = Duration::from_millis(500);
+/// How long a stop that ends a recording may take: Maolan writes the takes first.
+const RECORDING_STOP_TIMEOUT: Duration = Duration::from_secs(120);
+/// Maolan's hardware input, the source of every armed track.
+const HARDWARE_INPUT: &str = "hw:in";
 
 /// Counters the pump updates; readable from the control thread.
 #[derive(Debug, Default)]
@@ -82,6 +87,8 @@ pub struct MaolanBackend {
     config: DeviceConfig,
     session_dir: PathBuf,
     device: DeviceInfo,
+    /// Capture from the default input at the next prepare ([`Backend::want_input`]).
+    input_wanted: bool,
     counters: Arc<Counters>,
 }
 
@@ -124,7 +131,9 @@ impl MaolanBackend {
                 period_frames: 0,
                 input_channels: 0,
                 output_channels: 0,
+                capture: false,
             },
+            input_wanted: false,
             counters,
         };
         backend.prepare_patiently()?;
@@ -151,13 +160,42 @@ impl MaolanBackend {
         }
     }
 
-    /// Session path, device, clip playback on.
+    /// Session path, device, clip playback on. With the default input (`input_device` unset),
+    /// the engine captures nothing until the user asked for an input; then a device whose
+    /// capture side refuses to open is opened again on a fresh engine with the silent input:
+    /// playback works, recording is refused. If that fails too, the output is the problem and
+    /// the error is the first one.
     fn prepare(&mut self) -> BackendResult<()> {
+        let input = match &self.config.input_device {
+            Some(name) => Some(name.clone()),
+            None if self.input_wanted => None,
+            None => Some(SILENT_INPUT.to_owned()),
+        };
+        match self.prepare_with(input.clone()) {
+            Err(BackendError::Rejected(why)) if input.is_none() => {
+                self.reconnect();
+                match self.prepare_with(Some(SILENT_INPUT.to_owned())) {
+                    Ok(()) => {
+                        tracing::warn!(
+                            device = %self.config.device,
+                            %why,
+                            "the audio input did not open; recording is refused until engine.restart"
+                        );
+                        Ok(())
+                    }
+                    Err(_) => Err(BackendError::Rejected(why)),
+                }
+            }
+            done => done,
+        }
+    }
+
+    fn prepare_with(&mut self, input: Option<String>) -> BackendResult<()> {
         let path = self.session_dir.to_string_lossy().into_owned();
         self.request(Action::SetSessionPath(path), "session path", |a| {
             matches!(a, Action::SetSessionPath(_))
         })?;
-        self.device = self.open_device()?;
+        self.device = self.open_device(input)?;
         self.request(Action::SetClipPlaybackEnabled(true), "clip playback", |a| {
             matches!(a, Action::SetClipPlaybackEnabled(_))
         })?;
@@ -165,8 +203,11 @@ impl MaolanBackend {
         Ok(())
     }
 
-    fn open_device(&mut self) -> BackendResult<DeviceInfo> {
+    fn open_device(&mut self, input: Option<String>) -> BackendResult<DeviceInfo> {
         let config = &self.config;
+        // Maolan captures from the output device when no input is named.
+        let capture = config.record_silent_input
+            || input.as_deref().unwrap_or(&config.device) != SILENT_INPUT;
         // Maolan 0.4.29 reports the rate its *capture* PCM negotiated, and the silent `null`
         // capture accepts any rate. Ask the playback PCM first, the way Maolan's ALSA driver
         // does (nearest rate), so the engine never runs one clock while the output plays another.
@@ -180,7 +221,7 @@ impl MaolanBackend {
         }
         let action = Action::OpenAudioDevice {
             device: config.device.clone(),
-            input_device: config.input_device.clone(),
+            input_device: input,
             sample_rate_hz: i32::try_from(config.sample_rate_hz)
                 .map_err(|_| BackendError::Rejected("sample rate out of range".into()))?,
             bits: 32,
@@ -222,6 +263,7 @@ impl MaolanBackend {
             period_frames: actual_period_frames,
             input_channels,
             output_channels,
+            capture: capture && input_channels > 0,
         })
     }
 
@@ -240,6 +282,20 @@ impl MaolanBackend {
         what: &'static str,
         is_echo: impl Fn(&Action) -> bool,
     ) -> BackendResult<Action> {
+        self.exchange(action, what, is_echo, REPLY_TIMEOUT, None)
+    }
+
+    /// [`Self::request`], waiting up to `timeout`. With `seen`, every other response that
+    /// arrives before the echo, error or not, is kept there instead of failing the request:
+    /// the engine reports what a request caused (written takes, failed writes) that way.
+    fn exchange(
+        &mut self,
+        action: Action,
+        what: &'static str,
+        is_echo: impl Fn(&Action) -> bool,
+        timeout: Duration,
+        mut seen: Option<&mut Vec<Result<Action, String>>>,
+    ) -> BackendResult<Action> {
         self.drain();
         let Self { runtime, link, .. } = self;
         runtime.block_on(async {
@@ -247,7 +303,7 @@ impl MaolanBackend {
                 .send(Message::Request(action))
                 .await
                 .map_err(|_| BackendError::Disconnected)?;
-            let deadline = Instant::now() + REPLY_TIMEOUT;
+            let deadline = Instant::now() + timeout;
             let mut probe_at = Some(Instant::now() + STALL_AFTER);
             loop {
                 let wake = probe_at.map_or(deadline, |at| at.min(deadline));
@@ -262,10 +318,15 @@ impl MaolanBackend {
                     }
                     Err(_) => return Err(BackendError::Timeout(what)),
                     Ok(None) => return Err(BackendError::Disconnected),
+                    Ok(Some(Message::Response(Ok(echo)))) if is_echo(&echo) => return Ok(echo),
+                    Ok(Some(Message::Response(other))) if seen.is_some() => {
+                        if let Some(seen) = seen.as_deref_mut() {
+                            seen.push(other);
+                        }
+                    }
                     Ok(Some(Message::Response(Err(why)))) => {
                         return Err(BackendError::Rejected(why));
                     }
-                    Ok(Some(Message::Response(Ok(echo)))) if is_echo(&echo) => return Ok(echo),
                     Ok(Some(Message::QueryReply(QueryReply::TransportState {
                         sample, ..
                     }))) if probe_at.is_none() => {
@@ -437,6 +498,13 @@ impl Backend for MaolanBackend {
         for port in 0..self.device.output_channels.min(2) {
             self.connect(name, port, MASTER_OUTPUT, port)?;
         }
+        if self.device.capture {
+            // A mono interface feeds both lanes, so a take is always the track's two channels.
+            let last = self.device.input_channels - 1;
+            for port in 0..2 {
+                self.connect(HARDWARE_INPUT, port.min(last), name, port)?;
+            }
+        }
         Ok(())
     }
 
@@ -457,6 +525,26 @@ impl Backend for MaolanBackend {
     fn toggle_arm(&mut self, name: &str) -> BackendResult<()> {
         self.request(Action::TrackToggleArm(name.to_owned()), "arm", |a| {
             matches!(a, Action::TrackToggleArm(_))
+        })
+        .map(drop)
+    }
+
+    fn toggle_input_monitor(&mut self, name: &str) -> BackendResult<()> {
+        for lane in 0..2 {
+            let action = Action::TrackToggleInputMonitor {
+                track_name: name.to_owned(),
+                lane,
+            };
+            self.request(action, "input monitor", |a| {
+                matches!(a, Action::TrackToggleInputMonitor { lane: echoed, .. } if *echoed == lane)
+            })?;
+        }
+        Ok(())
+    }
+
+    fn set_record_enabled(&mut self, on: bool) -> BackendResult<()> {
+        self.request(Action::SetRecordEnabled(on), "record enable", |a| {
+            matches!(a, Action::SetRecordEnabled(_))
         })
         .map(drop)
     }
@@ -516,6 +604,48 @@ impl Backend for MaolanBackend {
         self.transport_sample()
     }
 
+    fn stop_recording(&mut self) -> BackendResult<RecordingStop> {
+        // Maolan writes every take before it answers the stop, so a long take holds the answer
+        // for as long as the disk needs (a minute of stereo is 23 MB).
+        let mut seen = Vec::new();
+        self.exchange(
+            Action::Stop,
+            "stop",
+            |a| matches!(a, Action::Stop),
+            RECORDING_STOP_TIMEOUT,
+            Some(&mut seen),
+        )?;
+        let sample = self.transport_sample()?;
+        self.set_record_enabled(false)?;
+        let mut stop = RecordingStop {
+            sample,
+            ..RecordingStop::default()
+        };
+        for reply in seen {
+            match reply {
+                Ok(Action::AddClip {
+                    name,
+                    track_name,
+                    start,
+                    length,
+                    kind: Kind::Audio,
+                    ..
+                }) => stop.takes.push(RecordedTake {
+                    track: track_name,
+                    path: self.session_dir.join(name),
+                    start: start as u64,
+                    frames: length as u64,
+                    // Tracks are created with two outputs, and the record tap has one channel
+                    // per output.
+                    channels: 2,
+                }),
+                Ok(_) => {}
+                Err(why) => stop.failures.push(why),
+            }
+        }
+        Ok(stop)
+    }
+
     fn seek(&mut self, sample: u64) -> BackendResult<()> {
         let sample = usize_of(sample, "seek position")?;
         self.request(Action::TransportPosition(sample), "seek", |a| {
@@ -536,6 +666,14 @@ impl Backend for MaolanBackend {
             QueryReply::TrackList(names) => Some(names),
             _ => None,
         })
+    }
+
+    fn want_input(&mut self, on: bool) -> bool {
+        if self.config.input_device.is_some() || self.input_wanted == on {
+            return false;
+        }
+        self.input_wanted = on;
+        true
     }
 
     fn restart(&mut self) -> BackendResult<()> {

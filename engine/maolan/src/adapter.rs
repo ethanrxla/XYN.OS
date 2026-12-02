@@ -16,18 +16,22 @@
 //! transport call until a project restore (open, undo, redo, snapshot) restarts the engine and
 //! rebuilds it. That is the crash boundary of ADR 004 for this slice.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+};
 
 use serde_json::Value;
-use xyn_control::EngineControl;
+use xyn_control::{EngineControl, FinishedTake, WaveEncoding};
 use xyn_protocol::{
     Command, Error, ErrorCode, Tempo, TransportCommand, TransportMode, TransportState,
 };
 
 use crate::{
-    backend::{Backend, BackendError, ClipLoad, MASTER_OUTPUT},
+    backend::{Backend, BackendError, ClipLoad, MASTER_OUTPUT, RecordedTake},
     source::Sources,
-    state::{Context, Mirror, TrackKind, TrackState, error, unsupported},
+    state::{Context, Mirror, TrackKind, TrackState, error},
 };
 
 /// What the engine holds now, plus the engine's own clip order per track (it removes clips by
@@ -36,6 +40,10 @@ use crate::{
 struct Live {
     mirror: Mirror,
     order: BTreeMap<String, Vec<String>>,
+    /// Tracks whose live input the engine plays through the strip now. Derived from the input
+    /// monitor mode and the arm (`TrackState::hears_input`), but kept as the engine's own
+    /// state, because the two fields change in separate requests.
+    monitoring: BTreeSet<String>,
 }
 
 impl Live {
@@ -43,9 +51,14 @@ impl Live {
         Self {
             mirror: Mirror::fresh(),
             order: BTreeMap::new(),
+            monitoring: BTreeSet::new(),
         }
     }
 }
+
+/// Where finished takes go, under the project store root. The daemon's startup salvage looks
+/// here too (`contracts/control-api.md`, Recorded takes).
+pub const TAKES_DIR: &str = "takes";
 
 /// The engine adapter. Called only on the session's control thread.
 #[derive(Debug)]
@@ -58,6 +71,8 @@ pub struct Adapter<B> {
     failed: Option<String>,
     /// Source files already hashed and parsed (`crate::source`).
     sources: Sources,
+    /// Takes from the last recording, until the session collects them.
+    finished: Vec<FinishedTake>,
 }
 
 fn engine_error(err: &BackendError) -> Error {
@@ -89,6 +104,7 @@ impl<B: Backend> Adapter<B> {
             transport: TransportState::default(),
             failed: None,
             sources: Sources::default(),
+            finished: Vec::new(),
         }
     }
 
@@ -140,7 +156,25 @@ impl<B: Backend> Adapter<B> {
     /// Move the engine to `target`; on a refusal, move it back. O(tracks + clips) requests in
     /// the worst case, each one confirmed before the next.
     fn move_to(&mut self, target: &Mirror) -> Result<(), Error> {
+        if self.transport.mode == TransportMode::Recording {
+            // Maolan writes a take only at the stop, to its track: a track that goes first
+            // takes its take with it.
+            let recording_goes = self.live.mirror.tracks.iter().any(|(id, track)| {
+                track.armed && !target.tracks.get(id).is_some_and(|wanted| wanted.armed)
+            });
+            if recording_goes {
+                return Err(error(
+                    ErrorCode::Busy,
+                    "a track that is recording would be removed or disarmed, and its take lost; \
+                     stop recording first",
+                ));
+            }
+        }
         let before = self.live.mirror.clone();
+        if let Err(err) = self.open_input_for(target) {
+            self.recover(&err, &before)?;
+            return Err(engine_error(&err));
+        }
         match self.reconcile(target) {
             Ok(()) => Ok(()),
             Err(err) if err.leaves_state_unknown() => {
@@ -180,6 +214,7 @@ impl<B: Backend> Adapter<B> {
                     .clips
                     .retain(|_, clip| &clip.track_id != id);
                 self.live.order.remove(id);
+                self.live.monitoring.remove(id);
             }
         }
         // Only now: the target's master can carry the ID of an audio track that just went
@@ -297,6 +332,13 @@ impl<B: Backend> Adapter<B> {
             self.backend.toggle_arm(&name)?;
             self.live_track(id).armed = wanted.armed;
         }
+        if self.live.monitoring.contains(id) != wanted.hears_input() {
+            self.backend.toggle_input_monitor(&name)?;
+            if !self.live.monitoring.remove(id) {
+                self.live.monitoring.insert(id.to_owned());
+            }
+        }
+        self.live_track(id).input_monitor = wanted.input_monitor;
         Ok(())
     }
 
@@ -350,8 +392,42 @@ impl<B: Backend> Adapter<B> {
         Ok(())
     }
 
-    /// Start over on a fresh engine after the state became unknown.
+    /// No microphone opens until the user asks for one (AGENTS.md: no implicit capture). The
+    /// first track armed or set to hear its input asks: Maolan opens its capture device only
+    /// when it opens the audio device, so a fresh engine takes over on the input, holding
+    /// what the old one held, and keeps playing if it was. Once asked, the input stays open
+    /// (or refused) until `engine.restart`, so arming never restarts the engine again.
+    fn open_input_for(&mut self, target: &Mirror) -> Result<(), BackendError> {
+        let asks = target
+            .tracks
+            .values()
+            .any(|track| track.armed || track.hears_input());
+        if !asks || self.backend.device().capture || !self.backend.want_input(true) {
+            return Ok(());
+        }
+        tracing::info!("a track asked for the audio input; opening it on a fresh engine");
+        let held = self.live.mirror.clone();
+        let rolling = self.transport.mode == TransportMode::Playing;
+        let sample = if rolling {
+            Some(self.backend.stop()?)
+        } else {
+            None
+        };
+        self.rebuild(&held, sample)?;
+        if rolling {
+            self.backend.play()?;
+            self.transport.mode = TransportMode::Playing;
+        }
+        if !self.backend.device().capture {
+            tracing::warn!("the audio input did not open; recording is refused");
+        }
+        Ok(())
+    }
+
+    /// Start over on a fresh engine after the state became unknown. The input closes until a
+    /// track asks for it again.
     fn restart(&mut self) -> Result<(), Error> {
+        self.backend.want_input(false);
         self.backend.restart().map_err(|err| self.fail(&err))?;
         self.live = Live::fresh();
         // A fresh engine starts at its initial tempo, stopped at zero, like a new adapter.
@@ -363,6 +439,46 @@ impl<B: Backend> Adapter<B> {
 
     fn sample_rate(&self) -> u32 {
         self.backend.device().sample_rate_hz
+    }
+
+    /// The engine just wrote `takes` and appended each to its track's clip list. Take those
+    /// clips out again (the session places each take as a clip of its own, with undo), and move
+    /// each file into the project store's takes directory, where the session imports it.
+    /// O(takes) requests. A clip that cannot be removed leaves the engine holding a clip the
+    /// project does not have, which is an unknown state.
+    fn collect_takes(&mut self, takes: Vec<RecordedTake>) -> Result<(), BackendError> {
+        let rate = self.sample_rate();
+        for take in takes {
+            let Some(id) = take.track.strip_prefix("xyn-").map(str::to_owned) else {
+                tracing::warn!(track = %take.track, "a take on a track Xyn did not make");
+                continue;
+            };
+            let Some(order) = self.live.order.get(&id) else {
+                tracing::warn!(track = %take.track, "a take on a track that is gone");
+                continue;
+            };
+            // Engine clips are the adapter's, in order, then this take.
+            self.backend.remove_clip(&take.track, order.len())?;
+            match publish_take(&take.path, &self.asset_root.join(TAKES_DIR)) {
+                Ok(path) => self.finished.push(FinishedTake {
+                    track_id: id,
+                    path,
+                    start_sample: take.start,
+                    channels: take.channels,
+                    sample_rate: rate,
+                    frames: take.frames,
+                    encoding: WaveEncoding::Float32,
+                    // Maolan moved the start back by the device's latency already.
+                    capture_offset_frames: None,
+                }),
+                Err(err) => tracing::error!(
+                    %err,
+                    path = %take.path.display(),
+                    "could not move a take into the project; it stays where the engine wrote it"
+                ),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -391,9 +507,22 @@ impl<B: Backend> EngineControl for Adapter<B> {
         self.ready()?;
         let rate = self.sample_rate();
         let mut next = self.transport;
+        let recording = self.transport.mode == TransportMode::Recording;
         let result = match command {
+            // Play while recording changes nothing: the takes keep rolling until a stop.
+            TransportCommand::Play if recording => Ok(()),
             TransportCommand::Play => self.backend.play().map(|()| {
                 next.mode = TransportMode::Playing;
+            }),
+            TransportCommand::Stop if recording => self.backend.stop_recording().and_then(|stop| {
+                next.mode = TransportMode::Stopped;
+                if let Some(tick) = self.live.mirror.tempo_map.sample_to_tick(stop.sample, rate) {
+                    next.position_ticks = tick;
+                }
+                for why in &stop.failures {
+                    tracing::error!(%why, "the engine could not write a take; it is lost");
+                }
+                self.collect_takes(stop.takes)
             }),
             TransportCommand::Stop => self.backend.stop().map(|sample| {
                 next.mode = TransportMode::Stopped;
@@ -401,9 +530,35 @@ impl<B: Backend> EngineControl for Adapter<B> {
                     next.position_ticks = tick;
                 }
             }),
-            // Takes are not imported into the project yet (wiring plan, prompt 45), and capture
-            // alignment is unproven (spike finding F1). Recording would lose the take.
-            TransportCommand::Record => return Err(unsupported("recording")),
+            TransportCommand::Record if recording => Ok(()),
+            TransportCommand::Record => {
+                if !self.backend.device().capture {
+                    let armed = self.live.mirror.tracks.values().any(|track| track.armed);
+                    return Err(error(
+                        ErrorCode::Unsupported,
+                        if armed {
+                            "no audio input is open, so there is nothing to record: the device's \
+                             input did not open (the engine log says why). Connect an input and \
+                             run engine.restart, or start xynd-maolan with --input-device"
+                        } else {
+                            "no audio input is open yet: arm a track to record, which opens it"
+                        },
+                    ));
+                }
+                let rolling = self.transport.mode == TransportMode::Playing;
+                self.backend
+                    .set_record_enabled(true)
+                    .and_then(|()| {
+                        if rolling {
+                            return Ok(());
+                        }
+                        // Leave record-enable off, so a later play does not record.
+                        self.backend.play().map_err(|err| {
+                            self.backend.set_record_enabled(false).err().unwrap_or(err)
+                        })
+                    })
+                    .map(|()| next.mode = TransportMode::Recording)
+            }
             TransportCommand::Seek(tick) => {
                 let sample = self
                     .live
@@ -428,6 +583,17 @@ impl<B: Backend> EngineControl for Adapter<B> {
             Err(err) if err.leaves_state_unknown() => {
                 let held = self.live.mirror.clone();
                 self.recover(&err, &held)?;
+                // Maolan holds takes in memory until it writes them at the stop, and the
+                // engine that held them is gone.
+                if command == TransportCommand::Stop && recording {
+                    return Err(error(
+                        ErrorCode::RtBusy,
+                        format!(
+                            "Maolan: {err}. The engine stopped answering as the recording \
+                             stopped, so this take is lost; a fresh engine took over, stopped"
+                        ),
+                    ));
+                }
                 // The fresh engine is stopped, which is what a stop asked for.
                 if command == TransportCommand::Stop {
                     Ok(self.transport)
@@ -457,6 +623,62 @@ impl<B: Backend> EngineControl for Adapter<B> {
     fn session_sample_rate(&self) -> u32 {
         self.sample_rate()
     }
+
+    fn recording_finished(&mut self) -> Vec<FinishedTake> {
+        std::mem::take(&mut self.finished)
+    }
+}
+
+/// Move `file` into `dir` under its own name, never over another file (a number goes before
+/// the extension instead). A rename, or a copy and a removal across file systems.
+/// The path returned is canonical, as the session compares it with its canonical store root.
+fn publish_take(file: &Path, dir: &Path) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let dir = &dir.canonicalize()?;
+    let name = file
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a take path without a name"))?;
+    let stem = Path::new(name)
+        .file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+    for n in 0..1000 {
+        let candidate = if n == 0 {
+            dir.join(name)
+        } else {
+            dir.join(format!("{stem}-{n}.wav"))
+        };
+        if candidate.symlink_metadata().is_ok() {
+            continue;
+        }
+        match std::fs::hard_link(file, &candidate) {
+            Ok(()) => {
+                std::fs::remove_file(file)?;
+                return Ok(candidate);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
+                // Copy to a name nobody else uses, then publish it without replacing anything.
+                let staged = dir.join(format!(".{stem}.partial"));
+                std::fs::copy(file, &staged)?;
+                std::fs::File::open(&staged)?.sync_all()?;
+                let published = std::fs::hard_link(&staged, &candidate);
+                std::fs::remove_file(&staged)?;
+                match published {
+                    Ok(()) => {
+                        std::fs::remove_file(file)?;
+                        return Ok(candidate);
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(err) => return Err(err),
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "a thousand takes already have this name",
+    ))
 }
 
 #[cfg(test)]

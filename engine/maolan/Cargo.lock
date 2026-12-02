@@ -1777,6 +1777,7 @@ name = "xyn-control"
 version = "0.0.0"
 dependencies = [
  "bigdecimal",
+ "getrandom",
  "rtrb 0.3.6",
  "rustix",
  "serde",
@@ -1791,6 +1792,7 @@ dependencies = [
  "xyn-recall",
  "xyn-render",
  "xyn-sampler",
+ "xyn-take",
  "xyn-trace",
 ]
 
@@ -1912,6 +1914,20 @@ name = "xyn-sampler"
 version = "0.0.0"
 dependencies = [
  "xyn-midi-sched",
+]
+
+[[package]]
+name = "xyn-take"
+version = "0.0.0"
+dependencies = [
+ "rtrb 0.3.6",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "xyn-media",
+ "xyn-protocol",
 ]
 
 [[package]]

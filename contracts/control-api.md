@@ -888,9 +888,20 @@ The initial `project.get` returns `journalWarning` for a degraded startup,
 and the engine event feed reports the reason. Engine mutations and preview
 remain gated until restart restores the graph. Restart publishes a
 transport event with `reset: true` before attempting that restore. A
-missing remembered checkpoint can start an empty session while its path
-remains remembered. `project.saveAs` exports a portable copy and does
-not change the active attachment in `active.json`.
+missing remembered checkpoint starts an empty session and reports a startup
+warning. A healthy engine remains available, and the previous path stays
+remembered until an explicit attachment change succeeds. The socket client
+retains the warning when it reassembles project pages.
+
+`project.get` includes `projectPath`, the attached path relative to the
+project root, or `null` when detached. The daemon checkpoints a writable
+attachment between requests after 256 journal records or five seconds
+with pending edits. A successful checkpoint clears the covered journal
+without changing the revision. A failed automatic checkpoint reports a
+`project` event with `command: "project.checkpoint"`, `status: "failed"`
+and `journalWarning`, and retries at most once every five seconds while
+the attachment has pending records. `project.saveAs` exports a portable
+copy and leaves the active attachment in `active.json` unchanged.
 
 #### Library routes
 
@@ -907,15 +918,48 @@ project scope. Supply a Recall `sourceId`, frame range and new WAV
 filename within the project root. Capture is host-configured and Recall
 checks authorization through publication. Sampler exports return the
 `asset.register` arguments. Scanning takes a host-approved
-`candidateId`; the supervisor uses the host inventory and content hash.
+`candidateId`. The supervisor uses the host inventory and content hash.
+The daemon renews a spent scan budget once the active child finishes, with
+at least one second between budget renewals. Retry delays and quarantine
+state carry across batches.
 
-The daemon reads `$XDG_STATE_HOME/xyn/plugin-registry.json` at startup
-(or `~/.local/state/xyn/plugin-registry.json`). The fallback format is
-`{"schemaVersion":1,"plugins":[{"pluginId":"…","name":"…"}]}`. With no
-registry the inventory starts empty. Installed descriptors participate in
-checkpoint restore and absent descriptors retain their placeholders.
-Adapters can supply live snapshots and host-configured Recall, Trace,
-scanner and Lab instances through `EngineControl`.
+`plugin.list` pages through `installed` descriptions, individual `labBuild`
+records and `scanCandidate` entries. A Lab record includes `hash`, `format`,
+`version` and `classUids`, even when no installed descriptor shares a UID.
+Installed descriptors alone determine availability during checkpoint restore.
+
+The daemon reads the scanner's version 1 installed registry at
+$XDG_DATA_HOME/xyn/plugins.json or ~/.local/share/xyn/plugins.json.
+See contracts/plugin-scan.md for ordered entries with Unix path bytes,
+a 32-byte SHA-256 hash and a manifest. The first available installation
+with a matching UID wins. Active scanner quarantine excludes an
+installation. The older $XDG_STATE_HOME/xyn/plugin-registry.json
+inventory remains a fallback.
+
+#### Engine project context and plug-in resolution
+
+EngineControl::restore_project_with_context receives the validated
+graph and ProjectContext { asset_root, bundle }. The absolute asset_root
+is the host's project root when storage supplies it. Bundle-local paths
+in the engine payload carry the bundle's relative prefix, so all assets
+resolve against that base. Project reads and checkpoints preserve their
+original paths. The opening argument distinguishes project switches and
+restart from history restore. project_context_changed reports attachment
+by a successful save. project.saveAs leaves the attachment unchanged.
+Default restore hooks delegate to existing adapter methods.
+
+With an installed registry, fx.add and instrument track.create with
+pluginId resolve before applying. Unknown UIDs return NOT_FOUND. A UID
+with only quarantined installations returns PERMISSION_DENIED. The
+resolve_plugin hook receives PluginLocation with plugin_id, format,
+path, sha256 and quarantined. Adapters recheck the content identity
+before loading. Missing effects restore as bypassed placeholders.
+An unavailable instrument descriptor gets pluginMissing on reads.
+
+audioClip.remove { clipId } is reversible and requires Edit. It removes
+the clip, preserving its asset. An unknown ID returns NOT_FOUND. Clear
+session slots that reference the clip before removing it. Undo restores
+the exact ID, position, trim and fades. The engine gets the edit in apply.
 
 #### Daemon client parity
 
@@ -934,3 +978,27 @@ solo, pan, phase inversion, channel swap, stereo separation and FX-off.
 Edits use the current revision and displays refresh from acknowledged
 state. The peak readout follows the latest metering snapshot when
 available. Its meter feed is opt-in at 30 Hz.
+
+#### Recorded takes
+
+An engine that acknowledges recording returns closed files after its
+next successful stop, through EngineControl::recording_finished.
+FinishedTake supplies track ID, path, capture start, channels, expected
+sample rate, frame count and PCM encoding, plus optional measured
+capture offset. The hook defaults to an empty list, and adapters can
+continue to refuse recording.
+
+The control thread verifies each WAV with xyn-take and writes its
+waveform cache under the owner's project root. For each valid take,
+asset.register and audioClip.place commit together as one undoable
+transaction. An already registered and verified asset can be reused
+by the new clip. Each committed take emits a record.take event with
+trackId, clipId and lengthSamples. Import failures keep the source
+file and emit record.warning with trackId, code and reason. The
+transport stop result also reports those entries as takeWarnings.
+
+At startup with the daemon writer lock held, the service runs xyn-take
+external salvage in the project root's dedicated takes directory.
+Adapters should write recoverable recordings there. Recovery preserves
+the source and writes a separate repaired WAV for later inspection
+or import. Reported takes and salvage run off the audio callback.
