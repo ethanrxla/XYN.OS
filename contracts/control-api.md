@@ -650,9 +650,14 @@ PageUp, PageDown or F5. Esc and Ctrl-C keep their usual terminal behavior. Confl
 are refused with both action IDs in the error.
 The graphical shell keeps its own overrides in `xyn/shell-keys.json`
 beside it, an object of scopes (`global`, `playlist`, `piano-roll`,
-`channel-rack`, `control`, `light`, `title`), each mapping a chord or
+`channel-rack`, `control`, `light`, `title`, `pattern-picker`), each mapping a chord or
 mouse gesture to a target or `"none"`; it writes every default to
-`xyn/shell-keys.default.json` and never reads `keys.json`.
+`xyn/shell-keys.default.json` and never reads `keys.json`. Its PAT and SONG
+keys and `view:transport.mode` (L) send `transport.setPlayMode`; PAT loops
+the picker's pattern on the instrument track whose earliest clip places it,
+else the selected or first instrument track. `view:pattern.next` and
+`view:pattern.previous` (period, comma, and the wheel over the picker) step
+the picker, and in pattern mode the transport follows it.
 
 ### Timeline loop, markers and meter
 
