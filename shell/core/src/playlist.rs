@@ -76,12 +76,18 @@ impl Transport {
         let tempo = project["tempoMap"][0]["microsPerQuarter"]
             .as_f64()
             .map_or(120.0, |micros| 60_000_000.0 / micros);
+        let wrap = pattern_loop(project);
         Self {
             playing: mode == "playing" || mode == "recording",
             recording: mode == "recording",
             position: transport["positionTicks"].as_u64().unwrap_or(0),
-            bpm: transport["bpm"].as_f64().unwrap_or(tempo) as f32,
-            wrap: pattern_loop(project),
+            // A pattern's loop is timed from the project's tempo map, as the engine times it.
+            bpm: if wrap > 0 {
+                tempo
+            } else {
+                transport["bpm"].as_f64().unwrap_or(tempo)
+            } as f32,
+            wrap,
         }
     }
 
@@ -1209,6 +1215,15 @@ mod tests {
         // Two beats a second at 120.
         assert_eq!(playing.at(1.0), 960.0 * 3.0);
         // Looping a one-bar pattern, the playhead comes back round to the bar's start.
+        // In pattern mode the loop is timed from the tempo map, as the engine times it.
+        let project = serde_json::json!({
+            "tempoMap": [{"microsPerQuarter": 666_667}],
+            "transport": {"mode": "playing", "positionTicks": 0, "bpm": 120.0},
+            "playMode": {"mode": "pattern", "patternId": "p", "trackId": "t"},
+            "patterns": {"p": {"steps": vec![0; 16]}},
+        });
+        let pattern = Transport::of(&project);
+        assert_eq!((pattern.wrap, pattern.bpm.round()), (3840, 90.0));
         let looping = Transport {
             wrap: 3840,
             ..playing

@@ -179,6 +179,8 @@ struct Shell {
     heard: Instant,
     /// The mixer's play mode switches the playhead last started from.
     switches: u64,
+    /// The transport as the session last reported it; `transport` may run from a later point of the same loop.
+    reported: Transport,
     sprites: HashMap<(Sheet, u32, u32), image::Handle>,
     /// The part that does not move, cut into layers, and a cache for each layer.
     layers: Vec<Vec<Shape>>,
@@ -336,6 +338,7 @@ impl Shell {
             transport,
             heard: Instant::now(),
             switches: 0,
+            reported: transport,
             sprites,
             layers: Vec::new(),
             caches: Vec::new(),
@@ -926,12 +929,34 @@ impl Shell {
     /// Takes the transport the session last reported; the playhead runs on from it while playing.
     fn listen(&mut self) {
         let transport = Transport::of(self.mixer.project());
-        // A switch of play mode starts the playhead again from 0, though the transport may read the same.
-        if transport != self.transport || self.mixer.switches() != self.switches {
-            self.switches = self.mixer.switches();
-            self.transport = transport;
-            self.heard = Instant::now();
+        let switched = self.mixer.switches() != self.switches;
+        if transport == self.reported && !switched {
+            return;
         }
+        // A pattern that grows or shrinks while it loops changes only where the loop ends: the engine plays on
+        // from where it is, so the playhead does too, from where it is now in the new loop.
+        let resized = !switched
+            && transport.playing
+            && self.transport.playing
+            && transport.wrap > 0
+            && self.transport.wrap > 0
+            && Transport {
+                wrap: self.reported.wrap,
+                ..transport
+            } == self.reported;
+        let phase = self.playhead();
+        self.reported = transport;
+        self.switches = self.mixer.switches();
+        self.transport = if resized {
+            Transport {
+                position: (phase as u64) % transport.wrap,
+                ..transport
+            }
+        } else {
+            // A switch of play mode starts the playhead again from 0, though the transport may read the same.
+            transport
+        };
+        self.heard = Instant::now();
     }
 
     /// Where the playhead is now, in ticks.
@@ -2940,7 +2965,12 @@ mod tests {
     fn pat_and_song_switch_the_engine_and_the_picker_takes_the_wheel_and_keys() {
         let mut shell = Shell::new();
         let size = chrome_size();
+        // The picker starts at the first pattern, so that the wheel has a next one to go to (the demo's last by
+        // id, which the picker otherwise starts on, may be the last in its order).
+        let order = shell.mixer.pattern_order();
+        let _ = shell.update(Message::StepPattern(-(order.len() as i32)));
         let first = shell.mixer.brush().expect("the demo has patterns");
+        assert_eq!(first, order[0]);
         // Pointed at PAT, the hint names it and L; a press loops the picked pattern.
         let mut ui = Simulator::with_size(settings(), size, shell.view());
         let pat = Point::new(336.0, 43.5);
@@ -2974,6 +3004,28 @@ mod tests {
         assert!(shell.transport.wrap > 0);
         shell.heard -= std::time::Duration::from_secs(60);
         assert!(shell.playhead() < shell.transport.wrap as f64);
+        // The looped pattern made twice as long while it plays: the playhead goes on from where it was.
+        let before = shell.playhead();
+        let wrap = shell.transport.wrap;
+        let steps = shell.mixer.project()["patterns"][&first]["steps"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let doubled: Vec<_> = steps.iter().chain(steps.iter()).cloned().collect();
+        shell
+            .mixer
+            .edit(
+                "pattern.setSteps",
+                json!({"patternId": first, "steps": doubled}),
+            )
+            .unwrap();
+        let _ = shell.update(Message::Poll);
+        assert_eq!(shell.transport.wrap, wrap * 2);
+        assert!(
+            (shell.playhead() - before).abs() < 240.0,
+            "{before} {}",
+            shell.playhead()
+        );
         let _ = shell.update(Message::Stop);
         assert_eq!(
             shell.mixer.play_mode().map(|(id, _)| id),
