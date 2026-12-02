@@ -3642,6 +3642,7 @@ dependencies = [
  "serde_json",
  "xyn-control",
  "xyn-protocol",
+ "xyn-sampler",
  "xyn-shell-core",
 ]
 
@@ -3653,7 +3654,30 @@ dependencies = [
  "serde",
  "serde_json",
  "xyn-control",
+ "xyn-media",
  "xyn-protocol",
+ "xyn-sampler",
+]
+
+[[package]]
+name = "xyn-take"
+version = "0.0.0"
+dependencies = [
+ "rtrb",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "xyn-media",
+ "xyn-protocol",
+]
+
+[[package]]
+name = "xyn-trace"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

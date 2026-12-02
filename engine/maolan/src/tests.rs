@@ -1377,15 +1377,28 @@ fn an_instrument_track_loads_its_sound_and_reloads_on_change() {
         rig.root.join("kick.wav").display().to_string()
     );
 
-    // Fields the shipped plug-in cannot read are refused before anything moves.
-    let err = rig.refused(
+    // The plug-in's advanced fields reach it as they are.
+    rig.ok(
         "instrument.set",
         json!({"trackId": KEYS, "sampler": {"zones": [
-            {"sha256": kick, "root_key": 48, "start_offset": 0.25}]}}),
+            {"sha256": kick, "root_key": 48, "start_offset": 0.25, "declick": "smooth"}]}}),
     );
-    assert_eq!(err.code, ErrorCode::Unsupported);
-    assert!(err.message.contains("start_offset"), "{}", err.message);
-    assert!(rig.calls().is_empty());
+    assert_eq!(
+        rig.calls(),
+        [
+            format!("unload_instrument xyn-{KEYS}"),
+            format!("load_instrument xyn-{KEYS}")
+        ]
+    );
+    let state: Value = serde_json::from_slice(
+        rig.fake.borrow().tracks[&format!("xyn-{KEYS}")]
+            .instrument
+            .as_ref()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["zones"][0]["start_offset"], 0.25);
+    assert_eq!(state["zones"][0]["declick"], "smooth");
 
     // A change reloads the whole sound.
     rig.ok(

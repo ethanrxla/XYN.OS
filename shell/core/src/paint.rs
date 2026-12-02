@@ -69,7 +69,7 @@ impl Rect {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
 
-    fn grown(&self, by: f32) -> Self {
+    pub fn grown(&self, by: f32) -> Self {
         Self::new(
             self.x - by,
             self.y - by,

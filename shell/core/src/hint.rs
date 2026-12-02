@@ -35,6 +35,8 @@ pub enum Over {
     Rack(rack::Spot),
     /// Something in the piano roll.
     Roll(roll::Spot),
+    /// Something in a channel settings window.
+    Channel(crate::channel::Hit),
 }
 
 /// The top bars' keys and displays.
@@ -126,6 +128,8 @@ pub struct Now<'a> {
     pub rack: &'a Rack,
     pub sheet: &'a Sheet,
     pub roll: &'a Roll,
+    /// The channel settings window, when one is open.
+    pub channel: Option<&'a crate::channel::Channel>,
 }
 
 /// Keymap target ids of the actions the shell's controls do.
@@ -271,6 +275,7 @@ pub fn describe(over: Over, now: Now<'_>) -> Option<Hint> {
         }),
         Over::Rack(spot) => rack_hint(spot, now, mute),
         Over::Roll(spot) => roll_hint(spot, now),
+        Over::Channel(hit) => now.channel.map(|channel| channel.hint(hit)),
     }
 }
 
@@ -306,9 +311,9 @@ fn rack_hint(spot: rack::Spot, now: Now<'_>, mute: impl Fn(usize) -> Option<Hint
                 .as_ref()
                 .map_or("no pattern yet".to_owned(), |pattern| pattern.name.clone());
             let does = if now.rack.focus == Some(line) {
-                "click again to open the piano roll"
+                "click again to open the piano roll; right-click for channel settings"
             } else {
-                "click to edit it in the piano roll"
+                "click to edit it in the piano roll; right-click for channel settings"
             };
             Some(
                 Hint::named(row_name(now, line)?)
@@ -443,6 +448,7 @@ mod rack_and_roll {
             rack: &rack,
             sheet: &sheet,
             roll: &roll,
+            channel: None,
         };
         let step = describe(Over::Rack(rack::Spot::Step(0, 4)), now).unwrap();
         assert_eq!(step.name, "Kick step 5 of 16");
@@ -474,6 +480,7 @@ mod tests {
             rack: &rack,
             sheet: &sheet,
             roll: &roll,
+            channel: None,
         })
     }
 
