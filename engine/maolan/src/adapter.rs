@@ -17,7 +17,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use serde_json::Value;
-use xyn_control::{EngineControl, PlacedPattern};
+use xyn_control::{EngineControl, PlacedPattern, ProjectContext};
 use xyn_protocol::{
     Command, Error, ErrorCode, PlayMode, TransportCommand, TransportMode, TransportState,
 };
@@ -49,6 +49,11 @@ fn preview_of(mode: &PlayMode, project: &Value) -> Option<PlacedPattern> {
         "clips": {PREVIEW_CLIP: {"trackId": track_id, "patternId": pattern_id, "startTick": 0}},
     });
     xyn_control::placed_patterns(&snapshot).ok()?.pop()
+}
+
+/// The folder a bundle's asset paths are relative to, when the project is a bundle.
+fn bundle_root_of(context: &ProjectContext) -> Option<PathBuf> {
+    context.bundle.then(|| context.asset_root.clone()).flatten()
 }
 
 /// What the engine holds now, plus the engine's own clip order per track and clip kind (it
@@ -110,6 +115,9 @@ fn needs_project(command: &Command) -> bool {
 pub struct Adapter<B> {
     backend: B,
     asset_root: PathBuf,
+    /// The open project bundle's folder, which its assets' paths are relative to; `None` for a
+    /// plain project (`ProjectContext`).
+    bundle_root: Option<PathBuf>,
     /// Where pattern clips are written as MIDI files for the engine to read.
     midi_dir: PathBuf,
     live: Live,
@@ -144,6 +152,7 @@ impl<B: Backend> Adapter<B> {
             backend,
             midi_dir: asset_root.join(".xyn-daemon").join("midi"),
             asset_root,
+            bundle_root: None,
             live: Live::fresh(),
             song: Mirror::fresh(),
             play_mode: PlayMode::Song,
@@ -194,6 +203,7 @@ impl<B: Backend> Adapter<B> {
     fn context(&self) -> Context<'_> {
         Context {
             asset_root: &self.asset_root,
+            bundle_root: self.bundle_root.as_deref(),
             sample_rate: self.backend.device().sample_rate_hz,
             sources: &self.sources,
         }
@@ -719,6 +729,24 @@ impl<B: Backend> EngineControl for Adapter<B> {
             Err(err) => tracing::warn!(%err, "play mode switched; playhead not moved"),
         }
         Ok(self.transport)
+    }
+
+    /// A bundle's assets live in its folder. The adapter keeps that folder for later edits; on
+    /// a refusal it keeps the old one with the old graph.
+    fn restore_project_with_context(
+        &mut self,
+        snapshot: &Value,
+        context: &ProjectContext,
+        _opening: bool,
+    ) -> Result<(), Error> {
+        let bundle_root = bundle_root_of(context);
+        let before = std::mem::replace(&mut self.bundle_root, bundle_root);
+        self.restore_project(snapshot)
+            .inspect_err(|_| self.bundle_root = before)
+    }
+
+    fn project_context_changed(&mut self, context: &ProjectContext) {
+        self.bundle_root = bundle_root_of(context);
     }
 
     /// The adapter loads the Xyn Sampler itself (`MaolanBackend::load_instrument`).
