@@ -1045,7 +1045,7 @@ fn set_play_mode_schema_ties_the_ids_to_pattern_mode() {
     );
 }
 
-    #[test]
+#[test]
 fn clip_edit_schemas_and_wire_distinguish_omitted_and_null_length() {
     use crate::{Command, tool_request};
     let id = "00000000-0000-4000-8000-000000000001";

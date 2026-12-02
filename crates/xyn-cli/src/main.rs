@@ -9,7 +9,7 @@ use std::{
     process::ExitCode,
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use xyn_cli::{Result, SocketClient, fresh_id, socket_path};
 use xyn_protocol::Response;
 use xyn_script::{Bindings, MAX_SOURCE_BYTES, lower};

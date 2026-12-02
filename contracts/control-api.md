@@ -1014,6 +1014,9 @@ the source and writes a separate repaired WAV for later inspection
 or import. Reported takes and salvage run off the audio callback.
 #### Timeline clip edits
 
+Pattern clip edits update the model and export. The pattern playback thread
+owns live pattern playback. Maolan audio clip edits are assigned to prompt 44.
+
 Pattern and audio clips retain separate edit routes. These Edit-scoped
 commands each use the existing transaction, history and journal paths.
 Unknown clips or tracks return NOT_FOUND. Positions cannot be negative.

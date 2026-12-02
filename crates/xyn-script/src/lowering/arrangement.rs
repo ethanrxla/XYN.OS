@@ -67,8 +67,7 @@ impl<F: FnMut() -> String> Planner<'_, F> {
                 _ => return None,
             },
             ExprKind::Identifier("audioClip") if name == "move" => "audioClip.move",
-            ExprKind::Identifier("instrument") if matches!(name, "set" | "clear") => {
-                    ExprKind::Identifier("instrument") if name == "setSample" => "instrument.setSample",
+            ExprKind::Identifier("instrument") if name == "setSample" => "instrument.setSample",
             _ if name == "placeInMeter" => "clip.place",
             _ => return None,
         };
