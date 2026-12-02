@@ -45,13 +45,14 @@ use iced::{
 use xyn_shell_core::chrome::{self, Chrome, Facts, Press};
 use xyn_shell_core::desk::Desk;
 use xyn_shell_core::hint::{Line, Now, Over, action, describe};
-use xyn_shell_core::keys::{Chord, Keys};
-use xyn_shell_core::mixer::{Mixer, Refresh};
+use xyn_shell_core::keys::{Chord, Key as KeyName, Keys, scope};
+use xyn_shell_core::mixer::{Mixer, Refresh, db_to_fader};
 use xyn_shell_core::paint::{
     Anchor, Colour, Control, Design, Face, Hit, Layout, Rect as PaintRect, Shape, Sheet,
 };
-use xyn_shell_core::playlist::{Arrangement, Spot, Transport, View};
+use xyn_shell_core::playlist::{Arrangement, BAR_WIDTH, Spot, Transport, View};
 use xyn_shell_core::rack::{Key, Rack};
+use xyn_shell_core::roll::{BEAT, KEY_H};
 use xyn_shell_core::roll::{Edit, Roll, Sheet as Notes, Tool};
 use xyn_shell_core::windows::{Window, Windows, Zone};
 
@@ -130,6 +131,15 @@ enum Message {
     CloseAll,
     /// Puts every window back where the layout first has it.
     ResetWindows,
+    /// The wheel on a fader or a level knob: moves it this much of its travel. Turns close together are one
+    /// step for undo.
+    Turn(usize, f32),
+    /// A fader or level knob back to 0 dB.
+    Reset(usize),
+    /// FL Studio's right-click on a mute light: only this track heard, or all again.
+    Solo(usize),
+    /// Zooms an editor by these factors across and down, keeping the point at (x, y) of its canvas in place.
+    Zoom(Window, f32, f32, f32, f32),
     /// A rack row's channel button: the piano roll edits its pattern. Pressed again, the piano roll opens.
     Choose(usize),
     /// A step of a rack row: (row, step).
@@ -185,6 +195,8 @@ struct Shell {
     titled: Cell<Option<(Window, Instant)>>,
     /// Where the window arrangement is kept between runs.
     saved: Option<std::path::PathBuf>,
+    /// The track a wheel last turned, the drag its turns share, and when.
+    wheeled: Option<(String, u64, Instant)>,
     /// The channel rack and the row the piano roll edits, by its key so that it stays chosen across refreshes.
     rack: Rack,
     focus: Option<Key>,
@@ -231,6 +243,21 @@ impl Shell {
         let mut shell = Self::with(opened.unwrap_or_else(Mixer::demo));
         // The windows open where they were left (`~/.config/xyn/windows.json`).
         shell.saved = config_dir().map(|dir| dir.join("windows.json"));
+        // The keys: XynOS's, with the person's own in `keys.json` over them. `keys.default.json` beside it lists
+        // every binding the shell has, to start a `keys.json` from.
+        if let Some(dir) = config_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("keys.default.json"), Keys::xynos().to_json());
+            if let Ok(text) = std::fs::read_to_string(dir.join("keys.json")) {
+                let (keys, wrong) = Keys::with_overrides(&text);
+                if !wrong.is_empty() {
+                    shell
+                        .mixer
+                        .tell(format!("keys.json: left out {}", wrong.join("; ")));
+                }
+                shell.keys = keys;
+            }
+        }
         if let Some(text) = shell
             .saved
             .as_ref()
@@ -301,6 +328,7 @@ impl Shell {
             scrolled: Scrolled::default(),
             titled: Cell::new(None),
             saved: None,
+            wheeled: None,
             rack,
             focus: None,
             roll: Roll::default(),
@@ -332,12 +360,41 @@ impl Shell {
         for cache in &self.under_caches {
             cache.clear();
         }
-        self.window_layers = self
-            .chrome
-            .windows
-            .iter_mut()
-            .map(Layers::of)
-            .collect();
+        self.window_layers = self.chrome.windows.iter_mut().map(Layers::of).collect();
+    }
+
+    /// Zooms the playlist or the piano roll, keeping what is under (x, y) of its canvas under it.
+    fn zoom(&mut self, window: Window, across: f32, down: f32, x: f32, y: f32) {
+        use xyn_shell_core::playlist::HEAD;
+        use xyn_shell_core::roll::{KEYS, RULER, TOOLBAR};
+        match window {
+            Window::Playlist => {
+                let was = self.scrolled.playlist_zoom.get();
+                let zoom = (was * across).clamp(ZOOM.0, ZOOM.1);
+                let (left, top) = self.scrolled.playlist.get();
+                // The bar under the pointer, then where it lands at the new width.
+                let bars = (x + left - HEAD) / (BAR_WIDTH * was);
+                let left = HEAD + bars * BAR_WIDTH * zoom - x;
+                self.scrolled.playlist_zoom.set(zoom);
+                self.scrolled.playlist.set((left.max(0.0), top));
+            }
+            Window::PianoRoll => {
+                let (was_x, was_y) = self.scrolled.roll_zoom.get();
+                let zoom = (
+                    (was_x * across).clamp(ZOOM.0, ZOOM.1),
+                    (was_y * down).clamp(ZOOM.0, ZOOM.1),
+                );
+                let content = chrome::content(window, self.windows.frame(window));
+                let view = editors::roll_view(self, content.w, content.h);
+                let beats = (x - KEYS + view.left) / (BEAT * was_x);
+                let keys = (y - TOOLBAR - RULER + view.top) / (KEY_H * was_y);
+                let left = beats * BEAT * zoom.0 + KEYS - x;
+                let top = keys * KEY_H * zoom.1 - (y - TOOLBAR - RULER);
+                self.scrolled.roll_zoom.set(zoom);
+                self.scrolled.roll.set(Some((left.max(0.0), top.max(0.0))));
+            }
+            Window::ChannelRack | Window::Mixer => {}
+        }
     }
 
     /// The channel rack's view at this size, scrolled as it was left.
@@ -453,9 +510,14 @@ impl Shell {
                     Some((window, Zone::Title)) => {
                         // A second press on the same title bar within a third of a second fills the workspace.
                         let now = Instant::now();
-                        let double = self.titled.get().is_some_and(|(was, at)| {
-                            was == window && now.duration_since(at) < DOUBLE
-                        });
+                        let bound = self
+                            .keys
+                            .target_in(scope::TITLE, Chord::plain(KeyName::DoubleClick))
+                            == Some(action::FILL);
+                        let double = bound
+                            && self.titled.get().is_some_and(|(was, at)| {
+                                was == window && now.duration_since(at) < DOUBLE
+                            });
                         if double {
                             self.windows.release();
                             self.windows.toggle_maximize(window);
@@ -491,6 +553,30 @@ impl Shell {
             Message::CloseAll => {
                 self.windows.close_all();
                 self.save_windows();
+                Ok(())
+            }
+            Message::Turn(index, by) => {
+                let Some(strip) = self.mixer.strips().get(index) else {
+                    return Task::none();
+                };
+                let (id, from) = (strip.id.clone(), db_to_fader(strip.held.gain_db));
+                let now = Instant::now();
+                let drag = match &self.wheeled {
+                    Some((was, drag, at))
+                        if *was == id && now.duration_since(*at) < WHEEL_GESTURE =>
+                    {
+                        *drag
+                    }
+                    _ => self.mixer.begin_drag(),
+                };
+                self.wheeled = Some((id, drag, now));
+                self.mixer
+                    .set_fader(index, (from + by).clamp(0.0, 1.0), Some(drag))
+            }
+            Message::Reset(index) => self.mixer.reset_fader(index),
+            Message::Solo(index) => self.mixer.solo(index),
+            Message::Zoom(window, across, down, x, y) => {
+                self.zoom(window, across, down, x, y);
                 Ok(())
             }
             Message::ResetWindows => {
@@ -597,8 +683,10 @@ impl Shell {
     /// the window is asked to fit it.
     fn reshape(&mut self) -> Task<Message> {
         self.arrangement = Arrangement::of(&self.mixer);
+        self.arrangement.zoom = self.scrolled.playlist_zoom.get();
         self.rack = Rack::of(&self.mixer, self.focus.as_ref());
         self.sheet = Notes::of(&self.mixer, &self.rack);
+        self.sheet.zoom = self.scrolled.roll_zoom.get();
         // A selected note that is gone (taken back, or removed elsewhere) is forgotten.
         let notes = self
             .sheet
@@ -1066,6 +1154,30 @@ impl canvas::Program<Message> for Strips<'_> {
             }
         }
         match event {
+            // The wheel turns a fader; elsewhere it scrolls the strips sideways.
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                let at = cursor.position_in(bounds)?;
+                let Some(Hit::Fader(index)) = shell.layout.hit(&shell.mixer, at.x, at.y) else {
+                    return None;
+                };
+                let message = turn(shell, index, delta)?;
+                Some(canvas::Action::publish(message).and_capture())
+            }
+            // Right-click on a mute light solos, on a fader puts it back to 0 dB (the keymap's light and control
+            // lines).
+            Event::Mouse(mouse::Event::ButtonPressed(button)) if *button != mouse::Button::Left => {
+                let at = cursor.position_in(bounds)?;
+                let key = button_key(*button)?;
+                let message = match shell.layout.hit(&shell.mixer, at.x, at.y)? {
+                    Hit::Light(index) => light_press(shell, index, key),
+                    Hit::Fader(index) => control_press(shell, index, key),
+                    _ => None,
+                };
+                Some(match message {
+                    Some(message) => canvas::Action::publish(message).and_capture(),
+                    None => canvas::Action::capture(),
+                })
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let at = cursor.position_in(bounds)?;
                 let message = match shell.layout.hit(&shell.mixer, at.x, at.y)? {
@@ -1197,11 +1309,98 @@ impl Layers {
 
 /// How far the playlist, the channel rack and the piano roll are scrolled (the roll: none until first drawn, when
 /// it goes to the notes).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Scrolled {
     playlist: Cell<(f32, f32)>,
     rack: Cell<(f32, f32)>,
     roll: Cell<Option<(f32, f32)>>,
+    /// The playlist's zoom across, and the piano roll's across and down (1 is the mockup's size).
+    playlist_zoom: Cell<f32>,
+    roll_zoom: Cell<(f32, f32)>,
+}
+
+impl Default for Scrolled {
+    fn default() -> Self {
+        Self {
+            playlist: Cell::default(),
+            rack: Cell::default(),
+            roll: Cell::default(),
+            playlist_zoom: Cell::new(1.0),
+            roll_zoom: Cell::new((1.0, 1.0)),
+        }
+    }
+}
+
+/// How far the editors zoom out and in.
+const ZOOM: (f32, f32) = (0.25, 8.0);
+/// A wheel notch zooms by this much.
+const ZOOM_STEP: f32 = 1.15;
+/// A wheel notch on a fader or knob moves it this much of its travel, or the fine step with Ctrl.
+const TURN_STEP: f32 = 0.02;
+const TURN_FINE: f32 = 0.004;
+/// Turns of the wheel on one fader closer together than this are one step for undo.
+const WHEEL_GESTURE: Duration = Duration::from_millis(800);
+
+/// The chord a mouse gesture makes with the modifier keys held now, for the keymap.
+pub(crate) fn gesture(key: KeyName) -> Chord {
+    let held = modifiers();
+    Chord {
+        key,
+        ctrl: held.control(),
+        shift: held.shift(),
+        alt: held.alt(),
+    }
+}
+
+/// Which way and how far the wheel turned, in notches: up or away is more. A wheel turned sideways counts too.
+pub(crate) fn notches(delta: &mouse::ScrollDelta) -> f32 {
+    let (x, y) = match delta {
+        mouse::ScrollDelta::Lines { x, y } => (*x, *y),
+        mouse::ScrollDelta::Pixels { x, y } => (x / 48.0, y / 48.0),
+    };
+    if y != 0.0 { y } else { x }
+}
+
+/// What a wheel turn over a fader or knob does, as the keymap's control scope binds it.
+pub(crate) fn turn(shell: &Shell, index: usize, delta: &mouse::ScrollDelta) -> Option<Message> {
+    // A wheel turned sideways scrolls what holds the control instead.
+    let up = match delta {
+        mouse::ScrollDelta::Lines { y, .. } => *y,
+        mouse::ScrollDelta::Pixels { y, .. } => y / 48.0,
+    };
+    if up == 0.0 {
+        return None;
+    }
+    let step = match shell
+        .keys
+        .target_in(scope::CONTROL, gesture(KeyName::Wheel))?
+    {
+        action::TURN => TURN_STEP,
+        action::TURN_FINE => TURN_FINE,
+        _ => return None,
+    };
+    Some(Message::Turn(index, up * step))
+}
+
+/// What a right or middle press on a fader or knob does.
+pub(crate) fn control_press(shell: &Shell, index: usize, key: KeyName) -> Option<Message> {
+    (shell.keys.target_in(scope::CONTROL, gesture(key)) == Some(action::RESET))
+        .then_some(Message::Reset(index))
+}
+
+/// What a right press on a mute light does.
+pub(crate) fn light_press(shell: &Shell, index: usize, key: KeyName) -> Option<Message> {
+    (shell.keys.target_in(scope::LIGHT, gesture(key)) == Some(action::SOLO))
+        .then_some(Message::Solo(index))
+}
+
+/// The key of a mouse button, for the keymap.
+pub(crate) fn button_key(button: mouse::Button) -> Option<KeyName> {
+    match button {
+        mouse::Button::Right => Some(KeyName::RightClick),
+        mouse::Button::Middle => Some(KeyName::MiddleClick),
+        _ => None,
+    }
 }
 
 /// Two presses on a title bar closer than this fill the workspace.
@@ -1529,6 +1728,20 @@ impl canvas::Program<Message> for Playlist<'_> {
                 hover(over, self.under(bounds, cursor).map(Over::Lane))
             }
             Event::Mouse(mouse::Event::CursorLeft) => hover(over, None),
+            Event::Mouse(mouse::Event::ButtonPressed(button)) if *button != mouse::Button::Left => {
+                let key = button_key(*button)?;
+                let message = match self.under(bounds, cursor)? {
+                    Spot::Light(index) => light_press(shell, index, key),
+                    Spot::Clip(_)
+                        if shell.keys.target_in(scope::PLAYLIST, gesture(key))
+                            == Some(action::DELETE) =>
+                    {
+                        Some(Message::Told("Removing a clip has no engine call yet"))
+                    }
+                    _ => None,
+                }?;
+                Some(canvas::Action::publish(message).and_capture())
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let message = match self.under(bounds, cursor)? {
                     Spot::Seek(tick) => Message::Seek(tick),
@@ -1541,14 +1754,33 @@ impl canvas::Program<Message> for Playlist<'_> {
                 Some(canvas::Action::publish(message).and_capture())
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                cursor.position_in(bounds)?;
+                let at = cursor.position_in(bounds)?;
                 let (x, y) = match delta {
                     mouse::ScrollDelta::Lines { x, y } => (x * 48.0, y * 48.0),
                     mouse::ScrollDelta::Pixels { x, y } => (*x, *y),
                 };
-                // The wheel scrolls the rows; with Shift, or a wheel that turns sideways, the bars.
-                let sideways = modifiers().shift();
-                let (x, y) = if sideways { (y, 0.0) } else { (x, y) };
+                // What the wheel does is the keymap's: it scrolls the rows, with Shift the bars, with Ctrl it zooms.
+                let (x, y) = match shell
+                    .keys
+                    .target_in(scope::PLAYLIST, gesture(KeyName::Wheel))
+                {
+                    Some(action::ZOOM_X) => {
+                        let factor = ZOOM_STEP.powf(notches(delta));
+                        return Some(
+                            canvas::Action::publish(Message::Zoom(
+                                Window::Playlist,
+                                factor,
+                                1.0,
+                                at.x,
+                                at.y,
+                            ))
+                            .and_capture(),
+                        );
+                    }
+                    Some(action::SCROLL_X) => (y + x, 0.0),
+                    Some(action::SCROLL_Y) => (x, y),
+                    _ => return Some(canvas::Action::capture()),
+                };
                 let was = self.view(bounds);
                 let view = View {
                     left: was.left - x,
@@ -1869,6 +2101,158 @@ mod tests {
         }
         assert!(sent.is_empty(), "{sent:?}");
         assert_eq!(shell.mixer.strips().len(), tracks);
+    }
+
+    /// Moves the pointer over the whole window and sends these events there, then hands what was published to the
+    /// shell.
+    fn act_on_window(shell: &mut Shell, at: Point, events: &[Event]) -> Vec<Message> {
+        let mut ui = Simulator::with_size(settings(), chrome_size(), shell.view());
+        ui.point_at(at);
+        let _ = ui.simulate(
+            std::iter::once(Event::Mouse(mouse::Event::CursorMoved { position: at }))
+                .chain(events.iter().cloned()),
+        );
+        let sent: Vec<Message> = ui.into_messages().collect();
+        for message in &sent {
+            let _ = shell.update(message.clone());
+        }
+        acts(sent)
+    }
+
+    fn hold(modifiers: keyboard::Modifiers) {
+        MODIFIERS.with(|held| held.set(modifiers));
+    }
+
+    fn wheel(lines: f32) -> Event {
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: lines },
+        })
+    }
+
+    #[test]
+    fn windows_move_by_their_title_bars_and_the_f_keys_open_and_close_them() {
+        let mut shell = Shell::with(Mixer::demo_without_clips());
+        let mixer = shell.windows.frame(Window::Mixer);
+        let grab = Point::new(mixer.x + 400.0, mixer.y + 14.0);
+        let sent = act_on_window(&mut shell, grab, &[press().unwrap()]);
+        assert_eq!(sent, [Message::WindowPress(grab.x, grab.y)]);
+        let to = Point::new(grab.x - 300.0, grab.y - 400.0);
+        let sent = act_on_window(&mut shell, to, &[release().unwrap()]);
+        assert_eq!(
+            sent,
+            [Message::WindowDrag(to.x, to.y), Message::WindowRelease]
+        );
+        let moved = shell.windows.frame(Window::Mixer);
+        assert_eq!((moved.x, moved.y), (mixer.x - 300.0, mixer.y - 400.0));
+        // The strips went with it: a press on its title bar's new place is on the mixer, not the playlist.
+        assert_eq!(
+            chrome::content(Window::Mixer, moved).x,
+            chrome::STRIPS.x - 300.0
+        );
+        // F9: the mixer is in front, so it closes; again, it opens in front.
+        let f9 = Chord::parse("F9").unwrap();
+        let _ = shell.update(Message::Key(f9));
+        assert!(!shell.windows.is_open(Window::Mixer));
+        assert!(shell.layers(Window::Mixer).is_none());
+        let _ = shell.update(Message::Key(f9));
+        assert_eq!(shell.windows.front(), Some(Window::Mixer));
+        // A press in the playlist's body (clear of the mixer, moved up) brings it forward when let go.
+        let body = Point::new(1800.0, 200.0);
+        let sent = act_on_window(
+            &mut shell,
+            body,
+            &[
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle)),
+            ],
+        );
+        assert_eq!(sent, [Message::Focus(Window::Playlist)]);
+        assert_eq!(shell.windows.front(), Some(Window::Playlist));
+        // F12 closes them all; Ctrl+Shift+H puts them back.
+        let _ = shell.update(Message::Key(Chord::parse("F12").unwrap()));
+        assert_eq!(shell.windows.front(), None);
+        let _ = shell.update(Message::Key(Chord::parse("Ctrl+Shift+H").unwrap()));
+        assert_eq!(shell.windows, Windows::new());
+    }
+
+    #[test]
+    fn the_wheel_turns_faders_and_zooms_and_right_click_solos_and_resets() {
+        let mut shell = Shell::with(Mixer::demo_without_clips());
+        let strips = chrome::content(Window::Mixer, shell.windows.frame(Window::Mixer));
+        let (wide, high) = shell.layout.size();
+        // A fader of a track, found as a press would find it.
+        let (index, x, y) = (0..wide as u32)
+            .step_by(2)
+            .flat_map(|x| {
+                (0..high as u32)
+                    .step_by(4)
+                    .map(move |y| (x as f32, y as f32))
+            })
+            .filter(|&(x, _)| x < strips.w)
+            .find_map(|(x, y)| match shell.layout.hit(&shell.mixer, x, y) {
+                Some(Hit::Fader(index))
+                    if matches!(
+                        shell.mixer.strips()[index].look.kind,
+                        xyn_shell_core::mixer::Kind::Instrument
+                            | xyn_shell_core::mixer::Kind::Audio
+                    ) =>
+                {
+                    Some((index, x, y))
+                }
+                _ => None,
+            })
+            .expect("a track's fader is in sight");
+        let at = Point::new(strips.x + x, strips.y + y);
+        let from = db_to_fader(shell.mixer.strips()[index].held.gain_db);
+        hold(keyboard::Modifiers::empty());
+        let sent = act_on_window(&mut shell, at, &[wheel(1.0), wheel(1.0)]);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(matches!(sent[0], Message::Turn(i, by) if i == index && by > 0.0));
+        let up = db_to_fader(shell.mixer.strips()[index].held.gain_db);
+        assert!((up - (from + 2.0 * TURN_STEP)).abs() < 0.01, "{from} {up}");
+        // Two notches close together are one step for undo.
+        let _ = shell.update(Message::Undo);
+        assert!((db_to_fader(shell.mixer.strips()[index].held.gain_db) - from).abs() < 0.01);
+        // With Ctrl, fine steps.
+        hold(keyboard::Modifiers::CTRL);
+        let sent = act_on_window(&mut shell, at, &[wheel(1.0)]);
+        assert!(matches!(sent[..], [Message::Turn(_, by)] if (by - TURN_FINE).abs() < 1e-6));
+        hold(keyboard::Modifiers::empty());
+        // Right-click puts it back to 0 dB.
+        let sent = act_on_window(
+            &mut shell,
+            at,
+            &[Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Right,
+            ))],
+        );
+        assert_eq!(sent, [Message::Reset(index)]);
+        assert_eq!(shell.mixer.strips()[index].held.gain_db, 0.0);
+        // Ctrl and the wheel over the playlist zoom it about the pointer; the wheel alone scrolls it.
+        let lanes = Point::new(1500.0, 300.0);
+        hold(keyboard::Modifiers::CTRL);
+        let sent = act_on_window(&mut shell, lanes, &[wheel(2.0)]);
+        hold(keyboard::Modifiers::empty());
+        assert!(
+            matches!(sent[..], [Message::Zoom(Window::Playlist, factor, _, _, _)] if factor > 1.0)
+        );
+        assert!(shell.arrangement.zoom > 1.0);
+        assert!(shell.arrangement.bar_width() > BAR_WIDTH);
+        // Solo: a right-click on a mute light mutes the other tracks.
+        let _ = shell.update(Message::Solo(index));
+        let heard: Vec<bool> = shell
+            .mixer
+            .strips()
+            .iter()
+            .filter(|strip| {
+                matches!(
+                    strip.look.kind,
+                    xyn_shell_core::mixer::Kind::Instrument | xyn_shell_core::mixer::Kind::Audio
+                )
+            })
+            .map(|strip| !strip.held.muted)
+            .collect();
+        assert_eq!(heard.iter().filter(|heard| **heard).count(), 1);
     }
 
     #[test]
@@ -2221,7 +2605,7 @@ mod tests {
         assert_eq!(shell.hovered, Some(Over::Strip(Hit::Light(2))));
         assert_eq!(
             shell.hint().unwrap().rest,
-            "Heard · click to mute or unmute"
+            "Heard · click to mute or unmute, right-click to solo"
         );
         let (wide, high) = shell.layout.size();
         let mut ui = Simulator::with_size(settings(), Size::new(wide, high), shell.strips());

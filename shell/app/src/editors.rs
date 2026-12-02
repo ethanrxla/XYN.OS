@@ -7,9 +7,16 @@ use iced::{Event, Rectangle, Renderer, Theme, mouse, window};
 use xyn_shell_core::hint::Over;
 use xyn_shell_core::mixer::db_to_fader;
 use xyn_shell_core::rack::{self, View};
-use xyn_shell_core::roll::{self, Drag, Edit, SNAPS, Tool, dragged};
+use xyn_shell_core::roll::{self, Drag, Edit, SNAPS, Tool};
 
-use crate::{FRAME, Message, Shell, hover, modifiers};
+use xyn_shell_core::hint::action;
+use xyn_shell_core::keys::{Key, scope};
+use xyn_shell_core::windows::Window;
+
+use crate::{
+    FRAME, Message, Shell, ZOOM_STEP, button_key, control_press, gesture, hover, light_press,
+    notches, turn,
+};
 
 /// How far a level knob turns for a pixel of drag: the whole way in 120 pixels.
 const KNOB_TRAVEL: f32 = 120.0;
@@ -90,10 +97,35 @@ impl canvas::Program<Message> for Rack<'_> {
                 };
                 Some(canvas::Action::publish(message).and_capture())
             }
-            // Nor do its other buttons' presses reach the playlist under it.
-            Event::Mouse(mouse::Event::ButtonPressed(_)) => {
-                cursor.position_in(bounds)?;
-                Some(canvas::Action::capture())
+            // Right-click: a mute light solos, a level knob goes back to 0 dB, a lit step goes out. Nothing else
+            // reaches the playlist under the rack.
+            Event::Mouse(mouse::Event::ButtonPressed(button)) => {
+                let at = cursor.position_in(bounds)?;
+                let message = button_key(*button).and_then(|key| {
+                    match shell.rack.spot(view, at.x, at.y)? {
+                        rack::Spot::Light(index) => light_press(shell, index, key),
+                        rack::Spot::Level(index) => control_press(shell, index, key),
+                        rack::Spot::Step(line, step)
+                            if shell.keys.target_in(scope::CHANNEL_RACK, gesture(key))
+                                == Some(action::DELETE) =>
+                        {
+                            let lit = shell
+                                .rack
+                                .lines
+                                .get(line)?
+                                .pattern
+                                .as_ref()?
+                                .steps
+                                .get(step)?;
+                            (*lit > 0).then_some(Message::Step(line, step))
+                        }
+                        _ => None,
+                    }
+                });
+                Some(match message {
+                    Some(message) => canvas::Action::publish(message).and_capture(),
+                    None => canvas::Action::capture(),
+                })
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
                 if state.knob.is_some() =>
@@ -102,12 +134,29 @@ impl canvas::Program<Message> for Rack<'_> {
                 Some(canvas::Action::publish(Message::Released))
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                cursor.position_in(bounds)?;
+                let at = cursor.position_in(bounds)?;
+                // Over a level knob the wheel turns it; elsewhere it scrolls, as the keymap says.
+                match shell.rack.spot(view, at.x, at.y) {
+                    Some(rack::Spot::Level(index)) => {
+                        let message = turn(shell, index, delta)?;
+                        return Some(canvas::Action::publish(message).and_capture());
+                    }
+                    Some(rack::Spot::Pan(_)) => {
+                        return Some(
+                            canvas::Action::publish(Message::Told("Pan has no engine call yet"))
+                                .and_capture(),
+                        );
+                    }
+                    _ => {}
+                }
                 let (x, y) = wheel(delta);
-                let (x, y) = if modifiers().shift() {
-                    (y, 0.0)
-                } else {
-                    (x, y)
+                let (x, y) = match shell
+                    .keys
+                    .target_in(scope::CHANNEL_RACK, gesture(Key::Wheel))
+                {
+                    Some(action::SCROLL_X) => (y + x, 0.0),
+                    Some(action::SCROLL_Y) => (x, y),
+                    _ => return Some(canvas::Action::capture()),
                 };
                 let moved = shell.rack.clamped(View {
                     left: view.left - x,
@@ -238,7 +287,14 @@ impl canvas::Program<Message> for Roll<'_> {
                     (mouse::Button::Left, roll::Spot::Tool(tool), _) => Edit::Tool(tool),
                     (mouse::Button::Left, roll::Spot::Snap, _) => Edit::Snap,
                     (mouse::Button::Right, roll::Spot::Note(note, _), _)
-                    | (mouse::Button::Left, roll::Spot::Note(note, _), Tool::Delete) => {
+                        if shell
+                            .keys
+                            .target_in(scope::PIANO_ROLL, gesture(Key::RightClick))
+                            == Some(action::DELETE) =>
+                    {
+                        Edit::Remove(note)
+                    }
+                    (mouse::Button::Left, roll::Spot::Note(note, _), Tool::Delete) => {
                         Edit::Remove(note)
                     }
                     (mouse::Button::Left, roll::Spot::Note(note, edge), Tool::Draw) => {
@@ -276,7 +332,7 @@ impl canvas::Program<Message> for Roll<'_> {
                 }
                 let drag = held.now(sheet)?;
                 let note = sheet.pattern.as_ref()?.notes.get(drag.note)?;
-                let (start, length, pitch) = dragged(note, drag, SNAPS[roll.snap].1);
+                let (start, length, pitch) = sheet.dragged(note, drag, SNAPS[roll.snap].1);
                 let edit = if drag.edge {
                     Edit::Resize {
                         note: drag.note,
@@ -292,12 +348,27 @@ impl canvas::Program<Message> for Roll<'_> {
                 Some(canvas::Action::publish(Message::Roll(edit)).and_capture())
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                cursor.position_in(bounds)?;
+                let at = cursor.position_in(bounds)?;
                 let (x, y) = wheel(delta);
-                let (x, y) = if modifiers().shift() {
-                    (y, 0.0)
-                } else {
-                    (x, y)
+                let zoom = |across: f32, down: f32| {
+                    Some(
+                        canvas::Action::publish(Message::Zoom(
+                            Window::PianoRoll,
+                            across,
+                            down,
+                            at.x,
+                            at.y,
+                        ))
+                        .and_capture(),
+                    )
+                };
+                let factor = ZOOM_STEP.powf(notches(delta));
+                let (x, y) = match shell.keys.target_in(scope::PIANO_ROLL, gesture(Key::Wheel)) {
+                    Some(action::ZOOM_X) => return zoom(factor, 1.0),
+                    Some(action::ZOOM_Y) => return zoom(1.0, factor),
+                    Some(action::SCROLL_X) => (y + x, 0.0),
+                    Some(action::SCROLL_Y) => (x, y),
+                    _ => return Some(canvas::Action::capture()),
                 };
                 let moved = sheet.clamped(View {
                     left: view.left - x,

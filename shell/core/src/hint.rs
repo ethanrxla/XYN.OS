@@ -148,6 +148,19 @@ pub mod action {
     pub const CHANNEL_RACK: &str = "view:channel-rack";
     pub const PIANO_ROLL: &str = "view:piano-roll";
     pub const MIXER: &str = "view:mixer";
+    pub const SCROLL_X: &str = "view:scroll.x";
+    pub const SCROLL_Y: &str = "view:scroll.y";
+    pub const ZOOM_X: &str = "view:zoom.x";
+    pub const ZOOM_Y: &str = "view:zoom.y";
+    /// The wheel on a knob or a fader, and with Ctrl for fine steps.
+    pub const TURN: &str = "control:turn";
+    pub const TURN_FINE: &str = "control:turn.fine";
+    /// A knob or a fader back to its rest (0 dB).
+    pub const RESET: &str = "control:reset";
+    /// FL Studio's right-click on a mute light.
+    pub const SOLO: &str = "control:solo";
+    /// Right-click in the editors: a note, a step.
+    pub const DELETE: &str = "edit:delete";
     pub const BROWSER: &str = "view:browser";
     /// FL Studio's F12.
     pub const CLOSE_ALL: &str = "view:close-all";
@@ -181,7 +194,8 @@ pub fn describe(over: Over, now: Now<'_>) -> Option<Hint> {
         Some(
             Hint::named(format!("{} mute", strip.held.name))
                 .value(if strip.held.muted { "Muted" } else { "Heard" })
-                .does("click to mute or unmute"),
+                .does("click to mute or unmute, right-click to solo")
+                .action(action::SOLO),
         )
     };
     let arm = |index: usize| {
@@ -216,7 +230,8 @@ pub fn describe(over: Over, now: Now<'_>) -> Option<Hint> {
                 Some(
                     Hint::named(format!("{} volume", strip.held.name))
                         .value(format!("{} dB", db_text(strip.held.gain_db)))
-                        .does("drag to change"),
+                        .does("drag or turn the wheel, Ctrl for fine; right-click for 0 dB")
+                        .action(action::TURN),
                 )
             }
             Hit::Arm(index) => arm(index),
@@ -337,7 +352,8 @@ fn rack_hint(spot: rack::Spot, now: Now<'_>, mute: impl Fn(usize) -> Option<Hint
             Some(
                 Hint::named(format!("{} volume", strip.held.name))
                     .value(format!("{} dB", db_text(strip.held.gain_db)))
-                    .does("drag up or down"),
+                    .does("drag or turn the wheel, Ctrl for fine; right-click for 0 dB")
+                    .action(action::TURN),
             )
         }
         rack::Spot::Choose(line) => {
@@ -531,7 +547,11 @@ mod tests {
                 hint.value,
                 Some(format!("{} dB", db_text(strip.held.gain_db)))
             );
-            assert_eq!(hint.action, None);
+            assert_eq!(hint.action, Some(action::TURN));
+            assert_eq!(
+                Line::of(&hint, &Keys::xynos()).shortcut.as_deref(),
+                Some("Wheel")
+            );
         });
     }
 

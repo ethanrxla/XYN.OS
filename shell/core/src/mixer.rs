@@ -851,6 +851,43 @@ impl Mixer {
         self.change(args)
     }
 
+    /// Solos a track as FL Studio's right-click on a mute light does, with the mutes the session holds (it has no
+    /// solo of its own): every other track is muted and this one heard. Solo again, when it is already the only one
+    /// heard, every track is heard again. The busses, returns and master are left as they are. One step for undo.
+    pub fn solo(&mut self, index: usize) -> Result<(), Refusal> {
+        let tracks: Vec<(usize, bool)> = self
+            .strips
+            .iter()
+            .enumerate()
+            .filter(|(_, strip)| matches!(strip.look.kind, Kind::Instrument | Kind::Audio))
+            .map(|(at, strip)| (at, strip.held.muted))
+            .collect();
+        if !tracks.iter().any(|&(at, _)| at == index) {
+            return Err(Refusal {
+                code: ErrorCode::InvalidArgument,
+                message: "Only a track can be soloed".to_owned(),
+                cycle_path: Vec::new(),
+            });
+        }
+        let soloed = tracks.iter().all(|&(at, muted)| muted == (at != index));
+        let mut edits = Vec::new();
+        for (at, muted) in tracks {
+            let want = !soloed && at != index;
+            if muted != want {
+                edits.push(("track.set", json!({"trackId": self.id(at)?, "muted": want})));
+            }
+        }
+        if edits.is_empty() {
+            return Ok(());
+        }
+        self.act_together(if soloed { "Unsolo" } else { "Solo" }, &edits)
+    }
+
+    /// Sets a fader back to 0 dB, as FL Studio's reset does.
+    pub fn reset_fader(&mut self, index: usize) -> Result<(), Refusal> {
+        self.set_gain_db(index, 0.0, None)
+    }
+
     /// Makes a new audio track, named after its place, and selects it. Audio, because it is the kind every engine
     /// behind the service takes: Maolan has no instrument tracks yet.
     pub fn add_track(&mut self) -> Result<(), Refusal> {
@@ -1293,6 +1330,30 @@ mod tests {
             .iter()
             .map(|strip| strip.held.clone())
             .collect()
+    }
+
+    #[test]
+    fn a_solo_mutes_the_other_tracks_and_a_second_solo_hears_them_all() {
+        let mut mixer = Mixer::demo_without_clips();
+        let tracks: Vec<usize> = (0..mixer.strips().len())
+            .filter(|&at| matches!(mixer.strips()[at].look.kind, Kind::Instrument | Kind::Audio))
+            .collect();
+        let chosen = tracks[1];
+        mixer.solo(chosen).expect("the session applies the mutes");
+        for &at in &tracks {
+            assert_eq!(mixer.strips()[at].held.muted, at != chosen, "{at}");
+        }
+        mixer.solo(chosen).expect("the session applies the mutes");
+        assert!(tracks.iter().all(|&at| !mixer.strips()[at].held.muted));
+        // One step for undo each.
+        mixer.undo().unwrap();
+        assert!(mixer.strips()[tracks[0]].held.muted);
+        let master = mixer
+            .strips()
+            .iter()
+            .position(|strip| strip.look.kind == Kind::Master)
+            .unwrap();
+        assert!(mixer.solo(master).is_err());
     }
 
     #[test]
