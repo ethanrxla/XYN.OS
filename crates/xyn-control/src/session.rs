@@ -864,6 +864,14 @@ impl<E: EngineControl> Session<E> {
                 track_id,
             } = mode
             {
+                // A pattern loop would record every pass over the last: the engine keeps
+                // only one take per track.
+                if self.recording() {
+                    return Err(error(
+                        ErrorCode::Busy,
+                        "pattern mode cannot start while recording; stop recording first",
+                    ));
+                }
                 self.project.check_pattern_preview(pattern_id, track_id)?;
             }
             let payload = bundle::engine_payload(&self.project)?;
@@ -890,6 +898,12 @@ impl<E: EngineControl> Session<E> {
         if let Some(action) = transport {
             if action == TransportCommand::Record {
                 self.require_writer()?;
+                if matches!(self.play_mode, xyn_protocol::PlayMode::Pattern { .. }) {
+                    return Err(error(
+                        ErrorCode::Unsupported,
+                        "recording works in song mode only; switch to song mode first",
+                    ));
+                }
                 if !self.project.has_armed_track() {
                     return Err(error(
                         ErrorCode::InvalidArgument,
@@ -897,10 +911,7 @@ impl<E: EngineControl> Session<E> {
                     ));
                 }
             }
-            let ending_recording = action == TransportCommand::Stop
-                && self
-                    .transport
-                    .is_some_and(|state| state.mode == TransportMode::Recording);
+            let ending_recording = action == TransportCommand::Stop && self.recording();
             let acknowledged = self.call_engine(|engine| engine.transport(action))?;
             self.transport = Some(acknowledged);
             self.revision = next;
@@ -1013,6 +1024,11 @@ impl<E: EngineControl> Session<E> {
             self.publish_transport(next);
         }
         Ok(outcome)
+    }
+
+    fn recording(&self) -> bool {
+        self.transport
+            .is_some_and(|state| state.mode == TransportMode::Recording)
     }
 
     /// Pattern mode plays its pattern on its instrument track. When an edit, undo, restore or

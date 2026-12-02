@@ -2152,3 +2152,26 @@ fn a_midi_take_the_journal_could_not_keep_stays_on_disk() {
         .collect();
     assert_eq!(kept.len(), 1, "the take's file is kept until a save");
 }
+
+#[test]
+fn recording_and_pattern_mode_exclude_each_other() {
+    let mut rig = midi_rig();
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 16}),
+    );
+    let mode = json!({"mode": "pattern", "patternId": BEAT, "trackId": KEYS});
+    // Pattern mode loops, and the engine keeps only the last pass of a take.
+    rig.ok("transport.setPlayMode", mode.clone());
+    let err = rig.refused("transport.record", json!({}));
+    assert_eq!(err.code, ErrorCode::Unsupported);
+    assert!(err.message.contains("song mode"), "{}", err.message);
+    rig.ok("transport.setPlayMode", json!({"mode": "song"}));
+    rig.fake.borrow_mut().played = vec![(0, 4_800, 60, 100)];
+    rig.ok("transport.record", json!({}));
+    let err = rig.refused("transport.setPlayMode", mode);
+    assert_eq!(err.code, ErrorCode::Busy);
+    assert!(err.message.contains("stop recording first"), "{}", err.message);
+    rig.ok("transport.stop", json!({}));
+    assert_eq!(patterns_and_clips(&mut rig).1.as_object().unwrap().len(), 1);
+}
