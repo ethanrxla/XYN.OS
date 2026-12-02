@@ -539,10 +539,15 @@ fn mcp_initializes_lists_and_calls_the_live_unix_service() {
         .unwrap();
     let schema = &track_set["inputSchema"];
     assert_eq!(schema["if"], json!({"required": ["gestureId"]}));
-    assert_eq!(
-        schema["then"],
-        json!({"required": ["gainDb"], "not": {"anyOf":[{"required": ["arm"]},{"required":["muted"]}]}})
-    );
+    assert_eq!(schema["then"]["required"], json!(["gainDb"]));
+    let alternatives = schema["anyOf"].as_array().unwrap();
+    let forbidden = schema["then"]["not"]["anyOf"].as_array().unwrap();
+    for field in ["arm", "muted", "pan", "meterTap"] {
+        let rule = json!({"required":[field]});
+        assert!(alternatives.contains(&rule));
+        assert!(forbidden.contains(&rule));
+    }
+    assert!(!forbidden.contains(&json!({"required":["gainDb"]})));
 }
 
 #[test]
@@ -1093,7 +1098,7 @@ fn project_checkpoint_roundtrips_model_and_clears_history_after_restore() {
         0o600
     );
     let document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(document["schemaVersion"], 12);
+    assert_eq!(document["schemaVersion"], 15);
     assert!(document["project"].get("undoDepth").is_none());
 
     applied(invoke(&mut session, "undo", "project.undo", json!({})), 8);
@@ -1356,7 +1361,7 @@ fn schema_v1_project_migrates_to_empty_timeline_and_saves_in_current_schema() {
         1,
     );
     let migrated: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(migrated["schemaVersion"], 12);
+    assert_eq!(migrated["schemaVersion"], 15);
     assert_eq!(migrated["project"]["clips"], json!({}));
     fs::remove_file(file).unwrap();
 }
@@ -2058,7 +2063,7 @@ fn mixer_schema_two_migration_preserves_ids_and_roundtrips_sends() {
     );
     let document: Value =
         serde_json::from_slice(&fs::read(directory.0.join("v3.json")).unwrap()).unwrap();
-    assert_eq!(document["schemaVersion"], 12);
+    assert_eq!(document["schemaVersion"], 15);
     applied(
         invoke(
             &mut session,
@@ -3495,7 +3500,10 @@ fn migrated_model_at_the_budget_can_shrink_restore_and_save() {
             invoke(&mut session, "reopen", "project.open", json!({"path":path})),
             5,
         );
-        assert_eq!(paged_model(&mut session), expected);
+        let mut model = paged_model(&mut session);
+        assert_eq!(model["projectPath"], path);
+        model["projectPath"] = expected["projectPath"].clone();
+        assert_eq!(model, expected);
     }
 }
 

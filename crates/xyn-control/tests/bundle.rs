@@ -17,14 +17,35 @@ const MISSING: &str = "00000000-0000-4000-8000-000000000003";
 const BUILD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[derive(Default)]
-struct Engine(Rc<RefCell<Vec<Value>>>);
+struct Engine {
+    restores: Rc<RefCell<Vec<Value>>>,
+    contexts: Rc<RefCell<Vec<xyn_control::ProjectContext>>>,
+    locations: Rc<RefCell<Vec<xyn_control::PluginLocation>>>,
+    edits: Rc<RefCell<Vec<Command>>>,
+}
 impl EngineControl for Engine {
-    fn apply(&mut self, _: &Command) -> Result<(), Error> {
+    fn apply(&mut self, command: &Command) -> Result<(), Error> {
+        self.edits.borrow_mut().push(command.clone());
         Ok(())
     }
     fn restore_project(&mut self, snapshot: &Value) -> Result<(), Error> {
-        self.0.borrow_mut().push(snapshot.clone());
+        self.restores.borrow_mut().push(snapshot.clone());
         Ok(())
+    }
+    fn restore_project_with_context(
+        &mut self,
+        snapshot: &Value,
+        context: &xyn_control::ProjectContext,
+        _: bool,
+    ) -> Result<(), Error> {
+        self.project_context_changed(context);
+        self.restore_project(snapshot)
+    }
+    fn project_context_changed(&mut self, context: &xyn_control::ProjectContext) {
+        self.contexts.borrow_mut().push(context.clone());
+    }
+    fn resolve_plugin(&mut self, location: &xyn_control::PluginLocation) {
+        self.locations.borrow_mut().push(location.clone());
     }
 }
 
@@ -81,7 +102,7 @@ fn asset(folder: &Folder, session: &mut Session<Engine>, path: &str, data: &[u8]
 fn save_as_copies_assets_and_keeps_missing_plugin_state_on_reopen_and_save() {
     let folder = Folder::new();
     let engine = Engine::default();
-    let restores = engine.0.clone();
+    let restores = engine.restores.clone();
     let mut session = folder.session(engine);
     let manifest: PluginManifest = serde_json::from_value(json!({
         "schemaVersion":1,"pluginId":"fixture:available","displayName":"Available",
@@ -151,7 +172,7 @@ fn save_as_copies_assets_and_keeps_missing_plugin_state_on_reopen_and_save() {
     );
     let env = folder.json("Song.xyn/environment.lock.json");
     assert_eq!(env["sampleRate"], 48000);
-    assert_eq!(env["schemaVersion"], 12);
+    assert_eq!(env["schemaVersion"], 15);
     assert_eq!(env["assets"], json!([hash]));
     assert_eq!(
         env["plugins"][0],
@@ -589,7 +610,7 @@ fn root_asset_registration_with_a_legacy_bundle_replays_and_reexports() {
         json!({"path":"Song.xyn"}),
     );
     let saved = folder.json("Song.xyn/project.json");
-    assert_eq!(saved["schemaVersion"], 12);
+    assert_eq!(saved["schemaVersion"], 15);
     assert_eq!(saved["project"]["assets"][&linked]["rootRelative"], true);
     apply(
         &mut resumed,
@@ -635,4 +656,260 @@ fn asset_audit_bounds_total_sibling_hashing_and_reports_unverified() {
         call(&mut session, "state", "project.get", json!({})),
         before
     );
+}
+
+#[test]
+fn opening_bundle_resolves_audio_against_the_engine_asset_base() {
+    let folder = Folder::new();
+    let engine = Engine::default();
+    let contexts = engine.contexts.clone();
+    let restores = engine.restores.clone();
+    let mut session = folder.session(engine);
+    apply(
+        &mut session,
+        "track",
+        "track.create",
+        json!({"trackId":TRACK,"name":"Audio"}),
+    );
+    let hash = asset(&folder, &mut session, "take.raw", b"fixture audio");
+    apply(
+        &mut session,
+        "place",
+        "audioClip.place",
+        json!({"clipId":AVAILABLE,"trackId":TRACK,"assetSha256":hash,"startSample":7,"offsetSamples":1,"lengthSamples":10}),
+    );
+    apply(
+        &mut session,
+        "save",
+        "project.save",
+        json!({"path":"Bare.json"}),
+    );
+    assert!(!contexts.borrow().last().unwrap().bundle);
+    apply(
+        &mut session,
+        "copy",
+        "project.saveAs",
+        json!({"path":"Song.xyn"}),
+    );
+    assert_eq!(contexts.borrow().len(), 1);
+    apply(
+        &mut session,
+        "open",
+        "project.open",
+        json!({"path":"Song.xyn"}),
+    );
+    {
+        let contexts = contexts.borrow();
+        let context = contexts.last().unwrap();
+        assert!(context.bundle);
+        assert_eq!(
+            context.asset_root.as_deref(),
+            Some(folder.0.canonicalize().unwrap().as_path())
+        );
+        let payloads = restores.borrow();
+        let payload = payloads.last().unwrap();
+        assert_eq!(payload["audioClips"][AVAILABLE]["assetSha256"], hash);
+        let path = payload["assets"][&hash]["path"].as_str().unwrap();
+        assert_eq!(path, format!("Song.xyn/assets/{hash}"));
+        assert_eq!(
+            fs::read(context.asset_root.as_ref().unwrap().join(path)).unwrap(),
+            b"fixture audio"
+        );
+    }
+    let model = apply(&mut session, "view", "project.get", json!({}));
+    assert_eq!(model["assets"][&hash]["path"], format!("assets/{hash}"));
+    apply(&mut session, "new", "project.new", json!({}));
+    assert!(!contexts.borrow().last().unwrap().bundle);
+}
+
+#[test]
+fn removing_audio_is_acknowledged_undoable_and_replayed_with_exact_clip_metadata() {
+    let folder = Folder::new();
+    let engine = Engine::default();
+    let edits = engine.edits.clone();
+    let mut session = folder.session(engine);
+    apply(
+        &mut session,
+        "track",
+        "track.create",
+        json!({"trackId":TRACK,"name":"Audio"}),
+    );
+    let hash = asset(&folder, &mut session, "take.raw", b"fixture audio");
+    apply(
+        &mut session,
+        "place",
+        "audioClip.place",
+        json!({"clipId":AVAILABLE,"trackId":TRACK,"assetSha256":hash,"startSample":7,"offsetSamples":1,"lengthSamples":10,
+        "fades":{"startSample":1,"endSample":11,"fadeIn":{"lengthSamples":2,"curve":"linear"}}}),
+    );
+    apply(
+        &mut session,
+        "save",
+        "project.save",
+        json!({"path":"Song.json"}),
+    );
+    let before =
+        apply(&mut session, "before", "project.get", json!({}))["audioClips"][AVAILABLE].clone();
+    apply(
+        &mut session,
+        "remove",
+        "audioClip.remove",
+        json!({"clipId":AVAILABLE}),
+    );
+    assert!(
+        matches!(edits.borrow().last(), Some(Command::AudioClipRemove(args)) if args.clip_id == AVAILABLE)
+    );
+    fail(
+        &mut session,
+        "absent",
+        "audioClip.remove",
+        json!({"clipId":AVAILABLE}),
+        ErrorCode::NotFound,
+    );
+    apply(&mut session, "undo", "project.undo", json!({}));
+    let undone = apply(&mut session, "undone", "project.get", json!({}));
+    assert_eq!(undone["audioClips"][AVAILABLE], before);
+    apply(&mut session, "redo", "project.redo", json!({}));
+    let redone = apply(&mut session, "redone", "project.get", json!({}));
+    assert!(redone["audioClips"].get(AVAILABLE).is_none());
+    drop(session);
+    let mut recovered = folder.session(Engine::default());
+    apply(
+        &mut recovered,
+        "open",
+        "project.open",
+        json!({"path":"Song.json"}),
+    );
+    let model = apply(&mut recovered, "get", "project.get", json!({}));
+    assert!(model["audioClips"].get(AVAILABLE).is_none());
+    assert_eq!(model["assets"][&hash]["path"], "take.raw");
+}
+
+#[test]
+fn installed_registry_lookups_precede_engine_edits_and_restore_missing_placeholders() {
+    use std::collections::BTreeMap;
+    use xyn_plugin_scan::{
+        Failure, Supervisor,
+        queue::{Limits, ScanQueue},
+        state::{Entry, SavedStatus, Snapshot},
+    };
+    let folder = Folder::new();
+    let engine = Engine::default();
+    let edits = engine.edits.clone();
+    let resolved = engine.locations.clone();
+    let restored = engine.restores.clone();
+    let mut session = folder.session(engine);
+    apply(
+        &mut session,
+        "track",
+        "track.create",
+        json!({"trackId":TRACK,"name":"Audio"}),
+    );
+    apply(
+        &mut session,
+        "old-fx",
+        "fx.add",
+        json!({"trackId":TRACK,"pluginId":"fixture:missing","instanceId":MISSING}),
+    );
+
+    let approved = folder.0.join("available.clap");
+    let blocked = folder.0.join("blocked.clap");
+    let entry = |id: &str, path: &PathBuf, sha256| {
+        json!({
+            "path": path.as_os_str().as_encoded_bytes(), "hash": sha256,
+            "manifest":{"vendor":"Test","name":id,"format":"CLAP","uid":id,"version":"1","parameters":[]}
+        })
+    };
+    let registry = folder.0.join("plugins.json");
+    fs::write(&registry, json!({"version":1,"entries":[
+        entry("fixture:available", &approved, [3u8;32]), entry("fixture:blocked", &blocked, [5u8;32])
+    ]}).to_string()).unwrap();
+    let libraries = session.libraries_mut();
+    libraries.load_registry(&registry).unwrap();
+    let worker = Supervisor::new("/bin/false".into(), Default::default()).unwrap();
+    let mut queue = ScanQueue::new(
+        worker,
+        Limits {
+            max_jobs: 3,
+            max_attempts: 2,
+            initial_backoff_ms: 1,
+            max_backoff_ms: 2,
+            batch_attempt_budget: 3,
+        },
+    );
+    queue
+        .restore(
+            Snapshot {
+                entries: vec![Entry {
+                    path: blocked,
+                    hash: [5; 32],
+                    state: SavedStatus::Quarantined {
+                        attempts: 1,
+                        reason: Failure::BadManifest,
+                    },
+                }],
+            },
+            0,
+        )
+        .unwrap();
+    libraries.set_scanner(queue, BTreeMap::new());
+
+    let count = edits.borrow().len();
+    fail(
+        &mut session,
+        "unknown",
+        "fx.add",
+        json!({"trackId":TRACK,"pluginId":"fixture:unknown","instanceId":AVAILABLE}),
+        ErrorCode::NotFound,
+    );
+    fail(
+        &mut session,
+        "quarantined",
+        "fx.add",
+        json!({"trackId":TRACK,"pluginId":"fixture:blocked","instanceId":AVAILABLE}),
+        ErrorCode::PermissionDenied,
+    );
+    assert!(resolved.borrow().is_empty());
+    assert_eq!(edits.borrow().len(), count);
+    apply(
+        &mut session,
+        "fx",
+        "fx.add",
+        json!({"trackId":TRACK,"pluginId":"fixture:available","instanceId":AVAILABLE}),
+    );
+    apply(
+        &mut session,
+        "instrument",
+        "track.create",
+        json!({"trackId":MISSING,"name":"Instrument","kind":"instrument","pluginId":"fixture:available"}),
+    );
+    let expected = xyn_control::PluginLocation {
+        plugin_id: "fixture:available".into(),
+        format: xyn_control::PluginFormat::Clap,
+        path: approved,
+        sha256: [3; 32],
+        quarantined: false,
+    };
+    assert_eq!(
+        resolved.borrow().as_slice(),
+        &[expected.clone(), expected.clone()]
+    );
+    apply(
+        &mut session,
+        "save",
+        "project.save",
+        json!({"path":"Song.json"}),
+    );
+    apply(
+        &mut session,
+        "open",
+        "project.open",
+        json!({"path":"Song.json"}),
+    );
+    assert_eq!(resolved.borrow().last(), Some(&expected));
+    let snapshots = restored.borrow();
+    let model = snapshots.last().unwrap();
+    assert_eq!(model["tracks"][TRACK]["effects"][MISSING]["bypass"], true);
+    assert_eq!(model["tracks"][TRACK]["effects"][MISSING]["missing"], true);
+    assert_eq!(model["tracks"][MISSING]["pluginId"], "fixture:available");
 }

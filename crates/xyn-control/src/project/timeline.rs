@@ -21,20 +21,20 @@ const MAX_CLIPS: usize = 1024;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Pattern {
     name: String,
-    steps: Vec<u8>,
-    notes: Vec<Note>,
+    pub(super) steps: Vec<u8>,
+    pub(super) notes: Vec<Note>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Clip {
     pub(super) track_id: String,
-    pattern_id: String,
-    start_tick: u32,
+    pub(super) pattern_id: String,
+    pub(super) start_tick: u32,
     #[serde(default, skip_serializing_if = "is_zero")]
-    offset_ticks: u32,
+    pub(super) offset_ticks: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    length_ticks: Option<u32>,
+    pub(super) length_ticks: Option<u32>,
 }
 
 impl Project {

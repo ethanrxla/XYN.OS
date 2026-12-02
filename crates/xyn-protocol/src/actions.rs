@@ -61,12 +61,72 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             json!({"tick":tick,"numerator":{"type":"integer","minimum":1,"maximum":32},"denominator":{"enum":[1,2,4,8,16,32]}}),
             json!(["tick", "numerator", "denominator"]),
         ),
+        "recall.status" => ("Read Recall capture indicators", json!({}), json!([])),
+        "recall.timeline" => (
+            "Read Recall metadata in a sample-frame range",
+            json!({"sourceIds":{"type":"array","maxItems":32,"items":{"type":"integer","minimum":0}},
+                "startFrame":{"type":"integer","minimum":0},"endFrame":{"type":"integer","minimum":1}}),
+            json!(["sourceIds", "startFrame", "endFrame"]),
+        ),
+        "recall.export" | "recall.send_to_sampler" => (
+            "Export frames from authorized Recall audio",
+            json!({"sourceId":{"type":"integer","minimum":0},"startFrame":{"type":"integer","minimum":0},
+                "endFrame":{"type":"integer","minimum":1},"path":{"type":"string","minLength":1}}),
+            json!(["sourceId", "startFrame", "endFrame", "path"]),
+        ),
+        "trace.graph" => (
+            "Read the stable PipeWire graph",
+            json!({"cursor":{"type":"integer","minimum":0}}),
+            json!([]),
+        ),
+        "patch.destinations" => (
+            "Classify destinations for an output port",
+            json!({"nodeName":{"type":"string"},"objectPath":{"type":"string"},"applicationName":{"type":"string"},
+                "portName":{"type":"string"},"allowDownmix":{"type":"boolean"},
+                "delayFrames":{"type":"integer","minimum":1,"maximum":u32::MAX},"cursor":{"type":"integer","minimum":0}}),
+            json!(["portName"]),
+        ),
+        "plugin.list" => (
+            "List installed plug-ins, Lab builds and scan candidates",
+            json!({"cursor":{"type":"integer","minimum":0}}),
+            json!([]),
+        ),
+        "plugin.scan" => (
+            "Queue a host-approved scan candidate",
+            json!({"candidateId":label}),
+            json!(["candidateId"]),
+        ),
+        "engine.status" => ("Read engine health", json!({}), json!([])),
+        "engine.restart" => (
+            "Restart the engine and restore the project",
+            json!({}),
+            json!([]),
+        ),
+        "render.export" | "render.stems" => (
+            "Start an offline render of the current revision",
+            json!({"path":{"type":"string","minLength":1},"sampleRate":{"enum":[44100,48000,96000]},
+                "range":{"enum":["song","loop"]},"tailUntilSilent":{"type":"boolean"},
+                "bypassPlugins":{"type":"boolean"},"allowClip":{"type":"boolean"},
+                "trackIds":{"type":"array","uniqueItems":true,"maxItems":16,"items":id},
+                "samplerAssets":{"type":"object","additionalProperties":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}),
+            if route == "render.stems" {
+                json!(["path", "trackIds"])
+            } else {
+                json!(["path"])
+            },
+        ),
+        "render.cancel" => (
+            "Cancel an offline render before publication",
+            json!({"jobId":{"type":"integer","minimum":1}}),
+            json!(["jobId"]),
+        ),
         "events.subscribe" => (
             "Subscribe to acknowledged session changes",
             json!({
                 "fromSequence":{"type":"integer","minimum":0},
-                "kinds":{"type":"array","uniqueItems":true,"maxItems":4,
-                         "items":{"enum":["model","transport","history","project"]}}
+                "kinds":{"type":"array","uniqueItems":true,"maxItems":9,
+                         "items":{"enum":["model","transport","history","project","engine","render","meters","record.take","record.warning"]}},
+                "metersHz":{"type":"integer","minimum":1,"maximum":60}
             }),
             json!([]),
         ),
@@ -276,6 +336,11 @@ pub fn action(route: &str) -> Option<Action<'_>> {
                 "lengthSamples"
             ]),
         ),
+        "audioClip.remove" => (
+            "Remove an audio clip without deleting its source asset",
+            json!({"clipId":id}),
+            json!(["clipId"]),
+        ),
         "audioClip.trim" => (
             "Set an audio clip's source bounds and optional new start",
             json!({"clipId":id,"offsetSamples":{"type":"integer","minimum":0},
@@ -338,6 +403,19 @@ pub fn action(route: &str) -> Option<Action<'_>> {
                 "bar": {"type": "integer", "minimum": 0, "maximum": u32::MAX / (4 * crate::TICKS_PER_BEAT)}}),
             json!(["clipId", "patternId", "trackId"]),
         ),
+        "instrument.set" => (
+            "Set or clear an instrument track's sampler (null clears)",
+            json!({"trackId": id, "sampler": {"oneOf": [{"type": "null"}, {
+                "type": "object", "additionalProperties": false, "required": ["zones"],
+                "properties": {"zones": {"type": "array", "minItems": 1,
+                    "maxItems": crate::MAX_INSTRUMENT_ZONES, "items": instrument_zone()}}}]}}),
+            json!(["trackId", "sampler"]),
+        ),
+        "instrument.setSample" => (
+            "Play one registered sample on every key of an instrument track",
+            json!({"trackId": id, "asset": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}),
+            json!(["trackId", "asset"]),
+        ),
         "transport.play" => ("Start playback", json!({}), json!([])),
         "transport.stop" => ("Stop playback or recording", json!({}), json!([])),
         "transport.record" => ("Start recording on armed tracks", json!({}), json!([])),
@@ -350,6 +428,11 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             "Set transport tempo in BPM",
             json!({"bpm":{"type":"number","minimum":MIN_TEMPO_BPM,"maximum":MAX_TEMPO_BPM}}),
             json!(["bpm"]),
+        ),
+        "transport.setPlayMode" => (
+            "Play the song (playlist) or loop one pattern on one instrument track, as FL Studio's pattern/song switch",
+            json!({"mode": {"enum": ["song", "pattern"]}, "patternId": id, "trackId": id}),
+            json!(["mode"]),
         ),
         "project.open" => (
             "Open and recover a project from the configured root",
@@ -385,8 +468,9 @@ pub fn action(route: &str) -> Option<Action<'_>> {
             json!(["sourceTrackId", "newTrackId"]),
         ),
         "bus.create" => (
-            "Create a mixer bus",
-            json!({"trackId": id, "name": label}),
+            "Create a mixer bus or return",
+            json!({"trackId": id, "name": label,"kind":{"enum":["bus","return"]},
+                "soloSafe":{"type":"boolean"}}),
             json!(["trackId", "name"]),
         ),
         "send.add" => (
@@ -408,23 +492,38 @@ pub fn action(route: &str) -> Option<Action<'_>> {
         ),
         "track.create" => (
             "Create an audio or instrument track",
-            json!({"trackId": id, "name": label, "kind": {"enum":["audio","instrument"]}}),
+            json!({"trackId": id, "name": label, "kind": {"enum":["audio","instrument"]}, "pluginId":label}),
             json!(["trackId", "name"]),
         ),
         "track.set" => (
-            "Set recording arm, mute or track gain",
-            json!({"trackId": id, "arm": {"type": "boolean"}, "muted": {"type":"boolean"}, "gainDb": {"type": "number", "minimum": -144, "maximum": 24}, "gestureId": label}),
+            "Update track mixer controls and display settings",
+            json!({"trackId":id,"arm":{"type":"boolean"},"muted":{"type":"boolean"},
+                "gainDb":{"type":"number","minimum":-144,"maximum":24},"gestureId":label,
+                "solo":{"type":"boolean"},"soloSafe":{"type":"boolean"},
+                "pan":{"type":"number","minimum":-1,"maximum":1},"inputMonitor":{"enum":["off","auto","on"]},
+                "colour":{"type":["string","null"],"pattern":"^#[0-9a-fA-F]{6}$"},
+                "displayOrder":{"type":"integer","minimum":i32::MIN,"maximum":i32::MAX},
+                "rowHeight":{"type":"integer","minimum":20,"maximum":512},"folded":{"type":"boolean"},
+                "busKind":{"enum":["bus","return"]},"mainOutput":{"anyOf":[id,{"const":"master"}]},
+                "phaseInvert":{"type":"boolean"},"swapLR":{"type":"boolean"},
+                "stereoSeparation":{"type":"number","minimum":-1,"maximum":1},"fxOff":{"type":"boolean"},
+                "meterTap":{"enum":["preFader","postFader"]}}),
             json!(["trackId"]),
         ),
         "fx.add" => (
             "Create a track-owned plugin instance",
-            json!({"trackId": id, "instanceId": id, "pluginId": label, "slot": slot}),
+            json!({"trackId": id, "instanceId": id, "pluginId": label, "slot": slot,"mix":{"type":"number","minimum":0,"maximum":1}}),
             json!(["trackId", "instanceId", "pluginId"]),
         ),
         "fx.move" => (
             "Move an effect to a zero-based slot in its track's chain",
             json!({"trackId": id, "instanceId": id, "slot": slot}),
             json!(["trackId", "instanceId", "slot"]),
+        ),
+        "fx.setMix" => (
+            "Set an insert's wet mix",
+            json!({"trackId":id,"instanceId":id,"mix":{"type":"number","minimum":0,"maximum":1}}),
+            json!(["trackId", "instanceId", "mix"]),
         ),
         "fx.bypass" => (
             "Set whether one effect is bypassed",
@@ -480,10 +579,22 @@ pub fn action(route: &str) -> Option<Action<'_>> {
         schema["oneOf"] = json!([{"required":["tick"]}, {"required":["markerId"]}]);
     }
     if route == "track.set" {
-        schema["anyOf"] =
-            json!([{"required": ["arm"]}, {"required": ["muted"]}, {"required": ["gainDb"]}]);
+        let editable: Vec<_> = schema["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|name| {
+                !matches!(
+                    name.as_str(),
+                    "trackId" | "requestId" | "expectedRevision" | "gestureId"
+                )
+            })
+            .map(|name| json!({"required":[name]}))
+            .collect();
         schema["if"] = json!({"required": ["gestureId"]});
-        schema["then"] = json!({"required": ["gainDb"], "not": {"anyOf":[{"required": ["arm"]},{"required": ["muted"]}]}});
+        schema["then"] = json!({"required":["gainDb"],"not":{"anyOf":
+            editable.iter().filter(|field| field["required"][0] != "gainDb").collect::<Vec<_>>() }});
+        schema["anyOf"] = json!(editable);
     }
     if route == "pattern.notesInRange" {
         schema["dependentRequired"] = json!({"cursor":["expectedRevision"]});
@@ -518,6 +629,34 @@ pub fn action(route: &str) -> Option<Action<'_>> {
         arguments: schema,
         scope,
     })
+}
+
+/// The Xyn Sampler plug-in's zone state (`xyn-plugin-wrap`), naming its sound by a registered
+/// hash. Advanced objects (effects, modulation, filter) are checked by the plug-in at load.
+fn instrument_zone() -> Value {
+    let key = json!({"type": "integer", "minimum": 0, "maximum": 127});
+    let range = json!({"type": "array", "items": key, "minItems": 2, "maxItems": 2});
+    let frames = json!({"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2});
+    let ms = json!({"type": "integer", "minimum": 0});
+    let tension = json!({"type": "number"});
+    json!({"type": "object", "additionalProperties": false, "required": ["sha256"], "properties": {
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "root_key": key, "keys": range, "velocities": range,
+        "gain": {"type": "number", "minimum": 0}, "pan": {"type": "number", "minimum": -1, "maximum": 1},
+        "coarse_semitones": {"type": "integer", "minimum": -48, "maximum": 48},
+        "fine_cents": {"type": "number", "minimum": -100, "maximum": 100},
+        "trim": frames, "loop_points": frames, "reverse": {"type": "boolean"},
+        "gated": {"type": "boolean"},
+        "choke_group": {"type": "integer", "minimum": 0, "maximum": 255},
+        "envelope": {"type": "object", "additionalProperties": false,
+            "required": ["attack_ms", "hold_ms", "decay_ms", "sustain", "release_ms"], "properties": {
+            "delay_ms": ms, "attack_ms": ms, "hold_ms": ms, "decay_ms": ms, "release_ms": ms,
+            "sustain": {"type": "number", "minimum": 0, "maximum": 1},
+            "attack_tension": tension, "decay_tension": tension, "release_tension": tension}},
+        "start_offset": {"type": "number", "minimum": 0, "maximum": 1},
+        "ping_pong": {"type": "boolean"},
+        "declick": {"enum": ["generic", "transient", "smooth", "off"]},
+        "effects": {"type": "object"}, "modulation": {"type": "object"}, "filter": {"type": "object"}}})
 }
 
 fn fade_schema() -> Value {
@@ -585,6 +724,54 @@ pub const TERMINAL_ACTIONS: &[KeyAction] = &[
         label: "Next inserts",
         help: "Show the next insert page",
         keys: &["PageDown"],
+    },
+    KeyAction {
+        id: "mixer.solo",
+        label: "Solo",
+        help: "Toggle solo on the selected track",
+        keys: &["o"],
+    },
+    KeyAction {
+        id: "mixer.pan.left",
+        label: "Pan left",
+        help: "Pan the selected track left",
+        keys: &["h"],
+    },
+    KeyAction {
+        id: "mixer.pan.right",
+        label: "Pan right",
+        help: "Pan the selected track right",
+        keys: &["l"],
+    },
+    KeyAction {
+        id: "mixer.phase",
+        label: "Phase",
+        help: "Invert both channels of the selected track",
+        keys: &["p"],
+    },
+    KeyAction {
+        id: "mixer.swap",
+        label: "Swap",
+        help: "Swap left and right on the selected track",
+        keys: &["v"],
+    },
+    KeyAction {
+        id: "mixer.separation.down",
+        label: "Widen",
+        help: "Widen the selected track stereo image",
+        keys: &["b"],
+    },
+    KeyAction {
+        id: "mixer.separation.up",
+        label: "Merge",
+        help: "Narrow the selected track stereo image",
+        keys: &["n"],
+    },
+    KeyAction {
+        id: "mixer.fx",
+        label: "FX",
+        help: "Hold or resume the selected track inserts",
+        keys: &["f"],
     },
     KeyAction {
         id: "gain.up",
@@ -759,4 +946,56 @@ mod tests {
             assert_eq!(entry.arguments["type"], "object");
         }
     }
+}
+
+#[cfg(test)]
+mod mixer_schema_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_accepts_all_mixer_only_fields_and_keeps_gestures_gain_only() {
+        let schema = action("track.set").unwrap().arguments;
+        for field in [
+            "pan",
+            "meterTap",
+            "soloSafe",
+            "phaseInvert",
+            "colour",
+            "mainOutput",
+        ] {
+            let required = json!({"required":[field]});
+            assert!(schema["anyOf"].as_array().unwrap().contains(&required));
+            assert!(
+                schema["then"]["not"]["anyOf"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&required)
+            );
+        }
+        assert_eq!(schema["then"]["required"], json!(["gainDb"]));
+    }
+}
+
+#[test]
+fn audio_clip_remove_schema_and_wire_require_only_the_clip_id() {
+    use crate::{Command, tool_request};
+    let action = action("audioClip.remove").unwrap();
+    assert_eq!(action.scope, Capability::Edit);
+    assert_eq!(action.arguments["required"], json!(["clipId"]));
+    assert_eq!(action.arguments["additionalProperties"], false);
+    assert_eq!(action.arguments["properties"]["clipId"]["format"], "uuid");
+    let decode = |args| {
+        Command::decode(&tool_request(
+            "remove".into(),
+            "audioClip.remove".into(),
+            args,
+            None,
+        ))
+    };
+    let id = "00000000-0000-4000-8000-000000000001";
+    assert!(
+        matches!(decode(json!({"clipId":id})), Ok(Command::AudioClipRemove(args)) if args.clip_id == id)
+    );
+    assert!(decode(json!({})).is_err());
+    assert!(decode(json!({"clipId":id,"trackId":id})).is_err());
 }

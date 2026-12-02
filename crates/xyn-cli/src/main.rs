@@ -13,7 +13,7 @@ use xyn_cli::{Result, SocketClient, fresh_id, socket_path};
 use xyn_protocol::Response;
 use xyn_script::{Bindings, MAX_SOURCE_BYTES, lower};
 
-const USAGE: &str = "Usage: xyn [--socket PATH] [--bindings FILE] [--dry-run] [get | call ROUTE JSON | run FILE | -c SCRIPT | repl]";
+const USAGE: &str = "Usage: xyn [--socket PATH] [--bindings FILE] [--dry-run] [get | ROUTE [JSON] | call ROUTE JSON | run FILE | -c SCRIPT | repl]";
 
 fn main() -> ExitCode {
     if let Err(error) = run() {
@@ -73,6 +73,13 @@ fn run() -> Result<()> {
         (Some("run"), Some(file), None) => Mode::Run(PathBuf::from(file)),
         (Some("-c"), Some(source), None) => {
             Mode::Inline(source.into_string().map_err(|_| "script must be UTF-8")?)
+        }
+        (Some(route), args_value, None) if xyn_protocol::required_capability(route).is_some() => {
+            let args_value = args_value
+                .map(|value| value.into_string().map_err(|_| "arguments must be UTF-8"))
+                .transpose()?
+                .unwrap_or_else(|| "{}".into());
+            Mode::Call(route.into(), args_value)
         }
         _ => return Err(USAGE.into()),
     };
@@ -229,6 +236,15 @@ fn stream_events(client: &Client, args: &str) -> Result<()> {
     if transaction.is_some() {
         return Err("events.subscribe takes no transactionId".into());
     }
+    print_event_stream(client, args, request_id, revision)
+}
+
+fn print_event_stream(
+    client: &Client,
+    args: Value,
+    request_id: Option<String>,
+    revision: Option<u64>,
+) -> Result<()> {
     let (response, mut stream) = client
         .transport
         .subscribe_with(args, request_id, revision)?;
@@ -275,10 +291,19 @@ impl Client {
 
     /// O(source + snapshot + planner edit costs). Send against a fresh revision once.
     fn script(&self, source: &str, label: &str) -> Result<Response> {
-        self.run_script(source, label, false)
+        let request = self.plan_script(source, label, false)?;
+        if request.command == "events.subscribe" {
+            return Err("use xyn -c or xyn run to stream events".into());
+        }
+        self.transport.send(&request)
     }
 
-    fn run_script(&self, source: &str, label: &str, dry_run: bool) -> Result<Response> {
+    fn plan_script(
+        &self,
+        source: &str,
+        label: &str,
+        dry_run: bool,
+    ) -> Result<xyn_protocol::Request> {
         let snapshot = self.query("project.get")?;
         let mut id_error = None;
         let planned = lower(source, &snapshot, &self.bindings, fresh_id()?, || {
@@ -308,12 +333,24 @@ impl Client {
             }
             request.command = "project.preview".into();
         }
-        self.transport.send(&request)
+        Ok(request)
     }
 }
 
 fn print_script(client: &Client, source: &str, label: &str, dry_run: bool) -> Result<()> {
-    let response = client.run_script(source, label, dry_run)?;
+    let request = client.plan_script(source, label, dry_run)?;
+    if request.command == "events.subscribe" {
+        if request.transaction_id.is_some() {
+            return Err("events.subscribe takes no transactionId".into());
+        }
+        return print_event_stream(
+            client,
+            request.args,
+            Some(request.request_id),
+            request.expected_revision,
+        );
+    }
+    let response = client.transport.send(&request)?;
     if !dry_run {
         return print_response(&response);
     }
@@ -382,4 +419,14 @@ mod tests {
             )
         );
     }
+}
+
+#[test]
+fn help_lists_a_cli_command_for_every_native_route() {
+    let text = action_help();
+    let parsed = text
+        .lines()
+        .skip(1)
+        .map(|line| line.split_whitespace().next().unwrap());
+    assert!(parsed.eq(xyn_protocol::ROUTES.iter().copied()));
 }

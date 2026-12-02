@@ -23,9 +23,10 @@ use std::{
 };
 
 use maolan_engine::{
+    clap::ClapPluginState,
     client::Client,
     kind::Kind,
-    message::{Action, Event, Message, QueryReply},
+    message::{Action, Event, Message, PluginGraphNode, QueryReply},
 };
 use tokio::{
     runtime::Runtime,
@@ -35,8 +36,37 @@ use tokio::{
 };
 
 use crate::backend::{
-    Backend, BackendError, BackendResult, ClipLoad, DeviceConfig, DeviceInfo, MASTER_OUTPUT,
+    Backend, BackendError, BackendResult, ClipKind, ClipLoad, DeviceConfig, DeviceInfo,
+    MASTER_OUTPUT,
 };
+
+/// The Xyn Sampler's CLAP ID, and the instance ID the adapter gives it on every instrument
+/// track (one instrument per track).
+const SAMPLER_ID: &str = "org.xynos.sampler";
+const SAMPLER_FILE: &str = "XynSampler.clap";
+const INSTRUMENT: usize = 1;
+
+/// How Maolan should find the sampler: `<file>::<id>` from the first `CLAP_PATH` directory
+/// that holds the bundle (xynd's unit sets it), else the bare ID, which makes Maolan scan
+/// every CLAP path. O(CLAP_PATH entries) stats.
+fn sampler_spec() -> String {
+    std::env::var_os("CLAP_PATH")
+        .into_iter()
+        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .map(|dir| dir.join(SAMPLER_FILE))
+        .find(|file| file.is_file())
+        .map_or_else(
+            || SAMPLER_ID.to_owned(),
+            |file| format!("{}::{SAMPLER_ID}", file.display()),
+        )
+}
+
+fn kind_of(kind: ClipKind) -> Kind {
+    match kind {
+        ClipKind::Audio => Kind::Audio,
+        ClipKind::Midi => Kind::MIDI,
+    }
+}
 
 /// Pinned engine version (ADR 004), reported by [`Backend::identity`].
 pub const MAOLAN_VERSION: &str = "maolan-engine 0.4.29";
@@ -232,6 +262,27 @@ impl MaolanBackend {
         })
     }
 
+    /// Plug-in loads and state restores are refused while the track is inside a process
+    /// cycle ("currently processing audio"), which Maolan also reports between cycles of a
+    /// running device. Retry those for a few periods; any other answer is final.
+    fn request_between_cycles(
+        &mut self,
+        action: Action,
+        what: &'static str,
+        is_echo: impl Fn(&Action) -> bool,
+    ) -> BackendResult<Action> {
+        const ATTEMPTS: usize = 20;
+        for _ in 1..ATTEMPTS {
+            match self.request(action.clone(), what, &is_echo) {
+                Err(BackendError::Rejected(why)) if why.contains("currently processing audio") => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                other => return other,
+            }
+        }
+        self.request(action, what, is_echo)
+    }
+
     fn query<T>(
         &mut self,
         action: Action,
@@ -401,7 +452,7 @@ impl Backend for MaolanBackend {
             reversed: false,
             gain_db: 0.0,
             peaks_file: None,
-            kind: Kind::Audio,
+            kind: kind_of(clip.kind),
             fade_enabled: false,
             fade_in_samples: 0,
             fade_out_samples: 0,
@@ -421,10 +472,112 @@ impl Backend for MaolanBackend {
             .map(drop)
     }
 
-    fn remove_clip(&mut self, track: &str, index: usize) -> BackendResult<()> {
+    fn add_instrument_track(&mut self, name: &str) -> BackendResult<()> {
+        let action = Action::AddTrack {
+            name: name.to_owned(),
+            audio_ins: 0,
+            midi_ins: 1,
+            audio_outs: 2,
+            midi_outs: 0,
+            folder: false,
+            mixosc_addr: None,
+        };
+        self.request(action, "add instrument track", |a| {
+            matches!(a, Action::AddTrack { .. })
+        })?;
+        if self.track_names()?.iter().any(|listed| listed == name) {
+            Ok(())
+        } else {
+            Err(BackendError::Rejected(format!(
+                "engine echoed AddTrack but does not list {name}"
+            )))
+        }
+    }
+
+    fn load_instrument(&mut self, track: &str, state: &[u8]) -> BackendResult<()> {
+        let load = Action::TrackLoadClapPlugin {
+            track_name: track.to_owned(),
+            plugin_id: sampler_spec(),
+            instance_id: Some(INSTRUMENT),
+        };
+        self.request_between_cycles(load, "load instrument", |a| {
+            matches!(a, Action::TrackLoadClapPlugin { .. })
+        })?;
+        let sampler = PluginGraphNode::ClapPluginInstance(INSTRUMENT);
+        let mut wire = || -> BackendResult<()> {
+            self.request(
+                Action::TrackConnectPluginMidi {
+                    track_name: track.to_owned(),
+                    from_node: PluginGraphNode::TrackInput,
+                    from_port: 0,
+                    to_node: sampler.clone(),
+                    to_port: 0,
+                },
+                "wire instrument MIDI",
+                |a| matches!(a, Action::TrackConnectPluginMidi { .. }),
+            )?;
+            for port in 0..2 {
+                self.request(
+                    Action::TrackConnectPluginAudio {
+                        track_name: track.to_owned(),
+                        from_node: sampler.clone(),
+                        from_port: port,
+                        to_node: PluginGraphNode::TrackOutput,
+                        to_port: port,
+                    },
+                    "wire instrument audio",
+                    |a| matches!(a, Action::TrackConnectPluginAudio { .. }),
+                )?;
+            }
+            self.request_between_cycles(
+                Action::TrackClapRestoreState {
+                    track_name: track.to_owned(),
+                    instance_id: INSTRUMENT,
+                    state: ClapPluginState {
+                        bytes: state.to_vec(),
+                    },
+                },
+                "instrument state",
+                |a| matches!(a, Action::TrackClapRestoreState { .. }),
+            )
+            .map(drop)
+        };
+        match wire() {
+            Ok(()) => Ok(()),
+            Err(err) if err.leaves_state_unknown() => Err(err),
+            Err(err) => {
+                // Leave no half-wired instrument behind.
+                self.unload_instrument(track)?;
+                Err(err)
+            }
+        }
+    }
+
+    fn unload_instrument(&mut self, track: &str) -> BackendResult<()> {
+        let action = Action::TrackUnloadClapPluginInstance {
+            track_name: track.to_owned(),
+            instance_id: INSTRUMENT,
+        };
+        self.request(action, "unload instrument", |a| {
+            matches!(a, Action::TrackUnloadClapPluginInstance { .. })
+        })
+        .map(drop)
+    }
+
+    fn set_loop(&mut self, range: Option<(u64, u64)>) -> BackendResult<()> {
+        let range = range
+            .map(|(start, end)| Ok((usize_of(start, "loop start")?, usize_of(end, "loop end")?)))
+            .transpose()?;
+        self.request(Action::SetLoopRange(range), "loop", |a| {
+            matches!(a, Action::SetLoopRange(_))
+        })
+        .map(drop)
+    }
+
+    fn remove_clip(&mut self, track: &str, kind: ClipKind, index: usize) -> BackendResult<()> {
         let action = Action::RemoveClip {
             track_name: track.to_owned(),
-            kind: Kind::Audio,
+            kind: kind_of(kind),
             clip_indices: vec![index],
         };
         self.request(action, "remove clip", |a| {
