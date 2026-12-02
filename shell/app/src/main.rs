@@ -92,6 +92,9 @@ const POLL: Duration = Duration::from_millis(250);
 /// The mixer `main` opened, for the application to take when it starts.
 static OPENED: Mutex<Option<Mixer>> = Mutex::new(None);
 
+/// Whether the shell is on the `xynd` user service's own socket, the service Settings' Apply restarts.
+static ON_SERVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Debug, Clone, PartialEq)]
 enum Message {
     /// A fader was taken hold of, at this position.
@@ -258,7 +261,11 @@ impl Shell {
             polled: Cell::new(Instant::now()),
             hovered: None,
             keys: Keys::xynos(),
-            settings: settings::Settings::default(),
+            settings: {
+                let mut settings = settings::Settings::default();
+                settings.managed = ON_SERVICE.load(std::sync::atomic::Ordering::Relaxed);
+                settings
+            },
             pane: Pane::default(),
             rack,
             focus: None,
@@ -1254,7 +1261,10 @@ fn main() -> iced::Result {
         (Some("--socket"), Some(path), None) => attach(path.into()),
         (Some("--demo"), None, None) => Mixer::demo(),
         (None, None, None) => match default_socket() {
-            Some(socket) => attach(socket),
+            Some(socket) => {
+                ON_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+                attach(socket)
+            }
             None => {
                 eprintln!("set XDG_RUNTIME_DIR or pass --socket PATH\n{USAGE}");
                 std::process::exit(2);

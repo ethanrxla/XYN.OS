@@ -110,6 +110,8 @@ pub enum Message {
     Scale(Scale),
 }
 
+const NOT_MANAGED: &str = "This window is not on the XynOS engine service (a demo, or another socket): Apply would restart a service it does not show, so it is off.";
+
 /// What the main window must do after a change here.
 #[derive(Debug)]
 pub enum Effect {
@@ -175,6 +177,9 @@ impl fmt::Display for FormatItem {
 #[derive(Debug)]
 pub struct Settings {
     pub open: bool,
+    /// Whether the shell is attached to the `xynd` user service, the one Apply restarts. A demo session or a
+    /// service on another socket is not: Apply would restart a service this window does not show.
+    pub managed: bool,
     tab: Tab,
     config: Option<PathBuf>,
     runtime: Option<PathBuf>,
@@ -234,6 +239,7 @@ impl Settings {
         };
         Self {
             open: false,
+            managed: false,
             tab: Tab::default(),
             config,
             runtime,
@@ -274,7 +280,10 @@ impl Settings {
         self.midi = system::midi_devices(&self.dev, &self.proc);
         match self.config.as_deref().map(AudioChoice::load) {
             Some(Ok(choice)) => {
-                self.choice = choice.clone();
+                // A change not yet applied survives a Refresh.
+                if self.choice == self.saved {
+                    self.choice = choice.clone();
+                }
                 self.saved = choice;
                 self.choice_problem = None;
             }
@@ -354,6 +363,9 @@ impl Settings {
             Message::Revert => {
                 self.choice = self.saved.clone();
                 self.said = Some("Changes not applied were taken back.".to_owned());
+            }
+            Message::Apply if !self.managed => {
+                self.said = Some(NOT_MANAGED.to_owned());
             }
             Message::Apply => {
                 let Some(dir) = self.config.clone() else {
@@ -960,7 +972,11 @@ impl Settings {
             self.status_lines(),
             row![
                 hinted(
-                    key("Apply", changed.then_some(Message::Apply), changed),
+                    key(
+                        "Apply",
+                        (changed && self.managed).then_some(Message::Apply),
+                        changed && self.managed
+                    ),
                     "Apply",
                     "saves the choice and restarts the engine on it"
                 ),
@@ -984,6 +1000,9 @@ impl Settings {
         ]
         .spacing(10);
         let mut io = io;
+        if !self.managed {
+            io = io.push(note(NOT_MANAGED));
+        }
         if let Some(problem) = &self.choice_problem {
             io = io.push(note(format!(
                 "The saved choice could not be read: {problem}"
@@ -1103,7 +1122,16 @@ impl Settings {
                 self.dev.display()
             )));
         }
-        for device in &self.midi {
+        // A chosen input that is not plugged in now stays listed, so it can be switched off.
+        let missing: Vec<MidiDevice> = chosen
+            .iter()
+            .filter(|node| !self.midi.iter().any(|device| device.node == **node))
+            .map(|node| MidiDevice {
+                node: node.clone(),
+                name: format!("{node} (not found now)"),
+            })
+            .collect();
+        for device in self.midi.iter().chain(&missing) {
             let on = chosen.contains(&device.node);
             let (state, ink) = engine(&device.node);
             list = list.push(
@@ -1132,7 +1160,7 @@ impl Settings {
                     list,
                     row![
                         hinted(
-                            key("Apply", changed.then_some(Message::Apply), changed),
+                            key("Apply", (changed && self.managed).then_some(Message::Apply), changed && self.managed),
                             "Apply",
                             "saves the choice and restarts the engine on it"
                         ),
@@ -1460,12 +1488,13 @@ pub(crate) mod tests {
             &dir.join("run/audio-status.json"),
             r#"{"engine":"maolan-engine 0.4.29","device":"pipewire","inputDevice":"null","rateHz":48000,"periodFrames":1024,"periods":2,"inputChannels":2,"outputChannels":2,"outputLatencyFrames":2048,"underruns":0,"midiInputs":[],"source":"service"}"#,
         );
-        let settings = Settings::new(
+        let mut settings = Settings::new(
             Some(dir.join("config")),
             Some(dir.join("run")),
             dir.join("proc"),
             dir.join("dev"),
         );
+        settings.managed = true;
         (settings, dir)
     }
 
@@ -1567,6 +1596,48 @@ pub(crate) mod tests {
         let mut again = again;
         again.read();
         assert!(!again.plugin_folders()[0].on);
+    }
+
+    #[test]
+    fn refresh_keeps_a_change_not_applied_and_apply_is_off_away_from_the_service() {
+        let (mut settings, dir) = fixture("draft");
+        settings.update(Message::Open(Tab::Audio));
+        settings.update(Message::Period(Frames {
+            frames: 256,
+            rate: 48_000,
+        }));
+        settings.update(Message::Refresh);
+        assert_eq!(
+            settings.choice.period_frames,
+            Some(256),
+            "Refresh kept the change"
+        );
+        settings.managed = false;
+        assert!(matches!(settings.update(Message::Apply), Effect::None));
+        assert!(
+            !dir.join("config/audio.json").exists(),
+            "nothing saved for a service the window is not on"
+        );
+    }
+
+    #[test]
+    fn a_chosen_midi_input_that_is_unplugged_can_still_be_switched_off() {
+        let (mut settings, _dir) = fixture("unplugged");
+        settings.update(Message::Open(Tab::Midi));
+        settings.update(Message::Midi("/dev/snd/midiC7D0".into()));
+        let size = SIZE;
+        let mut ui = iced_test::simulator(
+            iced::widget::container(settings.window())
+                .width(size.width)
+                .height(size.height),
+        );
+        ui.click("/dev/snd/midiC7D0 (not found now)")
+            .expect("the unplugged input is listed");
+        assert!(
+            ui.into_messages().any(
+                |message| message == Outer::Settings(Message::Midi("/dev/snd/midiC7D0".into()))
+            )
+        );
     }
 
     #[test]

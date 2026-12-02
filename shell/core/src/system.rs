@@ -534,22 +534,61 @@ fn lv2(bundle: &Path) -> Result<Vec<Plugin>, String> {
         }
     }
     let vendor = quoted_after(&text, "foaf:name");
-    let mut plugins = Vec::new();
-    // Each subject block ends with ` .`; a block that says it is a plug-in and has a name is one.
-    for block in text.split(" .\n").chain(text.split(".\n\n")) {
-        let is_plugin =
-            block.contains("lv2:Plugin") || block.contains("Plugin ,") || block.contains("Plugin;");
-        let Some(name) = quoted_after(block, "doap:name") else {
+    // Statements end with a full stop at the end of a line. A plug-in is described by subject: its type may be in
+    // the manifest and its name in another file, so what each subject says is gathered before deciding.
+    let mut subjects: Vec<(String, bool, bool, Option<String>)> = Vec::new();
+    let mut statement = String::new();
+    for line in text.lines() {
+        statement.push_str(line);
+        statement.push('\n');
+        if !line.trim_end().ends_with('.') {
+            continue;
+        }
+        let said = std::mem::take(&mut statement);
+        let said = said.trim();
+        if said.starts_with('@') || said.starts_with("PREFIX") {
+            continue;
+        }
+        let Some(subject) = said
+            .split_whitespace()
+            .next()
+            .filter(|s| s.starts_with('<') || s.contains(':'))
+        else {
             continue;
         };
-        if !is_plugin || plugins.iter().any(|p: &Plugin| p.name == name) {
+        let at = match subjects.iter().position(|(known, ..)| known == subject) {
+            Some(at) => at,
+            None => {
+                subjects.push((subject.to_owned(), false, false, None));
+                subjects.len() - 1
+            }
+        };
+        let entry = &mut subjects[at];
+        let typed = said.contains("lv2:Plugin")
+            || said.contains("lv2core#Plugin>")
+            || said.contains("Plugin ,")
+            || said.contains("Plugin,")
+            || said.contains("Plugin ;")
+            || said.contains("Plugin;");
+        entry.1 |= typed;
+        entry.2 |= said.contains("InstrumentPlugin");
+        if entry.3.is_none() {
+            entry.3 = quoted_after(said, "doap:name");
+        }
+    }
+    let mut plugins: Vec<Plugin> = Vec::new();
+    for (_, typed, instrument, name) in subjects {
+        let Some(name) = name.filter(|_| typed || instrument) else {
+            continue;
+        };
+        if plugins.iter().any(|p| p.name == name) {
             continue;
         }
         plugins.push(Plugin {
             name,
             vendor: vendor.clone(),
             format: Format::Lv2,
-            kind: Some(if block.contains("InstrumentPlugin") {
+            kind: Some(if instrument {
                 Kind::Instrument
             } else {
                 Kind::Effect
@@ -877,7 +916,7 @@ mod tests {
         );
         put(
             &dir.join("lv2/xyn-delay.lv2/delay.ttl"),
-            "<urn:xyn:delay> a lv2:Plugin, lv2:DelayPlugin ;\n    doap:name \"Tape Delay\" ;\n    doap:maintainer [ foaf:name \"Xyn Audio\" ] .\n",
+            "<urn:xyn:delay>\n    doap:name \"Tape Delay\" ;\n    doap:maintainer [ foaf:name \"Xyn Audio\" ] .\n",
         );
         put(
             &dir.join("lv2/synth.lv2/synth.ttl"),

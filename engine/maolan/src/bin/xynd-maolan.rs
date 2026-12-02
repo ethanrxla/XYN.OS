@@ -214,7 +214,31 @@ fn start() -> Result<(), DaemonError> {
         config.runtime_dir.join("control.sock").display(),
         config.projects_root.display()
     );
-    run(engine, config)
+    match run(engine, config.clone()) {
+        // The last project could not be opened again on the window's choice (its audio files are at another
+        // rate, say). Every restart would read the same choice, so the service would never answer: open the
+        // service's own device instead, which the project was made on, and say why.
+        Err(DaemonError::Project(err)) if from_settings && device != options.device => {
+            let why = format!(
+                "the last project could not be opened on {} at {} Hz: {}",
+                device.device, device.sample_rate_hz, err.message
+            );
+            eprintln!("xynd-maolan: {why}; opening {}", options.device.device);
+            let engine =
+                MaolanEngine::start(options.device.clone(), &engine_dir, &config.projects_root)
+                    .map_err(|err| io::Error::other(format!("audio engine: {err}")))?;
+            let status = AudioStatus::new(
+                &options.device,
+                engine.backend().device(),
+                engine.backend().midi_inputs(),
+                false,
+                Some(why),
+            );
+            report(&engine, status, &config.runtime_dir);
+            run(engine, config)
+        }
+        other => other,
+    }
 }
 
 fn main() -> ExitCode {
