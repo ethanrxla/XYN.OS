@@ -657,9 +657,14 @@ PageUp, PageDown or F5. Esc and Ctrl-C keep their usual terminal behavior. Confl
 are refused with both action IDs in the error.
 The graphical shell keeps its own overrides in `xyn/shell-keys.json`
 beside it, an object of scopes (`global`, `playlist`, `piano-roll`,
-`channel-rack`, `control`, `light`, `title`), each mapping a chord or
+`channel-rack`, `control`, `light`, `title`, `pattern-picker`), each mapping a chord or
 mouse gesture to a target or `"none"`; it writes every default to
-`xyn/shell-keys.default.json` and never reads `keys.json`.
+`xyn/shell-keys.default.json` and never reads `keys.json`. Its PAT and SONG
+keys and `view:transport.mode` (L) send `transport.setPlayMode`; PAT loops
+the picker's pattern on the instrument track whose earliest clip places it,
+else the selected or first instrument track. `view:pattern.next` and
+`view:pattern.previous` (period, comma, and the wheel over the picker) step
+the picker, and in pattern mode the transport follows it.
 
 ### Timeline loop, markers and meter
 
@@ -824,6 +829,30 @@ through output staging. Once the final publication begins, cancellation
 returns `BUSY`. Jobs leave the live revision unchanged. Inputs share
 a 512 MiB encoded-byte budget and mix and stems share a 115,200,000-frame
 output budget.
+
+#### Maolan live strip
+
+On an audio or instrument track, Maolan plays pan with the export's
+equal-power law. An unset pan is centred, about 3.01 dB down per channel
+relative to the previous live level. Phase inversion, channel swap and
+stereo separation are held across history, open, restart and crash recovery.
+Solo adds a mute to other strips while preserving their own mute settings.
+Armed tracks keep capturing live input while the strip is muted.
+Solo-safe tracks keep their own mute, and solo leaves the master's mute alone.
+The hardware master accepts gain and mute. Maolan refuses master pan and
+non-neutral phase, swap or separation settings before changing the engine.
+
+The live strip applies swap and width after Maolan's track plug-ins, then
+level, balance and phase. Exports apply phase, swap and separation before
+inserts. Live effect inserts remain unavailable. The adapter stores `fxOff`
+for use when insert processing is wired. Buses, returns and custom output
+routing remain unavailable. Existing device input monitoring uses the
+adapter's capture source.
+
+Maolan 0.4.29 exposes output peak snapshots in dB. The live MeterBus needs
+per-tap per-channel sample peak, RMS, true peak and clip count together.
+The adapter advertises no meter source until Maolan exposes those values
+or a suitable off-thread audio view.
 
 #### Mixer fields
 
@@ -1042,6 +1071,12 @@ available. Its meter feed is opt-in at 30 Hz.
 
 #### Recorded takes
 
+After a failed Stop, completed takes remain queued for the project that
+recorded them. An engine restart preserves that ownership. Project
+replacement returns `BUSY` until a successful Stop collects the queue.
+`project.saveAs` may copy the project while it is pending and leaves the
+queue with the active project.
+
 `project.open`, `project.new` and `project.snapshot.restore` return `BUSY`
 while a recording is pending. Stop collects the takes in the current
 project before a replacement can proceed.
@@ -1069,8 +1104,15 @@ the source and writes a separate repaired WAV for later inspection
 or import. Reported takes and salvage run off the audio callback.
 #### Timeline clip edits
 
+Maolan plays `audioClip.move` and `audioClip.remove` through its native clip
+change path, including cross-track moves. During bundle restore, it resolves
+bundle-local assets against the bundle and root-relative assets against the
+project store. It verifies a portable hash-named WAV before creating a
+temporary `.wav` symlink in the engine's private cache. Project paths and
+asset IDs retain their stored spelling.
+
 Pattern clip edits update the model and export. The pattern playback thread
-owns live pattern playback. Maolan audio clip edits are assigned to prompt 44.
+owns live pattern playback.
 
 Pattern and audio clips retain separate edit routes. These Edit-scoped
 commands each use the existing transaction, history and journal paths.
