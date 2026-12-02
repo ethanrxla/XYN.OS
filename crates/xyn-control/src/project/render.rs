@@ -218,7 +218,10 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
         }
     }
     for id in project.tracks.keys() {
-        let Some(sound) = sampler(project, request, id) else {
+        // A saved sound nothing plays stays out of the render, so its samples are not needed.
+        let plays = request.sampler_assets.contains_key(id)
+            || project.clips.values().any(|clip| &clip.track_id == id);
+        let Some(sound) = sampler(project, request, id).filter(|_| plays) else {
             continue;
         };
         if let Some(field) = sound

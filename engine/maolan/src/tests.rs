@@ -953,11 +953,21 @@ fn an_instrument_track_loads_its_sound_and_reloads_on_change() {
         rig.root.join("kick.wav").display().to_string()
     );
 
-    // A change reloads the whole sound; the advanced fields reach the plug-in as they are.
+    // Fields the shipped plug-in cannot read are refused before anything moves.
+    let err = rig.refused(
+        "instrument.set",
+        json!({"trackId": KEYS, "sampler": {"zones": [
+            {"sha256": kick, "root_key": 48, "start_offset": 0.25}]}}),
+    );
+    assert_eq!(err.code, ErrorCode::Unsupported);
+    assert!(err.message.contains("start_offset"), "{}", err.message);
+    assert!(rig.calls().is_empty());
+
+    // A change reloads the whole sound.
     rig.ok(
         "instrument.set",
         json!({"trackId": KEYS, "sampler": {"zones": [
-            {"sha256": kick, "root_key": 48, "start_offset": 0.25, "declick": "smooth"}]}}),
+            {"sha256": kick, "root_key": 48, "reverse": true}]}}),
     );
     assert_eq!(
         rig.calls(),
@@ -970,7 +980,7 @@ fn an_instrument_track_loads_its_sound_and_reloads_on_change() {
     rig.ok(
         "instrument.set",
         json!({"trackId": KEYS, "sampler": {"zones": [
-            {"sha256": kick, "root_key": 48, "start_offset": 0.25, "declick": "smooth"}]}}),
+            {"sha256": kick, "root_key": 48, "reverse": true}]}}),
     );
     assert!(rig.calls().is_empty());
     rig.ok("instrument.set", json!({"trackId": KEYS, "sampler": null}));
@@ -1220,4 +1230,166 @@ fn pattern_mode_needs_a_pattern_and_an_instrument_track() {
     assert_eq!(err.code, ErrorCode::NotFound);
     assert!(rig.calls().is_empty());
     assert_eq!(rig.model()["playMode"], json!({"mode": "song"}));
+}
+
+#[test]
+fn an_explicit_sampler_track_saves_and_reopens() {
+    let mut rig = Rig::new();
+    rig.ok(
+        "track.create",
+        json!({"trackId": KEYS, "name": "Keys", "kind": "instrument", "pluginId": "org.xynos.sampler"}),
+    );
+    let kick = rig.tone("kick.wav", 48_000, 4_800);
+    rig.ok(
+        "instrument.setSample",
+        json!({"trackId": KEYS, "asset": kick}),
+    );
+    rig.ok("project.save", json!({"path": "song.json"}));
+    rig.ok("project.new", json!({}));
+    rig.ok("project.open", json!({"path": "song.json"}));
+    assert!(
+        rig.fake.borrow().tracks[&format!("xyn-{KEYS}")]
+            .instrument
+            .is_some()
+    );
+}
+
+#[test]
+fn midi_files_the_engine_no_longer_plays_are_deleted() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 4}),
+    );
+    rig.ok(
+        "clip.place",
+        json!({"clipId": PCLIP, "patternId": BEAT, "trackId": KEYS, "startTick": 0}),
+    );
+    let midi = rig.root.join(".xyn-daemon").join("midi");
+    let count = || std::fs::read_dir(&midi).unwrap().count();
+    for velocity in [100, 90, 80] {
+        rig.ok(
+            "pattern.setSteps",
+            json!({"patternId": BEAT, "steps": [velocity, 0, 0, 0]}),
+        );
+        assert_eq!(count(), 1);
+    }
+    rig.ok("track.remove", json!({"trackId": KEYS}));
+    assert_eq!(count(), 0);
+}
+
+#[test]
+fn removing_the_previewed_track_falls_back_to_song_mode() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok("track.create", create(A));
+    let sha = rig.tone("tone.wav", 48_000, 4_800);
+    rig.ok(
+        "audioClip.place",
+        json!({"clipId": CLIP, "trackId": A, "assetSha256": sha, "startSample": 0,
+               "offsetSamples": 0, "lengthSamples": 4_800}),
+    );
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 4}),
+    );
+    rig.ok(
+        "transport.setPlayMode",
+        json!({"mode": "pattern", "patternId": BEAT, "trackId": KEYS}),
+    );
+    assert!(
+        rig.fake.borrow().tracks[&format!("xyn-{A}")]
+            .clips
+            .is_empty()
+    );
+
+    rig.ok("track.remove", json!({"trackId": KEYS}));
+    assert_eq!(rig.model()["playMode"], json!({"mode": "song"}));
+    // The playlist is back in the engine.
+    assert_eq!(rig.fake.borrow().tracks[&format!("xyn-{A}")].clips.len(), 1);
+    // Undo brings the track back, but the mode stays song until the user picks a pattern.
+    rig.ok("project.undo", json!({}));
+    assert_eq!(rig.model()["playMode"], json!({"mode": "song"}));
+    assert_eq!(rig.fake.borrow().tracks[&format!("xyn-{A}")].clips.len(), 1);
+}
+
+#[test]
+fn opening_a_project_without_the_previewed_pattern_plays_its_playlist() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", create(A));
+    let sha = rig.tone("tone.wav", 48_000, 4_800);
+    rig.ok(
+        "audioClip.place",
+        json!({"clipId": CLIP, "trackId": A, "assetSha256": sha, "startSample": 0,
+               "offsetSamples": 0, "lengthSamples": 4_800}),
+    );
+    rig.ok("project.save", json!({"path": "other.json"}));
+    rig.ok("project.new", json!({}));
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 4}),
+    );
+    rig.ok(
+        "transport.setPlayMode",
+        json!({"mode": "pattern", "patternId": BEAT, "trackId": KEYS}),
+    );
+    rig.ok("project.open", json!({"path": "other.json"}));
+    assert_eq!(rig.model()["playMode"], json!({"mode": "song"}));
+    assert_eq!(rig.fake.borrow().tracks[&format!("xyn-{A}")].clips.len(), 1);
+}
+
+#[test]
+fn switching_modes_reports_the_playhead_at_the_top() {
+    let mut rig = Rig::new();
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 4}),
+    );
+    rig.ok("transport.seek", json!({"tick": 3840}));
+    rig.ok(
+        "transport.setPlayMode",
+        json!({"mode": "pattern", "patternId": BEAT, "trackId": KEYS}),
+    );
+    assert_eq!(rig.model()["transport"]["positionTicks"], 0);
+}
+
+#[test]
+fn an_instrument_sound_inside_a_bundle_is_refused_not_misread() {
+    let root = scratch();
+    let sha = write_tone(&root.join("kick.wav"), 48_000, 480);
+    let fake: Shared = Rc::new(RefCell::new(Fake::default()));
+    let mut adapter = Adapter::new(fake.clone(), &root);
+    let snapshot = |path: &str, root_relative: bool| {
+        json!({
+            "tracks": {
+                DEFAULT_MASTER_ID: master_track(),
+                KEYS: {"kind": "instrument", "name": "Keys", "armed": false, "gainDb": 0.0,
+                       "effects": {}, "effectChain": [],
+                       "sampler": {"zones": [{"sha256": sha}]}},
+            },
+            "assets": {&sha: {"path": path, "rootRelative": root_relative,
+                              "sampleRate": 48000, "frames": 480}},
+            "audioClips": {},
+            "tempoMap": TempoMap::default(),
+        })
+    };
+    // A bundle path: the plug-in would be handed a file under the store root instead.
+    let err = adapter
+        .restore_project(&snapshot(&format!("assets/{sha}"), false))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unsupported, "{err:?}");
+    assert!(err.message.contains("bundle"), "{}", err.message);
+    assert!(fake.borrow_mut().take_calls().is_empty());
+    // A legacy plain project whose file under the root has the sound's bytes plays.
+    adapter
+        .restore_project(&snapshot("kick.wav", false))
+        .unwrap();
+    assert!(
+        fake.borrow().tracks[&format!("xyn-{KEYS}")]
+            .instrument
+            .is_some()
+    );
 }

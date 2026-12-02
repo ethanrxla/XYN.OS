@@ -563,13 +563,14 @@ impl Mirror {
             mirror.insert_clip(id.clone(), clip, cx)?;
         }
         for track in mirror.tracks.values() {
-            for asset in track.sampler.iter().flat_map(SamplerDefinition::assets) {
-                if !mirror.assets.contains_key(asset) {
+            for sha256 in track.sampler.iter().flat_map(SamplerDefinition::assets) {
+                let Some(asset) = mirror.assets.get(sha256) else {
                     return Err(error(
                         ErrorCode::NotFound,
-                        format!("an instrument zone plays unregistered asset {asset}"),
+                        format!("an instrument zone plays unregistered asset {sha256}"),
                     ));
-                }
+                };
+                check_scoped_sound(sha256, asset, cx)?;
             }
         }
         for pattern in xyn_control::placed_patterns(snapshot)? {
@@ -596,6 +597,24 @@ impl Mirror {
     }
 }
 
+/// The sampler plug-in reads any format it decodes, so a sound needs none of the WAV rules
+/// below. A path that is not root-relative is as for audio clips: it names the sound only when
+/// the file under the root has its exact bytes; otherwise it lies inside a project bundle, whose
+/// location the engine interface does not carry yet. O(file bytes) once per file version.
+fn check_scoped_sound(sha256: &str, asset: &AssetState, cx: &Context<'_>) -> Result<(), Error> {
+    if asset.scoped
+        && !cx
+            .sources
+            .inspect(&asset.path)
+            .is_ok_and(|inspected| inspected.sha256 == sha256)
+    {
+        return Err(unsupported(
+            "an instrument sound stored inside a project bundle",
+        ));
+    }
+    Ok(())
+}
+
 /// The engine plays at the device rate. Maolan would resample the source, but the model's clip
 /// offsets and lengths are source samples while the engine's are timeline samples, so the
 /// first slice only places sources recorded at the device rate. The file must also still be
@@ -610,6 +629,15 @@ fn check_playable(sha256: &str, asset: &AssetState, cx: &Context<'_>) -> Result<
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"));
+    let stored_by_hash = asset.path.file_name().is_some_and(|name| name == sha256);
+    if !is_wav && (asset.scoped || stored_by_hash) {
+        // A bundle stores assets under their hash, with no extension, and Maolan 0.4.29 picks its
+        // seekable WAV reader by file name. Playing them needs a `.wav` link the adapter owns.
+        return Err(unsupported(&format!(
+            "an asset stored inside a project bundle without a .wav name ({})",
+            asset.path.display()
+        )));
+    }
     if !is_wav {
         return Err(unsupported(&format!(
             "a source that is not a .wav file ({})",
@@ -800,6 +828,9 @@ const TRACK_FIELDS: &[&str] = &[
     "effectChain",
     "pluginId",
     "sampler",
+    // The session's note that no host registry listed the descriptor; the adapter loads the
+    // Xyn Sampler itself and reports a missing one when the load fails.
+    "pluginMissing",
 ];
 
 fn parse_track(track: &Value) -> Result<TrackState, Error> {
@@ -852,6 +883,15 @@ fn parse_track(track: &Value) -> Result<TrackState, Error> {
             sampler
                 .validate()
                 .map_err(|why| error(ErrorCode::InvalidArgument, why))?;
+            // The sampler plug-in this adapter ships reads only the basic zone fields (its
+            // state refuses any other), so say which one it cannot play yet.
+            if let Some(field) = sampler
+                .zones
+                .iter()
+                .find_map(|zone| zone.plugin_only_field())
+            {
+                return Err(unsupported(&format!("{field} in a sampler zone")));
+            }
             Some(sampler)
         }
     };

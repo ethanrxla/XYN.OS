@@ -42,8 +42,11 @@ const PAGE_STRING_BYTES: usize = 4096;
 /// Host-selected location for the asset paths in a restored model.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProjectContext {
+    /// Base for asset paths that are relative to the attached project.
     pub asset_root: Option<PathBuf>,
     pub bundle: bool,
+    /// Base for assets marked rootRelative in the snapshot.
+    pub project_root: Option<PathBuf>,
 }
 
 /// Engine adapter called exclusively on the control thread.
@@ -114,12 +117,14 @@ pub trait EngineControl {
     /// tick 0 on one instrument track, ignoring the playlist and the loop region, until the
     /// mode changes back. `project` is the engine snapshot of the current project; later edits
     /// keep arriving as usual, and the engine keeps the mode across them and across restores.
-    /// The default refuses, so an engine that cannot play a pattern says so.
+    /// Returns the transport state after the switch (the engine starts from the top, as FL
+    /// Studio does, when it can move the playhead). The default refuses, so an engine that
+    /// cannot play a pattern says so.
     fn set_play_mode(
         &mut self,
         _mode: &xyn_protocol::PlayMode,
         _project: &Value,
-    ) -> Result<(), Error> {
+    ) -> Result<TransportState, Error> {
         Err(error(
             ErrorCode::Unsupported,
             "this engine has no pattern mode",
@@ -478,13 +483,18 @@ impl<E: EngineControl> Session<E> {
             return self.failed(request.request_id, err);
         }
         let response = match self.execute(&request, &command) {
-            Ok(result) => Response {
-                request_id: request.request_id.clone(),
-                revision: self.revision,
-                status: Status::Applied,
-                result,
-                error: None,
-            },
+            Ok(result) => {
+                if !is_query {
+                    self.settle_play_mode();
+                }
+                Response {
+                    request_id: request.request_id.clone(),
+                    revision: self.revision,
+                    status: Status::Applied,
+                    result,
+                    error: None,
+                }
+            }
             Err(err) => self.failed(request.request_id.clone(), err),
         };
         if !is_query {
@@ -798,7 +808,7 @@ impl<E: EngineControl> Session<E> {
                 Self::save_project,
             )?;
             if changes_attachment {
-                let context = self.project_context(self.bundle_origin.is_some());
+                let context = self.project_context(self.bundle_origin.as_deref());
                 self.engine.project_context_changed(&context);
             }
             self.events.publish(
@@ -821,7 +831,7 @@ impl<E: EngineControl> Session<E> {
         if matches!(command, Command::ProjectNew(_)) {
             let project = Project::default();
             let payload = project_payload(&project)?;
-            let context = self.project_context(false);
+            let context = self.project_context(None);
             self.call_engine(|engine| {
                 engine.restore_project_with_context(&payload, &context, true)
             })?;
@@ -850,8 +860,9 @@ impl<E: EngineControl> Session<E> {
             {
                 self.project.check_pattern_preview(pattern_id, track_id)?;
             }
-            let payload = bundle::engine_payload(&self.project, self.bundle_origin.as_deref())?;
-            self.call_engine(|engine| engine.set_play_mode(mode, &payload))?;
+            let payload = bundle::engine_payload(&self.project)?;
+            let acknowledged = self.call_engine(|engine| engine.set_play_mode(mode, &payload))?;
+            self.transport = Some(acknowledged);
             self.play_mode = mode.clone();
             self.revision = next;
             self.publish_transport(next);
@@ -902,9 +913,9 @@ impl<E: EngineControl> Session<E> {
                 .target(undo)
                 .ok_or_else(|| error(ErrorCode::NotFound, "history is empty"))?;
             checkpoint::check_history_size(target)?;
-            let payload = bundle::engine_payload(target, self.bundle_origin.as_deref())?;
+            let payload = bundle::engine_payload(target)?;
             let locations = self.restore_plugin_locations(target);
-            let context = self.project_context(self.bundle_origin.is_some());
+            let context = self.project_context(self.bundle_origin.as_deref());
             let edit = if undo {
                 Edit::Undo {
                     project: target,
@@ -951,10 +962,7 @@ impl<E: EngineControl> Session<E> {
         let (record, delta) = self.prepare_commands(next, std::slice::from_ref(command))?;
         let location = self.plugin_location_for(command)?;
         let after = if self.engine.wants_project(std::slice::from_ref(command)) {
-            Some(bundle::engine_payload(
-                &staged,
-                self.bundle_origin.as_deref(),
-            )?)
+            Some(bundle::engine_payload(&staged)?)
         } else {
             None
         };
@@ -999,6 +1007,24 @@ impl<E: EngineControl> Session<E> {
             self.publish_transport(next);
         }
         Ok(outcome)
+    }
+
+    /// Pattern mode plays its pattern on its instrument track. When an edit, undo, restore or
+    /// open takes either away, fall back to song mode (the engine does the same as it applies
+    /// the change) and say so. O(log patterns + log tracks).
+    fn settle_play_mode(&mut self) {
+        if let xyn_protocol::PlayMode::Pattern {
+            pattern_id,
+            track_id,
+        } = &self.play_mode
+            && self
+                .project
+                .check_pattern_preview(pattern_id, track_id)
+                .is_err()
+        {
+            self.play_mode = xyn_protocol::PlayMode::Song;
+            self.publish_transport(self.revision);
+        }
     }
 
     /// Publish the latest acknowledged mode and the committed timeline metadata.
@@ -1054,9 +1080,9 @@ impl<E: EngineControl> Session<E> {
                 );
                 session.mark_missing(&mut recovered.project);
                 let origin = active.files.is_bundle().then_some(active.path.as_str());
-                let payload = bundle::engine_payload(&recovered.project, origin)?;
+                let payload = bundle::engine_payload(&recovered.project)?;
                 let locations = session.restore_plugin_locations(&recovered.project);
-                let context = session.project_context(origin.is_some());
+                let context = session.project_context(origin);
                 let offline = match session.call_engine(|engine| {
                     plugins::restore_with_plugins(engine, &payload, &context, &locations, true)
                 }) {
