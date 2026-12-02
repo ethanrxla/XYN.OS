@@ -10,5 +10,6 @@ Branch: `codex/c2-wiring-proof`, from 44's branch (`codex/c2-live-strip`). Fetch
    - `audioClip.remove` while stopped, then play: silence where the clip was;
    - (pattern playback through the sampler is the pattern playback thread's VM test; don't add it here).
 3. A short list in your notes file, "What the window can use now", naming every control the XynOS window shows (mixer strip, playlist, transport, undo) and the route that drives it, or the refusal it gets. Claude passes it to the design thread.
+4. **Where samples go (low priority, do it after 1 to 3).** The shell's sample browser (PR #135) assumes `~/XYN.OS/Projects`, which is wrong when xynd runs with `--projects DIR`. Add a read-only route, for example `service.paths`, that returns xynd's resolved `projectsRoot` (absolute) and the folder a sample import should land in, so a client never guesses. If you think a write route fits better (`sample.import { name, bytes }` saving into the service's folder and returning its path), pick one, say why in the contract, and keep it to that one route. Parity in CLI, XynScript, TUI and MCP, and a test with xynd started with and without `--projects`.
 
 VM tests run on GitHub with `workflow_dispatch` and `vm_test=true`; you can't trigger that from Codex. Push, write "VM test pending" in the done entry, and stop: Ethan tests next.

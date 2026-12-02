@@ -22,8 +22,8 @@ Ethan sets your reasoning effort once per block. Run every prompt in a block bac
 | O | high | 33, 34, 35, 36 | done |
 | P | medium | 37, 38 | done |
 | W | high | 39, 40, 41, 43 | done; 39 to 41 merged to main via #130 (2026-12-02); 43 on c2-clip-edits; 41a run too but superseded by #128 |
-| W4 | high | 42c, 42b, 43a | next |
-| X | xhigh | 44 | not started |
+| W4 | high | 42c, 42b, 43a | done (PRs #132, #136, #137) |
+| X | xhigh | 44 | next |
 | X2 | high | 47 (replaces 42) | not started |
 | (Ethan tests) | | | Claude turns what he finds into fix prompts |
 
@@ -40,7 +40,7 @@ Chain 4, the wiring chain (added 2026-12-01, widened the same day at Ethan's ask
 - 44: the mixer strip plays live in the Maolan adapter: pan, phase, swap, separation (patched Maolan, #121), FX off, solo, meters; clip remove and move.
 - 45 (moved to the pattern playback thread): instrument tracks in the adapter: Xyn Sampler (CLAP) loaded and wired, state from 41a.
 - 46 (moved to the pattern playback thread): pattern clips play live from the same note events as the export.
-- 47: parity, contracts, a daos-smoke VM test, and the list of what the window can use.
+- 47: (also a route for xynd's projects folder, for the sample browser) parity, contracts, a daos-smoke VM test, and the list of what the window can use.
 
 **Your area widens for 44 to 47:** `engine/maolan/` (the adapter) and `tests/nixos/daos-smoke.nix`. Claude keeps the Nix side (`modules/`, `flake.nix`, shipping `XynSampler.clap` and `maolan-plugin-host` in the image), upstream Maolan issues, and the XynOS window (`shell/`, the design thread). In 39 to 43 never name a Maolan type in `xyn-control` or `xyn-daemon` and don't edit `engine/`; that rule stays for those crates in 44 to 47 too.
 
