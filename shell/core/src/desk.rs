@@ -225,6 +225,31 @@ impl Desk {
         )
     }
 
+    /// As [`Desk::send`], applied only if the session is still at `expected`: for an edit that replaces a whole
+    /// list read at that revision, so that a change made since by someone else is not overwritten.
+    pub fn send_expecting(&mut self, command: &str, args: Value, expected: u64) -> Response {
+        self.send_at(command, args, Some(expected), None)
+    }
+
+    /// As [`Desk::send_together`], applied only if the session is still at `expected`.
+    pub fn send_together_expecting(
+        &mut self,
+        label: &str,
+        edits: &[(&str, Value)],
+        expected: u64,
+    ) -> Response {
+        let commands: Vec<Value> = edits
+            .iter()
+            .map(|(command, args)| json!({"command": command, "args": args}))
+            .collect();
+        self.send_at(
+            "project.transaction",
+            json!({"commands": commands}),
+            Some(expected),
+            Some(label.to_owned()),
+        )
+    }
+
     /// As [`Desk::send`], for a session still at `expected` (a page of a project that does not fit one answer).
     fn send_at(
         &mut self,

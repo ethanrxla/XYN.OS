@@ -6,9 +6,11 @@
 //! Every word and number comes from the session. What it cannot report yet (the processor load, the levels, the
 //! sound library, the macro knobs) is drawn empty, never with a sample value.
 
+use crate::hint::Button;
 use crate::mixer::{Kind, Mixer, db_to_fader};
 use crate::paint::{Anchor, Colour, Design, Face, Rect, Shape, Sheet};
 use crate::playlist::{Arrangement, fit};
+use crate::rack::Pane;
 
 /// The page the mockup is drawn on.
 pub const WIDTH: f32 = 1920.0;
@@ -22,6 +24,10 @@ pub const MIXER: Rect = Rect::new(1088.0, 662.0, 818.0, 392.0);
 pub const STRIPS: Rect = Rect::new(1089.0, 691.0, 620.0, 362.0);
 /// The selected track's panel, right of the strips.
 pub const PANEL: Rect = Rect::new(1709.0, 691.0, 196.0, 362.0);
+/// The hint line's sunk display in the menu row.
+pub const HINT: Rect = Rect::new(438.1, 2.5, 433.3, 18.0);
+/// The channel rack's floating window, over the playlist (`design/preview/layout.html`, `#rack`).
+pub const RACK: Rect = Rect::new(516.0, 748.0, 553.0, 306.0);
 
 /// What a press on the frame does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +36,8 @@ pub enum Press {
     Stop,
     Record,
     RestartEngine,
+    /// Shows the playlist, the channel rack over it, or the piano roll in its place.
+    Pane(Pane),
     /// A part with no engine call or no window behind it yet: the bar says so.
     Tell(&'static str),
 }
@@ -42,6 +50,8 @@ pub struct Facts<'a> {
     pub playing: bool,
     pub recording: bool,
     pub bpm: f64,
+    /// What the playlist's window shows.
+    pub pane: Pane,
 }
 
 /// The frame as shapes: `under` the playlist and the strips, `over` the playlist (the mixer window), and the places
@@ -51,6 +61,8 @@ pub struct Chrome {
     pub under: Vec<Shape>,
     pub over: Vec<Shape>,
     pub spots: Vec<(Rect, Press)>,
+    /// The places the hint line names, as the top bars' keys and displays.
+    pub hints: Vec<(Rect, Button)>,
 }
 
 impl Chrome {
@@ -60,6 +72,15 @@ impl Chrome {
             .rev()
             .find(|(rect, _)| rect.holds(x, y))
             .map(|&(_, press)| press)
+    }
+
+    /// The key or display of the frame at a point, for the hint line.
+    pub fn over(&self, x: f32, y: f32) -> Option<Button> {
+        self.hints
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.holds(x, y))
+            .map(|&(_, button)| button)
     }
 }
 
@@ -128,6 +149,7 @@ const NOT_YET: &str = "This part has no engine call yet";
 struct Pen {
     out: Vec<Shape>,
     spots: Vec<(Rect, Press)>,
+    hints: Vec<(Rect, Button)>,
 }
 
 // The mockup places every box by its own measures, so a drawing call takes them all.
@@ -424,6 +446,10 @@ impl Pen {
     fn spot(&mut self, x: f32, y: f32, w: f32, h: f32, press: Press) {
         self.spots.push((Rect::new(x, y, w, h), press));
     }
+
+    fn hint(&mut self, x: f32, y: f32, w: f32, h: f32, button: Button) {
+        self.hints.push((Rect::new(x, y, w, h), button));
+    }
 }
 
 /// The session's patterns, audio files and automation lanes, each with the colour of a track that plays it.
@@ -534,11 +560,12 @@ pub fn chrome(facts: &Facts) -> Chrome {
     let mut pen = Pen {
         out: Vec::with_capacity(512),
         spots: Vec::new(),
+        hints: Vec::new(),
     };
     let held = sources(facts.mixer, d);
     top(&mut pen, d, facts, &held);
     browser(&mut pen, d, &held);
-    playlist(&mut pen, d, &held);
+    playlist(&mut pen, d, &held, facts.pane);
     status(&mut pen, d, facts);
     let under = std::mem::take(&mut pen.out);
     mixer(&mut pen, d, facts.mixer);
@@ -546,6 +573,7 @@ pub fn chrome(facts: &Facts) -> Chrome {
         under,
         over: pen.out,
         spots: pen.spots,
+        hints: pen.hints,
     }
 }
 
@@ -677,6 +705,10 @@ fn top(pen: &mut Pen, d: &Design, facts: &Facts, held: &Sources) {
     );
     pen.spot(398.5, 29.5, 28.0, 28.0, Press::Play);
     pen.spot(429.5, 29.5, 28.0, 28.0, Press::Stop);
+    pen.hint(398.5, 29.5, 28.0, 28.0, Button::Play);
+    pen.hint(429.5, 29.5, 28.0, 28.0, Button::Stop);
+    pen.hint(498.5, 27.5, 135.7, 32.0, Button::Tempo);
+    pen.hint(683.0, 27.5, 140.0, 32.0, Button::Position);
     pen.spot(460.5, 29.5, 28.0, 28.0, Press::Record);
     // Tempo, tap and the counter. The counter's figures are drawn apart (`counter`).
     pen.well(d, 498.5, 27.5, 135.7, 32.0);
@@ -763,25 +795,32 @@ fn top(pen: &mut Pen, d: &Design, facts: &Facts, held: &Sources) {
     // The views, lit when shown, and the recording options, which the session cannot hold yet.
     pen.bay(d, 1186.8, 26.5, 134.0, 34.0);
     pen.tray(d, 1190.8, 29.5, 126.0, 28.0);
-    for (index, (icon, lit)) in [
-        ("browser", true),
-        ("playlist", true),
-        ("pianoroll", false),
-        ("rack", false),
-        ("mixer", true),
+    let pane = facts.pane;
+    for (index, (icon, lit, shows)) in [
+        ("browser", true, None),
+        ("playlist", pane != Pane::Roll, Some(Pane::Playlist)),
+        ("pianoroll", pane == Pane::Roll, Some(Pane::Roll)),
+        ("rack", pane == Pane::Rack, Some(Pane::Rack)),
+        ("mixer", true, None),
     ]
     .into_iter()
     .enumerate()
     {
         let x = 1191.8 + index as f32 * 25.0;
         pen.tool(d, x, 30.5, 24.0, 26.0, icon, lit, false);
-        pen.spot(
-            x,
-            30.5,
-            24.0,
-            26.0,
-            Press::Tell("Views cannot be hidden yet"),
-        );
+        match shows {
+            Some(pane) => {
+                pen.spot(x, 30.5, 24.0, 26.0, Press::Pane(pane));
+                pen.hint(x, 30.5, 24.0, 26.0, Button::Pane(pane));
+            }
+            None => pen.spot(
+                x,
+                30.5,
+                24.0,
+                26.0,
+                Press::Tell("Views cannot be hidden yet"),
+            ),
+        }
     }
     pen.bay(d, 1326.8, 26.5, 134.0, 34.0);
     pen.tray(d, 1330.8, 29.5, 126.0, 28.0);
@@ -930,12 +969,19 @@ fn browser(pen: &mut Pen, d: &Design, held: &Sources) {
     );
 }
 
-fn playlist(pen: &mut Pen, d: &Design, held: &Sources) {
+fn playlist(pen: &mut Pen, d: &Design, held: &Sources, pane: Pane) {
     let frame = Rect::new(244.0, 68.0, 1672.0, 986.0);
     pen.window(d, frame);
-    pen.icon("playlist", "secondary", 251.0, 75.5, 14.0);
+    let roll = pane == Pane::Roll;
+    pen.icon(
+        if roll { "pianoroll" } else { "playlist" },
+        "secondary",
+        251.0,
+        75.5,
+        14.0,
+    );
     pen.text(
-        "Playlist",
+        if roll { "Piano roll" } else { "Playlist" },
         Face::Label600,
         13.0,
         d.text,
@@ -943,7 +989,7 @@ fn playlist(pen: &mut Pen, d: &Design, held: &Sources) {
         Anchor::Start,
     );
     pen.text(
-        "· Arrangement",
+        if roll { "" } else { "· Arrangement" },
         Face::Label600,
         13.0,
         d.text_secondary,
@@ -1054,6 +1100,7 @@ fn status(pen: &mut Pen, d: &Design, facts: &Facts) {
             Anchor::Middle,
         );
         pen.spot(110.0, 1060.0, 96.0, 18.0, Press::RestartEngine);
+        pen.hint(110.0, 1060.0, 96.0, 18.0, Button::RestartEngine);
         x = 222.0;
     } else {
         let (words, wide) = if mixer.linked() {
@@ -1365,6 +1412,7 @@ mod tests {
             playing: false,
             recording: false,
             bpm: 120.0,
+            pane: Pane::Playlist,
         });
         let words: Vec<&str> = chrome
             .under
@@ -1419,6 +1467,7 @@ mod tests {
             playing: false,
             recording: false,
             bpm: 120.0,
+            pane: Pane::Playlist,
         });
         let foot = PANEL.y + PANEL.h;
         let mut said_more = false;
