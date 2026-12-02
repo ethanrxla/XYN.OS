@@ -120,8 +120,8 @@ impl<E: EngineControl> Session<E> {
 
     /// O(project snapshot + adapter restart and restore + subscribers on change).
     pub(super) fn restart_engine(&mut self) -> Result<Value, Error> {
-        let snapshot = bundle::engine_payload(&self.project, self.bundle_origin.as_deref())?;
-        let context = self.project_context(self.bundle_origin.is_some());
+        let snapshot = bundle::engine_payload(&self.project)?;
+        let context = self.project_context(self.bundle_origin.as_deref());
         if let Err(err) = self.engine.restart() {
             self.refresh_engine();
             return Err(err);

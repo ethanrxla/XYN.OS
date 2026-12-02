@@ -937,14 +937,15 @@ inventory remains a fallback.
 #### Engine project context and plug-in resolution
 
 EngineControl::restore_project_with_context receives the validated
-graph and ProjectContext { asset_root, bundle }. The absolute asset_root
-is the host's project root when storage supplies it. Bundle-local paths
-in the engine payload carry the bundle's relative prefix, so all assets
-resolve against that base. Project reads and checkpoints preserve their
-original paths. The opening argument distinguishes project switches and
-restart from history restore. project_context_changed reports attachment
-by a successful save. project.saveAs leaves the attachment unchanged.
-Default restore hooks delegate to existing adapter methods.
+graph and ProjectContext. Its asset_root is the bundle directory for a
+bundle and the host project root otherwise. For an asset marked
+rootRelative, use project_root, the absolute base of the host store.
+Project paths keep their existing form in both engine and view snapshots.
+The opening argument distinguishes project switches and restart from
+history restore. project_context_changed reports a successful save that
+attaches the current graph. project.saveAs leaves the attachment
+unchanged. Default hooks delegate to existing adapters with their
+original snapshot paths.
 
 With an installed registry, fx.add and instrument track.create with
 pluginId resolve before applying. Unknown UIDs return NOT_FOUND. A UID
