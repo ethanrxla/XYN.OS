@@ -663,7 +663,7 @@ fn clip_and_instrument_script_forms_lower_to_the_native_edit_routes() {
     let hash = "a".repeat(64);
     for (source, route, args) in [
         (
-            format!("clip.move(\"{clip}\", 960, ch2)"),
+            format!("clip.move(\"{clip}\", 960, channel2)"),
             "clip.move",
             json!({"clipId":clip,"startTick":960,"trackId":uuid(1)}),
         ),
@@ -678,17 +678,17 @@ fn clip_and_instrument_script_forms_lower_to_the_native_edit_routes() {
             json!({"clipId":clip}),
         ),
         (
-            format!("audioClip.move(\"{clip}\", 4800, ch2)"),
+            format!("audioClip.move(\"{clip}\", 4800, channel2)"),
             "audioClip.move",
             json!({"clipId":clip,"startSample":4800,"trackId":uuid(1)}),
         ),
         (
-            format!("instrument.set(ch2, \"{hash}\")"),
+            format!("instrument.set(channel2, \"{hash}\")"),
             "instrument.set",
             json!({"trackId":uuid(1),"sampler":{"zones":[{"asset":hash}]}}),
         ),
         (
-            "instrument.clear(ch2)".into(),
+            "instrument.clear(channel2)".into(),
             "instrument.set",
             json!({"trackId":uuid(1),"sampler":null}),
         ),
