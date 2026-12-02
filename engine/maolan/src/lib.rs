@@ -21,7 +21,9 @@ mod fake;
 mod tests;
 
 pub use adapter::Adapter;
-pub use backend::{Backend, BackendError, DeviceConfig, DeviceInfo};
+pub use backend::{
+    Backend, BackendError, DeviceConfig, DeviceInfo, RecordedTake, RecordingStop, SILENT_INPUT,
+};
 pub use maolan::{MAOLAN_VERSION, MaolanBackend};
 
 /// The adapter over one in-process Maolan engine.

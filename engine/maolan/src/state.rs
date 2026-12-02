@@ -18,7 +18,9 @@ use std::{
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use xyn_protocol::{AudioFades, Command, Error, ErrorCode, SlotContent, SourceTrackKind, TempoMap};
+use xyn_protocol::{
+    AudioFades, Command, Error, ErrorCode, InputMonitor, SlotContent, SourceTrackKind, TempoMap,
+};
 
 use crate::{
     backend::{ClipLoad, MASTER_OUTPUT},
@@ -38,6 +40,7 @@ pub(crate) struct TrackState {
     pub(crate) gain_db: f32,
     pub(crate) muted: bool,
     pub(crate) armed: bool,
+    pub(crate) input_monitor: InputMonitor,
 }
 
 impl TrackState {
@@ -47,6 +50,17 @@ impl TrackState {
             gain_db: 0.0,
             muted: false,
             armed: false,
+            input_monitor: InputMonitor::Off,
+        }
+    }
+
+    /// Whether the strip plays its live input: always (`on`), never (`off`), or while the
+    /// track is armed (`auto`), as a tape machine does.
+    pub(crate) fn hears_input(&self) -> bool {
+        match self.input_monitor {
+            InputMonitor::Off => false,
+            InputMonitor::On => true,
+            InputMonitor::Auto => self.armed,
         }
     }
 }
@@ -204,6 +218,17 @@ impl Mirror {
                         ErrorCode::InvalidArgument,
                         "the master track cannot be armed",
                     ));
+                }
+                if track.kind == TrackKind::Master
+                    && args.input_monitor.is_some_and(|mode| !mode.is_default())
+                {
+                    return Err(error(
+                        ErrorCode::InvalidArgument,
+                        "the master track has no input to monitor",
+                    ));
+                }
+                if let Some(mode) = args.input_monitor {
+                    track.input_monitor = mode;
                 }
                 if let Some(gain) = args.gain_db {
                     if !gain.is_finite() {
@@ -585,10 +610,6 @@ fn refuse_unplayed_strip_fields(args: &xyn_protocol::TrackSet) -> Result<(), Err
         ("solo", args.solo == Some(true)),
         ("pan", args.pan.is_some_and(|pan| pan != 0.0)),
         (
-            "inputMonitor",
-            args.input_monitor.is_some_and(|mode| !mode.is_default()),
-        ),
-        (
             "busKind",
             args.bus_kind.is_some_and(|kind| !kind.is_default()),
         ),
@@ -640,6 +661,7 @@ const TRACK_FIELDS: &[&str] = &[
     "armed",
     "muted",
     "gainDb",
+    "inputMonitor",
     "effects",
     "effectChain",
 ];
@@ -678,11 +700,23 @@ fn parse_track(track: &Value) -> Result<TrackState, Error> {
         .ok_or_else(|| error(ErrorCode::InvalidArgument, "track gain missing"))?
         as f32;
     let flag = |name| fields.get(name).and_then(Value::as_bool).unwrap_or(false);
+    let input_monitor = match fields.get("inputMonitor") {
+        None | Some(Value::Null) => InputMonitor::Off,
+        Some(mode) => InputMonitor::deserialize(mode)
+            .map_err(|err| error(ErrorCode::InvalidArgument, format!("inputMonitor: {err}")))?,
+    };
+    if kind == TrackKind::Master && input_monitor != InputMonitor::Off {
+        return Err(error(
+            ErrorCode::InvalidArgument,
+            "the master track has no input to monitor",
+        ));
+    }
     Ok(TrackState {
         kind,
         gain_db,
         muted: flag("muted"),
         armed: flag("armed"),
+        input_monitor,
     })
 }
 

@@ -19,7 +19,8 @@ cd engine/maolan && nix develop ../.. -c cargo test  # iterate locally
 | Area | First slice |
 |---|---|
 | Tracks | `track.create` (audio), `track.remove`; stereo tracks routed to the device's first two outputs |
-| Mixer | `track.set` gain, mute, arm; the master track's gain and mute act on Maolan's hardware output |
+| Mixer | `track.set` gain, mute, arm, input monitor (`off`, `on`, `auto` = while armed); the master track's gain and mute act on Maolan's hardware output |
+| Recording | `transport.record` records every armed track from the device's input; the stop hands each take to the session, which places it as a clip with undo (below) |
 | Audio | `asset.register`, `audioClip.place`, `audioClip.trim`, `audioClip.split`, for WAV sources (below) |
 | Transport | play, stop (reports the stopped position), seek (ticks to samples through the tempo map), tempo |
 | Project | `restore_project` for open, new, undo, redo and snapshots; transactions are validated whole, then applied, and rolled back if the engine refuses part-way |
@@ -27,8 +28,8 @@ cd engine/maolan && nix develop ../.. -c cargo test  # iterate locally
 
 Everything else is refused with `Unsupported` (the message names the Maolan adapter), before the
 engine is touched: instrument tracks, buses, sends, custom routing, plug-in inserts, automation,
-loop playback, pattern clips on the timeline, session slots with content, clip fades, recording,
-and a project that contains any of these. A track field the adapter does not know is refused too,
+loop playback, pattern clips on the timeline, session slots with content, clip fades, MIDI
+recording, and a project that contains any of these. A track field the adapter does not know is refused too,
 unless it is empty, so a new mixer control is mapped on purpose rather than silently dropped.
 
 What instrument tracks need is installed already: `xyn.apps.engineService` ships Maolan's plug-in
@@ -46,11 +47,27 @@ it cannot decode and then plays silence. Only regular files are read (a FIFO at 
 refused, not waited on). Hashes are cached per file identity, so undo and redo cost one `stat`
 per source.
 
-Maolan's ALSA backend always opens a capture device. Recording is not wired, so `xynd-maolan`
-captures from ALSA's silent `null` PCM unless `--input-device` names one: starting the service
-never opens a microphone, and playback-only outputs work. Maolan takes its clock from the capture
-PCM, so the backend first asks the playback device for the requested rate and refuses to start
-if it would play at another one.
+Maolan's ALSA backend always opens a capture device. Unless `--input-device` names one,
+`xynd-maolan` captures from the output device's own capture side (PipeWire's default source on
+XynOS); if that refuses to open (an HDMI output, a machine without a microphone), the engine
+starts again on ALSA's silent `null` PCM, playback works, and `transport.record` is refused with
+the reason. `--input-device null` never opens a capture device. Maolan takes its clock from the
+capture PCM, so the backend first asks the playback device for the requested rate and refuses to
+start if it would play at another one.
+
+### Recording
+
+Every audio track's two inputs are connected to the device's first two inputs (a mono input feeds
+both). Maolan keeps those inputs silent on the strip unless input monitoring is on, but an armed
+track's record tap reads them. `transport.record` turns Maolan's record-enable on and plays (or,
+while playing, punches in at the current cycle). The stop makes Maolan write each armed track's
+take as a stereo 32-bit float WAV in its session directory, already moved back by the device's
+input and output latency, and append it to the track's clip list. The adapter takes that clip out
+again, moves the file to `takes/` under the project store root (never over another file), and hands
+it to the session through `EngineControl::recording_finished`. The session checks the file with
+`xyn-take`, builds its waveform, and commits `asset.register` and `audioClip.place` as one
+transaction, so one undo removes the take; the file stays. Record-enable goes off at the stop, so
+the next play only plays. A take Maolan fails to write is logged and lost.
 
 ## How it works
 
@@ -114,8 +131,12 @@ runs at `SCHED_FIFO` with its memory locked; `daos-smoke` checks both.
 - **A source changed in place** while the project is open is caught at the next placement, undo,
   redo or open, not mid-playback: Maolan reads the file as it plays. Content-addressed staging
   would close that.
-- **Recording** is refused until takes are imported into the project (Codex 1, prompt 45) and the
-  capture offset (F1) is measured.
+- **Recording.** Maolan holds a take in memory until the stop, so a crash loses it (`xyn-take`'s
+  streaming writer would not; it needs a Maolan patch). The stop waits for the write (up to two
+  minutes), longer than a socket client's 3 s; the stop still completes. Loop recording and punch
+  ranges are not mapped. MIDI takes need instrument tracks with MIDI inputs (prompt 45). Alignment
+  is Maolan's own latency compensation; the F1 offset from the spike is still to be measured in
+  the VM with a loopback.
 - **A project that cannot be restored stops the service.** If the last attached project refers
   to a source that has gone (moved, deleted, replaced), recovery fails and the daemon exits 1, so
   systemd restarts it until it gives up. Until the daemon starts empty with a warning instead

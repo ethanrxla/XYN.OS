@@ -15,13 +15,18 @@ pub const MASTER_OUTPUT: &str = "hw:out";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceConfig {
     pub device: String,
-    /// Capture PCM. Maolan 0.4.29's ALSA backend always opens capture, on `device` when this is
-    /// `None`. Recording is not wired yet, so the default is ALSA's silent `null` PCM: starting
-    /// the engine never opens a microphone, and playback-only outputs (HDMI) can be used.
+    /// Capture PCM, the source recordings come from. Maolan 0.4.29's ALSA backend always opens
+    /// capture. `None` (the default) captures from `device` and, if that has no capture side
+    /// (an HDMI output, a VM without a microphone), falls back to ALSA's silent `null` PCM, so
+    /// playback still starts and recording is refused with the reason. `Some("null")` never
+    /// opens a capture device; any other name must open, or the engine does not start.
     pub input_device: Option<String>,
     pub sample_rate_hz: u32,
     pub period_frames: usize,
     pub nperiods: usize,
+    /// Record from the silent input as if it were a real one (takes of silence). Only for
+    /// tests on the `null` device, where no capture device exists.
+    pub record_silent_input: bool,
 }
 
 impl Default for DeviceConfig {
@@ -29,10 +34,11 @@ impl Default for DeviceConfig {
     fn default() -> Self {
         Self {
             device: "pipewire".into(),
-            input_device: Some("null".into()),
+            input_device: None,
             sample_rate_hz: 48_000,
             period_frames: 1024,
             nperiods: 2,
+            record_silent_input: false,
         }
     }
 }
@@ -44,6 +50,35 @@ pub struct DeviceInfo {
     pub period_frames: usize,
     pub input_channels: usize,
     pub output_channels: usize,
+    /// Whether a real capture device is open. `false` on the silent `null` PCM: recording is
+    /// refused rather than writing silence.
+    pub capture: bool,
+}
+
+/// The ALSA PCM that captures nothing.
+pub const SILENT_INPUT: &str = "null";
+
+/// A take the engine wrote when recording stopped, before Xyn imports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedTake {
+    /// Engine track name.
+    pub track: String,
+    /// Absolute path of the 32-bit float WAV the engine wrote.
+    pub path: PathBuf,
+    /// Timeline sample of the first frame. The engine already moved it back by the device's
+    /// input and output latency, so the take lines up with what was heard.
+    pub start: u64,
+    pub frames: u64,
+    pub channels: u16,
+}
+
+/// What a stop ended: the transport position, the takes written, and the takes the engine
+/// failed to write (its own words), which are lost.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordingStop {
+    pub sample: u64,
+    pub takes: Vec<RecordedTake>,
+    pub failures: Vec<String>,
 }
 
 /// One audio clip as the engine loads it, in samples at the device rate.
@@ -104,11 +139,18 @@ pub trait Backend {
     /// A stereo audio track (two inputs for clip lanes, two outputs). Confirmed by a query.
     fn add_track(&mut self, name: &str) -> BackendResult<()>;
     fn remove_track(&mut self, name: &str) -> BackendResult<()>;
-    /// Connect the track's first two outputs to the device's first two outputs.
+    /// Connect the track's first two outputs to the device's first two outputs, and the
+    /// device's first two inputs (one mono input to both) to the track's inputs, which an armed
+    /// track records from. The engine keeps inputs silent unless input monitoring is on.
     fn route_to_output(&mut self, name: &str) -> BackendResult<()>;
     fn set_level(&mut self, name: &str, db: f32) -> BackendResult<()>;
     fn toggle_mute(&mut self, name: &str) -> BackendResult<()>;
     fn toggle_arm(&mut self, name: &str) -> BackendResult<()>;
+    /// Toggle hearing the track's live input (both input lanes) through its strip.
+    fn toggle_input_monitor(&mut self, name: &str) -> BackendResult<()>;
+    /// Record-enable: while the transport rolls, armed tracks capture their inputs. Turning it
+    /// on while rolling starts the takes at the current position (punch in).
+    fn set_record_enabled(&mut self, on: bool) -> BackendResult<()>;
     /// Append a clip to the track's clip list.
     fn add_clip(&mut self, track: &str, clip: &ClipLoad) -> BackendResult<()>;
     /// Remove the clip at `index` in the track's clip list; later clips move down by one.
@@ -117,6 +159,10 @@ pub trait Backend {
     /// Stop and return the transport position in samples. [`BackendError::Stalled`] if the
     /// engine cannot stop because its audio device stopped taking audio.
     fn stop(&mut self) -> BackendResult<u64>;
+    /// Stop while record-enabled, collect the takes the engine writes as it stops, then turn
+    /// record-enable off. The engine adds each take to its track's clip list (last); the
+    /// caller removes it, because Xyn places the take itself. Errors as [`Backend::stop`].
+    fn stop_recording(&mut self) -> BackendResult<RecordingStop>;
     fn seek(&mut self, sample: u64) -> BackendResult<()>;
     fn set_tempo(&mut self, bpm: f64) -> BackendResult<()>;
     fn track_names(&mut self) -> BackendResult<Vec<String>>;
