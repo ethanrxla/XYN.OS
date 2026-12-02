@@ -218,8 +218,20 @@ pub(crate) fn render_plan(project: &Project, request: &RenderRequest) -> Result<
         }
     }
     for id in project.tracks.keys() {
-        if sampler(project, request, id).is_none() {
+        let Some(sound) = sampler(project, request, id) else {
             continue;
+        };
+        if let Some(field) = sound
+            .zones
+            .iter()
+            .find_map(InstrumentZone::plugin_only_field)
+        {
+            return Err(unsupported(
+                id,
+                &format!(
+                    "the sampler field `{field}` (the live engine plays it; the export does not yet)"
+                ),
+            ));
         }
         if !tracks[id.as_str()].clips.is_empty() {
             return Err(unsupported(id, "sampler and audio clips on the same track"));
@@ -347,7 +359,7 @@ pub(crate) fn file_plan(
                 .map(|zone| {
                     project
                         .assets
-                        .get_key_value(&zone.asset)
+                        .get_key_value(&zone.sha256)
                         .expect("registered")
                         .0
                         .as_str()
@@ -425,16 +437,36 @@ fn sampler(project: &Project, request: &RenderRequest, track: &str) -> Option<Sa
     project.instrument(track).cloned()
 }
 
-/// The export document's zone: the model's zone with `asset` named `source` and the mode
-/// always spelled out (the renderer's own default is one-shot).
+/// The export document's zone (camelCase, `source` for the hash, the mode spelled out) from
+/// the model's plug-in-shaped zone. Callers refuse plug-in-only fields first.
 fn zone_json(zone: &InstrumentZone) -> Value {
-    let mut value = serde_json::to_value(zone).expect("plain zone data");
+    let mut value = json!({
+        "source": zone.sha256,
+        "mode": if zone.gated { "gated" } else { "oneShot" },
+    });
     let object = value.as_object_mut().expect("zone object");
-    let asset = object.remove("asset").expect("zone asset");
-    object.insert("source".into(), asset);
-    object.insert(
-        "mode".into(),
-        serde_json::to_value(zone.mode).expect("mode"),
+    let mut put = |key: &str, field: Option<Value>| {
+        if let Some(field) = field {
+            object.insert(key.into(), field);
+        }
+    };
+    put("rootKey", zone.root_key.map(Value::from));
+    put("keyRange", zone.keys.map(|range| json!(range)));
+    put("velocityRange", zone.velocities.map(|range| json!(range)));
+    put("gain", zone.gain.map(Value::from));
+    put("pan", zone.pan.map(Value::from));
+    put("coarseSemitones", zone.coarse_semitones.map(Value::from));
+    put("fineCents", zone.fine_cents.map(Value::from));
+    put("trim", zone.trim.map(|range| json!(range)));
+    put("reverse", zone.reverse.then_some(Value::Bool(true)));
+    put("loopPoints", zone.loop_points.map(|range| json!(range)));
+    put("chokeGroup", zone.choke_group.map(Value::from));
+    put(
+        "envelope",
+        zone.envelope.map(|env| {
+            json!({"attackMs": env.attack_ms, "holdMs": env.hold_ms, "decayMs": env.decay_ms,
+                "sustain": env.sustain, "releaseMs": env.release_ms})
+        }),
     );
     value
 }
@@ -690,13 +722,10 @@ mod tests {
         );
         let after = file_plan(&project, &song, None).unwrap();
         // The worker renders the document alone, so the same document is the same audio. Its
-        // zone spells out the ranges the old one-zone document left to `SamplerZone::new`.
+        // zone leaves the ranges to `SamplerZone::new`, as the old one-zone document did.
         assert_eq!(before.document, after.document);
         let zone = &after.document["tracks"][0]["instrument"]["zones"][0];
-        assert_eq!(
-            zone,
-            &json!({"source":hash,"rootKey":60,"keyRange":[0,127],"velocityRange":[1,127],"mode":"gated"})
-        );
+        assert_eq!(zone, &json!({"source":hash,"mode":"gated"}));
         let defaults = xyn_sampler::SamplerZone::new(
             std::sync::Arc::from([0.0_f32; 2]),
             xyn_sampler::Channels::Mono,
@@ -710,7 +739,7 @@ mod tests {
             &mut project,
             vec![(
                 "instrument.set",
-                json!({"trackId":id,"sampler":{"zones":[{"asset":hash,"rootKey":48}]}}),
+                json!({"trackId":id,"sampler":{"zones":[{"sha256":hash,"root_key":48}]}}),
             )],
         );
         let model = file_plan(&project, &song, None).unwrap();
@@ -718,9 +747,10 @@ mod tests {
             model.document["tracks"][0]["instrument"]["zones"][0]["rootKey"],
             48
         );
+        // A zone without `gated` is one-shot, as in the plug-in.
         assert_eq!(
             model.document["tracks"][0]["instrument"]["zones"][0]["mode"],
-            "gated"
+            "oneShot"
         );
         let wins = file_plan(&project, &overridden, None).unwrap();
         assert_eq!(wins.document, before.document);

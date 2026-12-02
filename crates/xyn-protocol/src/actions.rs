@@ -626,23 +626,32 @@ pub fn action(route: &str) -> Option<Action<'_>> {
     })
 }
 
+/// The Xyn Sampler plug-in's zone state (`xyn-plugin-wrap`), naming its sound by a registered
+/// hash. Advanced objects (effects, modulation, filter) are checked by the plug-in at load.
 fn instrument_zone() -> Value {
     let key = json!({"type": "integer", "minimum": 0, "maximum": 127});
     let range = json!({"type": "array", "items": key, "minItems": 2, "maxItems": 2});
     let frames = json!({"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2});
     let ms = json!({"type": "integer", "minimum": 0});
-    json!({"type": "object", "additionalProperties": false, "required": ["asset"], "properties": {
-        "asset": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "rootKey": key, "keyRange": range, "velocityRange": range,
-        "mode": {"enum": ["gated", "oneShot"]},
+    let tension = json!({"type": "number"});
+    json!({"type": "object", "additionalProperties": false, "required": ["sha256"], "properties": {
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "root_key": key, "keys": range, "velocities": range,
         "gain": {"type": "number", "minimum": 0}, "pan": {"type": "number", "minimum": -1, "maximum": 1},
-        "coarseSemitones": {"type": "integer", "minimum": -48, "maximum": 48},
-        "fineCents": {"type": "number", "minimum": -100, "maximum": 100},
-        "trim": frames, "loopPoints": frames, "reverse": {"type": "boolean"},
-        "chokeGroup": {"type": "integer", "minimum": 0, "maximum": 255},
-        "envelope": {"type": "object", "additionalProperties": false, "properties": {
-            "attackMs": ms, "holdMs": ms, "decayMs": ms, "releaseMs": ms,
-            "sustain": {"type": "number", "minimum": 0, "maximum": 1}}}}})
+        "coarse_semitones": {"type": "integer", "minimum": -48, "maximum": 48},
+        "fine_cents": {"type": "number", "minimum": -100, "maximum": 100},
+        "trim": frames, "loop_points": frames, "reverse": {"type": "boolean"},
+        "gated": {"type": "boolean"},
+        "choke_group": {"type": "integer", "minimum": 0, "maximum": 255},
+        "envelope": {"type": "object", "additionalProperties": false,
+            "required": ["attack_ms", "hold_ms", "decay_ms", "sustain", "release_ms"], "properties": {
+            "delay_ms": ms, "attack_ms": ms, "hold_ms": ms, "decay_ms": ms, "release_ms": ms,
+            "sustain": {"type": "number", "minimum": 0, "maximum": 1},
+            "attack_tension": tension, "decay_tension": tension, "release_tension": tension}},
+        "start_offset": {"type": "number", "minimum": 0, "maximum": 1},
+        "ping_pong": {"type": "boolean"},
+        "declick": {"enum": ["generic", "transient", "smooth", "off"]},
+        "effects": {"type": "object"}, "modulation": {"type": "object"}, "filter": {"type": "object"}}})
 }
 
 fn fade_schema() -> Value {

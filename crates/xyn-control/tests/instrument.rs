@@ -132,14 +132,15 @@ fn set_replace_and_clear_each_undo_and_redo_exactly() {
         "instrument.setSample",
         json!({"trackId":KEYS,"asset":kick}),
     );
-    let one =
-        json!({"zones":[{"asset":kick,"rootKey":60,"keyRange":[0,127],"velocityRange":[1,127]}]});
+    let one = json!({"zones":[{"sha256":kick,"gated":true}]});
     assert_eq!(sampler(&mut session), one);
 
+    // The Xyn Sampler plug-in's own zone shape, advanced fields included.
     let two = json!({"zones":[
-        {"asset":kick,"rootKey":36,"keyRange":[36,36],"velocityRange":[0,127],"mode":"oneShot"},
-        {"asset":snare,"rootKey":38,"keyRange":[38,38],"velocityRange":[1,127],
-         "gain":0.5,"trim":[0,16],"envelope":{"attackMs":2,"sustain":0.5},"chokeGroup":1}
+        {"sha256":kick,"root_key":36,"keys":[36,36],"velocities":[0,127]},
+        {"sha256":snare,"root_key":38,"keys":[38,38],"gated":true,"gain":0.5,"trim":[0,16],
+         "envelope":{"delay_ms":3,"attack_ms":2,"hold_ms":0,"decay_ms":0,"sustain":0.5,"release_ms":10},
+         "choke_group":1,"start_offset":0.5,"declick":"smooth","filter":{"kind":"low_pass"}}
     ]});
     apply(
         &mut session,
@@ -186,10 +187,11 @@ fn bad_definitions_are_refused_with_the_right_code() {
     );
     for bad in [
         json!({"zones":[]}),
-        json!({"zones":[{"asset":kick,"rootKey":128}]}),
-        json!({"zones":[{"asset":kick,"keyRange":[70,60]}]}),
-        json!({"zones":[{"asset":kick,"mode":"oneShot","loopPoints":[0,8]}]}),
-        json!({"zones":[{"asset":kick,"colour":"red"}]}),
+        json!({"zones":[{"sha256":kick,"root_key":128}]}),
+        json!({"zones":[{"sha256":kick,"keys":[70,60]}]}),
+        json!({"zones":[{"sha256":kick,"loop_points":[0,8]}]}),
+        json!({"zones":[{"sha256":kick,"colour":"red"}]}),
+        json!({"zones":[{"sha256":kick,"asset":"/home/me/kick.wav"}]}),
     ] {
         fail(
             &mut session,

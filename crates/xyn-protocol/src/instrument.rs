@@ -1,67 +1,75 @@
 //! What an instrument track sounds like: the Xyn Sampler definition saved with the project.
 //!
-//! Plain data keyed by registered asset hashes, never paths. The export and the live engine
-//! resolve each hash through the asset store, as they do for audio clips. Field names and ranges
-//! mirror `xyn_sampler::SamplerZone` and the export document's zone (`xyn-render`), so a zone
-//! means the same thing in a project, an export and the Xyn Sampler plug-in's state.
+//! The zone shape is the Xyn Sampler plug-in's own state document (`xyn-plugin-wrap`'s
+//! `state.rs`): the same snake_case fields and nesting, so the sampler window, the project and
+//! the plug-in share one shape. One difference: a zone names its sound by `sha256`, a registered
+//! asset hash, and has no `asset` path. The project never stores machine paths; the live engine
+//! and the export resolve each hash through the asset store, as they do for audio clips.
+//!
+//! The model checks what it can (hash form, key and velocity ranges, plain numeric ranges).
+//! The plug-in validates the rest when it loads, so a bad advanced value comes back from the
+//! engine as a load failure.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Zones per instrument, the Xyn Sampler plug-in's own state limit.
 pub const MAX_INSTRUMENT_ZONES: usize = 128;
 
-/// How a zone answers a note-off.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ZoneMode {
-    /// The note-off starts the release (and loops need this mode).
-    #[default]
-    Gated,
-    /// The sample plays to its end whatever the note-off does.
-    OneShot,
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
-impl ZoneMode {
-    pub fn is_default(&self) -> bool {
-        *self == Self::Gated
+fn is_zero_ms(value: &u64) -> bool {
+    *value == 0
+}
+
+/// Volume envelope, every stage given (the plug-in's `EnvelopeState`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneEnvelope {
+    #[serde(default, skip_serializing_if = "is_zero_ms")]
+    pub delay_ms: u64,
+    pub attack_ms: u64,
+    pub hold_ms: u64,
+    pub decay_ms: u64,
+    /// Linear level from 0 to 1.
+    pub sustain: f32,
+    pub release_ms: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub attack_tension: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub decay_tension: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub release_tension: f32,
+}
+
+impl ZoneEnvelope {
+    /// Only the five stages, which the export's envelope also has.
+    pub fn is_plain(&self) -> bool {
+        self.delay_ms == 0
+            && self.attack_tension == 0.0
+            && self.decay_tension == 0.0
+            && self.release_tension == 0.0
     }
 }
 
-/// Volume envelope; an absent field keeps the sampler's default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ZoneEnvelope {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attack_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hold_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decay_ms: Option<u64>,
-    /// Linear level from 0 to 1.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sustain: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub release_ms: Option<u64>,
-}
-
-/// One sample mapped over a key and velocity range.
+/// One sample mapped over a key and velocity range. An absent field keeps the plug-in's
+/// default: root key 60, every key, velocities 1 to 127, unity gain, centred, one-shot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct InstrumentZone {
     /// Registered asset hash (64 lowercase hex).
-    pub asset: String,
-    /// The key that plays the sample at its own pitch, 0 to 127 (default 60).
-    #[serde(default = "middle_c")]
-    pub root_key: u8,
-    /// Inclusive, 0 to 127 (default the whole range).
-    #[serde(default = "full_range")]
-    pub key_range: [u8; 2],
-    /// Inclusive, 0 to 127 (default 1 to 127: velocity 0 is a note-off).
-    #[serde(default = "all_velocities")]
-    pub velocity_range: [u8; 2],
-    #[serde(default, skip_serializing_if = "ZoneMode::is_default")]
-    pub mode: ZoneMode,
-    /// Linear amplitude gain (default 1).
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_key: Option<u8>,
+    /// Inclusive key range, 0 to 127.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<[u8; 2]>,
+    /// Inclusive velocity range, 0 to 127.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocities: Option<[u8; 2]>,
+    /// Linear amplitude gain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain: Option<f32>,
     /// Stereo balance from -1 (left) to 1 (right).
@@ -76,6 +84,9 @@ pub struct InstrumentZone {
     pub trim: Option<[usize; 2]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reverse: bool,
+    /// The note-off starts the release (loops need this); otherwise the sample plays out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gated: bool,
     /// Half-open source frame interval; gated zones only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_points: Option<[usize; 2]>,
@@ -84,55 +95,87 @@ pub struct InstrumentZone {
     pub choke_group: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub envelope: Option<ZoneEnvelope>,
-}
-
-fn middle_c() -> u8 {
-    60
-}
-
-fn full_range() -> [u8; 2] {
-    [0, 127]
-}
-
-fn all_velocities() -> [u8; 2] {
-    [1, 127]
+    /// Fraction 0 to 1 of the trimmed region where notes start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_offset: Option<f32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ping_pong: bool,
+    /// The plug-in's declick mode (`generic`, `transient`, `smooth` or `off`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declick: Option<Value>,
+    /// The plug-in's sample effects, time stretch included; validated by the plug-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<Value>,
+    /// The plug-in's LFOs and modulation targets; validated by the plug-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modulation: Option<Value>,
+    /// The plug-in's zone filter; validated by the plug-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Value>,
 }
 
 impl InstrumentZone {
-    /// The one-zone default: the whole sample on every key and velocity, rooted at middle C,
-    /// gated. The export's pattern rendering used exactly this before instruments were saved.
-    pub fn whole(asset: impl Into<String>) -> Self {
+    /// The whole sample on every key, rooted at middle C, gated. The export's pattern
+    /// rendering used exactly this before instruments were saved.
+    pub fn whole(sha256: impl Into<String>) -> Self {
         Self {
-            asset: asset.into(),
-            root_key: middle_c(),
-            key_range: full_range(),
-            velocity_range: all_velocities(),
-            mode: ZoneMode::Gated,
+            sha256: sha256.into(),
+            root_key: None,
+            keys: None,
+            velocities: None,
             gain: None,
             pan: None,
             coarse_semitones: None,
             fine_cents: None,
             trim: None,
             reverse: false,
+            gated: true,
             loop_points: None,
             choke_group: None,
             envelope: None,
+            start_offset: None,
+            ping_pong: false,
+            declick: None,
+            effects: None,
+            modulation: None,
+            filter: None,
         }
     }
 
+    /// The first field set that only the plug-in plays (the WAV export does not yet).
+    pub fn plugin_only_field(&self) -> Option<&'static str> {
+        [
+            ("start_offset", self.start_offset.is_some()),
+            ("ping_pong", self.ping_pong),
+            ("declick", self.declick.is_some()),
+            ("effects", self.effects.is_some()),
+            ("modulation", self.modulation.is_some()),
+            ("filter", self.filter.is_some()),
+            (
+                "an envelope delay or tension",
+                self.envelope.is_some_and(|env| !env.is_plain()),
+            ),
+        ]
+        .into_iter()
+        .find_map(|(field, set)| set.then_some(field))
+    }
+
     /// Ranges and values that every consumer accepts. Asset existence and frame bounds are
-    /// checked where the asset store is known.
+    /// checked where the asset store is known; advanced fields by the plug-in.
     pub fn validate(&self) -> Result<(), &'static str> {
-        let hash = self.asset.as_bytes();
+        let hash = self.sha256.as_bytes();
         if hash.len() != 64
             || !hash
                 .iter()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
         {
-            return Err("zone asset must be a 64-character lowercase SHA-256");
+            return Err("zone sha256 must be a 64-character lowercase SHA-256");
         }
         let range = |[low, high]: [u8; 2]| low <= high && high <= 127;
-        if self.root_key > 127 || !range(self.key_range) || !range(self.velocity_range) {
+        if self.root_key.is_some_and(|key| key > 127)
+            || !self.keys.is_none_or(range)
+            || !self.velocities.is_none_or(range)
+        {
             return Err("zone keys and velocities must be ordered ranges in 0–127");
         }
         if self
@@ -163,16 +206,28 @@ impl InstrumentZone {
             if start >= end {
                 return Err("zone loop must be a non-empty frame interval");
             }
-            if self.mode != ZoneMode::Gated {
-                return Err("zone loops require gated mode");
+            if !self.gated {
+                return Err("zone loops require a gated zone");
             }
         }
-        if let Some(envelope) = self.envelope
-            && envelope
-                .sustain
-                .is_some_and(|level| !(0.0..=1.0).contains(&level))
+        if self
+            .envelope
+            .is_some_and(|env| !(0.0..=1.0).contains(&env.sustain))
         {
             return Err("zone envelope sustain must be from 0 to 1");
+        }
+        if self
+            .start_offset
+            .is_some_and(|offset| !(0.0..=1.0).contains(&offset))
+        {
+            return Err("zone start offset must be from 0 to 1");
+        }
+        if !self.declick.as_ref().is_none_or(Value::is_string)
+            || [&self.effects, &self.modulation, &self.filter]
+                .iter()
+                .any(|field| !field.as_ref().is_none_or(Value::is_object))
+        {
+            return Err("zone declick must be a name, and effects, modulation and filter objects");
         }
         Ok(())
     }
@@ -180,7 +235,7 @@ impl InstrumentZone {
 
 /// An instrument track's sampler: its zones, in priority order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct SamplerDefinition {
     pub zones: Vec<InstrumentZone>,
 }
@@ -195,7 +250,7 @@ impl SamplerDefinition {
 
     /// Every registered asset the definition plays, in zone order (may repeat).
     pub fn assets(&self) -> impl Iterator<Item = &str> {
-        self.zones.iter().map(|zone| zone.asset.as_str())
+        self.zones.iter().map(|zone| zone.sha256.as_str())
     }
 }
 
@@ -219,35 +274,44 @@ pub struct InstrumentSetSample {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     #[test]
-    fn a_bare_zone_takes_the_defaults_and_round_trips() {
-        let zone: InstrumentZone =
-            serde_json::from_value(serde_json::json!({"asset":HASH})).unwrap();
-        assert_eq!(zone, InstrumentZone::whole(HASH));
-        let back = serde_json::to_value(&zone).unwrap();
-        assert_eq!(
-            back,
-            serde_json::json!({"asset":HASH,"rootKey":60,"keyRange":[0,127],"velocityRange":[1,127]})
-        );
+    fn a_bare_zone_takes_the_plugin_defaults_and_round_trips() {
+        let zone: InstrumentZone = serde_json::from_value(json!({"sha256":HASH})).unwrap();
+        assert!(!zone.gated && zone.keys.is_none());
+        assert_eq!(serde_json::to_value(&zone).unwrap(), json!({"sha256":HASH}));
+        let full = json!({"sha256":HASH,"root_key":36,"keys":[36,36],"gated":true,
+            "envelope":{"delay_ms":5,"attack_ms":1,"hold_ms":0,"decay_ms":0,"sustain":1.0,
+                "release_ms":10,"attack_tension":0.5},
+            "start_offset":0.25,"ping_pong":true,"declick":"smooth",
+            "effects":{"normalize":true},"filter":{"kind":"low_pass"}});
+        let zone: InstrumentZone = serde_json::from_value(full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&zone).unwrap(), full);
+        assert_eq!(zone.validate(), Ok(()));
+        assert_eq!(zone.plugin_only_field(), Some("start_offset"));
+        assert_eq!(InstrumentZone::whole(HASH).plugin_only_field(), None);
     }
 
     #[test]
     fn bad_zones_are_refused() {
         let base = InstrumentZone::whole(HASH);
         let cases: Vec<Box<dyn Fn(&mut InstrumentZone)>> = vec![
-            Box::new(|zone| zone.asset = "ABC".into()),
-            Box::new(|zone| zone.asset = HASH.to_uppercase()),
-            Box::new(|zone| zone.root_key = 128),
-            Box::new(|zone| zone.key_range = [70, 60]),
-            Box::new(|zone| zone.velocity_range = [0, 128]),
+            Box::new(|zone| zone.sha256 = "ABC".into()),
+            Box::new(|zone| zone.sha256 = HASH.to_uppercase()),
+            Box::new(|zone| zone.root_key = Some(128)),
+            Box::new(|zone| zone.keys = Some([70, 60])),
+            Box::new(|zone| zone.velocities = Some([0, 128])),
             Box::new(|zone| zone.pan = Some(1.5)),
             Box::new(|zone| zone.gain = Some(f32::NAN)),
             Box::new(|zone| zone.trim = Some([10, 10])),
+            Box::new(|zone| zone.start_offset = Some(2.0)),
+            Box::new(|zone| zone.declick = Some(json!(3))),
+            Box::new(|zone| zone.effects = Some(json!([]))),
             Box::new(|zone| {
-                zone.mode = ZoneMode::OneShot;
+                zone.gated = false;
                 zone.loop_points = Some([0, 10]);
             }),
         ];
@@ -258,8 +322,7 @@ mod tests {
         }
         assert!(SamplerDefinition { zones: vec![] }.validate().is_err());
         assert!(
-            serde_json::from_value::<InstrumentZone>(serde_json::json!({"asset":HASH,"extra":1}))
-                .is_err()
+            serde_json::from_value::<InstrumentZone>(json!({"sha256":HASH,"asset":"/x"})).is_err()
         );
     }
 }
