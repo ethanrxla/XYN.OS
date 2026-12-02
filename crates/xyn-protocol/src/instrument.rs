@@ -298,7 +298,8 @@ mod tests {
     #[test]
     fn bad_zones_are_refused() {
         let base = InstrumentZone::whole(HASH);
-        let cases: Vec<Box<dyn Fn(&mut InstrumentZone)>> = vec![
+        type Edit = Box<dyn Fn(&mut InstrumentZone)>;
+        let cases: Vec<Edit> = vec![
             Box::new(|zone| zone.sha256 = "ABC".into()),
             Box::new(|zone| zone.sha256 = HASH.to_uppercase()),
             Box::new(|zone| zone.root_key = Some(128)),

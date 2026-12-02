@@ -556,15 +556,17 @@ pub(crate) fn placed_pattern(project: &Project, clip_id: &str) -> Result<PlacedP
 /// O(clips × (steps + notes log notes)).
 pub fn placed_patterns(snapshot: &Value) -> Result<Vec<PlacedPattern>, Error> {
     let field = |name: &str| snapshot.get(name).cloned().unwrap_or_else(|| json!({}));
-    let mut project = Project::default();
-    project.patterns = serde_json::from_value(field("patterns")).map_err(|err| {
-        error(
-            ErrorCode::InvalidArgument,
-            format!("snapshot patterns: {err}"),
-        )
-    })?;
-    project.clips = serde_json::from_value(field("clips"))
-        .map_err(|err| error(ErrorCode::InvalidArgument, format!("snapshot clips: {err}")))?;
+    let project = Project {
+        patterns: serde_json::from_value(field("patterns")).map_err(|err| {
+            error(
+                ErrorCode::InvalidArgument,
+                format!("snapshot patterns: {err}"),
+            )
+        })?,
+        clips: serde_json::from_value(field("clips"))
+            .map_err(|err| error(ErrorCode::InvalidArgument, format!("snapshot clips: {err}")))?,
+        ..Project::default()
+    };
     if let Some(clip) = project
         .clips
         .values()
