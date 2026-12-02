@@ -26,6 +26,8 @@ pub(crate) struct FakeTrack {
     pub(crate) instrument: Option<Vec<u8>>,
     /// MIDI input devices routed to the track.
     pub(crate) midi_from: BTreeSet<String>,
+    /// Whether the instrument hears the live MIDI input.
+    pub(crate) midi_monitoring: bool,
 }
 
 #[derive(Debug)]
@@ -202,6 +204,12 @@ impl Backend for Shared {
     }
     fn route_midi_input(&mut self, device: &str, track: &str, on: bool) -> BackendResult<()> {
         self.borrow_mut().route_midi_input(device, track, on)
+    }
+    fn toggle_midi_monitor(&mut self, track: &str) -> BackendResult<()> {
+        self.borrow_mut().toggle_midi_monitor(track)
+    }
+    fn wants_input(&self) -> bool {
+        self.borrow().wants_input()
     }
     fn restart(&mut self) -> BackendResult<()> {
         self.borrow_mut().restart()
@@ -498,6 +506,17 @@ impl Backend for Fake {
             routed.remove(device);
         }
         Ok(())
+    }
+
+    fn toggle_midi_monitor(&mut self, track: &str) -> BackendResult<()> {
+        self.call(format!("midi_monitor {track}"))?;
+        let track = self.track(track)?;
+        track.midi_monitoring = !track.midi_monitoring;
+        Ok(())
+    }
+
+    fn wants_input(&self) -> bool {
+        self.input_wanted
     }
 
     fn want_input(&mut self, on: bool) -> bool {

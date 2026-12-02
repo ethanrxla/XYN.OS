@@ -917,6 +917,21 @@ impl Backend for MaolanBackend {
         .map(drop)
     }
 
+    fn toggle_midi_monitor(&mut self, track: &str) -> BackendResult<()> {
+        let action = Action::TrackToggleMidiInputMonitor {
+            track_name: track.to_owned(),
+            lane: 0,
+        };
+        self.request(action, "MIDI input monitor", |a| {
+            matches!(a, Action::TrackToggleMidiInputMonitor { .. })
+        })
+        .map(drop)
+    }
+
+    fn wants_input(&self) -> bool {
+        self.config.input_device.is_some() || self.input_wanted
+    }
+
     fn want_input(&mut self, on: bool) -> bool {
         if self.config.input_device.is_some() || self.input_wanted == on {
             return false;

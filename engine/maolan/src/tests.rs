@@ -162,6 +162,7 @@ impl Rig {
                 clips: Vec::new(),
                 instrument_track,
                 instrument: None,
+                midi_monitoring: instrument_track && track["armed"].as_bool().unwrap(),
                 midi_from: if instrument_track && track["armed"].as_bool().unwrap() {
                     devices.clone()
                 } else {
@@ -1897,7 +1898,8 @@ fn a_midi_take_becomes_a_pattern_on_its_instrument_track() {
         rig.calls(),
         [
             format!("arm xyn-{KEYS}"),
-            format!("route_midi midiC1D0 xyn-{KEYS} true")
+            format!("route_midi midiC1D0 xyn-{KEYS} true"),
+            format!("midi_monitor xyn-{KEYS}")
         ]
     );
     assert!(!rig.fake.borrow().capture);
@@ -1947,6 +1949,8 @@ fn a_midi_take_becomes_a_pattern_on_its_instrument_track() {
     // and the take file is gone: the notes live in the project.
     let midi = rig.fake.borrow().session_dir.clone().unwrap().join("midi");
     assert_eq!(std::fs::read_dir(midi).unwrap().count(), 0);
+    let takes = rig.root.join(crate::adapter::TAKES_DIR);
+    assert_eq!(std::fs::read_dir(takes).unwrap().count(), 0);
 
     // One undo takes the take away.
     rig.ok("project.undo", json!({}));
@@ -2030,3 +2034,74 @@ fn a_long_midi_take_is_cut_into_patterns_of_sixteen_bars() {
 }
 
 const BEAT_CLIP: &str = "00000000-0000-4000-8000-0000000000bc";
+
+#[test]
+fn notes_of_one_pitch_played_over_each_other_end_where_the_next_starts() {
+    let mut rig = midi_rig();
+    // C held for a second, struck again after half a second, and twice at once at the end.
+    rig.fake.borrow_mut().played = vec![
+        (0, 48_000, 60, 100),
+        (24_000, 24_000, 60, 90),
+        (96_000, 4_800, 60, 80),
+        (96_000, 9_600, 60, 70),
+    ];
+    rig.ok("transport.record", json!({}));
+    let state = rig.ok("transport.stop", json!({}));
+    assert!(state.get("takeWarnings").is_none(), "{state}");
+    let (patterns, _) = patterns_and_clips(&mut rig);
+    let pattern = patterns
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    let notes: Vec<(u64, u64)> = pattern["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            (
+                n["startTick"].as_u64().unwrap(),
+                n["lengthTicks"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(notes, [(0, 960), (960, 960), (3_840, 192)]);
+}
+
+#[test]
+fn a_midi_take_longer_than_one_transaction_is_kept_whole() {
+    let mut rig = midi_rig();
+    // A note every 16 bars for 176 bars: eleven patterns, past one transaction's 32 commands.
+    let bar = 96_000;
+    rig.fake.borrow_mut().played = (0..11).map(|n| (16 * n * bar, 4_800, 60, 100)).collect();
+    rig.ok("transport.record", json!({}));
+    let state = rig.ok("transport.stop", json!({}));
+    assert!(state.get("takeWarnings").is_none(), "{state}");
+    let (patterns, clips) = patterns_and_clips(&mut rig);
+    assert_eq!(patterns.as_object().unwrap().len(), 11);
+    assert_eq!(clips.as_object().unwrap().len(), 11);
+}
+
+#[test]
+fn arming_an_audio_track_while_recording_midi_waits_for_the_stop() {
+    let mut rig = midi_rig();
+    rig.ok("track.create", create(A));
+    rig.fake.borrow_mut().played = vec![(0, 4_800, 60, 100)];
+    rig.ok("transport.record", json!({}));
+    let restarts = rig.fake.borrow().restarts;
+    let err = rig.refused("track.set", json!({"trackId": A, "arm": true}));
+    assert_eq!(err.code, ErrorCode::Busy);
+    assert!(
+        err.message.contains("stop recording first"),
+        "{}",
+        err.message
+    );
+    assert_eq!(rig.fake.borrow().restarts, restarts);
+    rig.ok("transport.stop", json!({}));
+    assert_eq!(patterns_and_clips(&mut rig).1.as_object().unwrap().len(), 1);
+    // After the stop the same arm opens the input.
+    rig.ok("track.set", json!({"trackId": A, "arm": true}));
+    assert!(rig.fake.borrow().capture);
+}

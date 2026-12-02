@@ -335,6 +335,14 @@ impl<B: Backend> Adapter<B> {
                      stop recording first",
                 ));
             }
+            // Opening the audio input replaces the engine, which holds the takes until the stop.
+            if self.opens_input(song) {
+                return Err(error(
+                    ErrorCode::Busy,
+                    "arming an audio track opens the audio input, which restarts the engine and \
+                     would lose the takes being recorded; stop recording first",
+                ));
+            }
         }
         let before = self.play_mode.clone();
         if let PlayMode::Pattern { track_id, .. } = &self.play_mode
@@ -637,6 +645,9 @@ impl<B: Backend> Adapter<B> {
             for device in self.backend.midi_input_devices() {
                 self.backend.route_midi_input(&device, &name, hears_midi)?;
             }
+            // Maolan keeps a live MIDI input from the instrument while clips play unless the
+            // track monitors it; an armed instrument track is played as well as recorded.
+            self.backend.toggle_midi_monitor(&name)?;
             if !self.live.midi_routed.remove(id) {
                 self.live.midi_routed.insert(id.to_owned());
             }
@@ -707,11 +718,7 @@ impl<B: Backend> Adapter<B> {
     /// what the old one held, and keeps playing if it was. Once asked, the input stays open
     /// (or refused) until `engine.restart`, so arming never restarts the engine again.
     fn open_input_for(&mut self, target: &Mirror) -> Result<(), BackendError> {
-        let asks = target
-            .tracks
-            .values()
-            .any(|track| track.kind == TrackKind::Audio && (track.armed || track.hears_input()));
-        if !asks || self.backend.device().capture || !self.backend.want_input(true) {
+        if !self.opens_input(target) || !self.backend.want_input(true) {
             return Ok(());
         }
         tracing::info!("a track asked for the audio input; opening it on a fresh engine");
@@ -731,6 +738,16 @@ impl<B: Backend> Adapter<B> {
             tracing::warn!("the audio input did not open; recording is refused");
         }
         Ok(())
+    }
+
+    /// Whether moving to `target` would open the audio input on a fresh engine: an audio track
+    /// asks for it, and no input is open or already asked for.
+    fn opens_input(&self, target: &Mirror) -> bool {
+        let asks = target
+            .tracks
+            .values()
+            .any(|track| track.kind == TrackKind::Audio && (track.armed || track.hears_input()));
+        asks && !self.backend.device().capture && !self.backend.wants_input()
     }
 
     /// Start over on a fresh engine after the state became unknown. The input closes until a
@@ -844,12 +861,19 @@ impl<B: Backend> Adapter<B> {
                 .remove_clip(&take.track, ClipKind::Midi, order.len())?;
             match read_midi_take(&take.path, rate) {
                 Ok(notes) => {
-                    let _ = std::fs::remove_file(&take.path);
+                    // The file stays, beside the audio takes, until the notes are in the
+                    // project: the session removes it then.
+                    let source = publish_take(&take.path, &self.asset_root.join(TAKES_DIR))
+                        .inspect_err(|err| {
+                            tracing::warn!(%err, "a MIDI take stays where the engine wrote it");
+                        })
+                        .unwrap_or_else(|_| take.path.clone());
                     self.finished_midi.push(FinishedMidiTake {
                         track_id: id,
                         start_sample: take.start,
                         sample_rate: rate,
                         notes,
+                        source: Some(source),
                     });
                 }
                 Err(err) => tracing::error!(
@@ -1140,11 +1164,15 @@ fn publish_take(file: &Path, dir: &Path) -> io::Result<PathBuf> {
     let stem = Path::new(name)
         .file_stem()
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+    let extension = Path::new(name).extension().map_or_else(
+        || "wav".into(),
+        |extension| extension.to_string_lossy().into_owned(),
+    );
     for n in 0..1000 {
         let candidate = if n == 0 {
             dir.join(name)
         } else {
-            dir.join(format!("{stem}-{n}.wav"))
+            dir.join(format!("{stem}-{n}.{extension}"))
         };
         if candidate.symlink_metadata().is_ok() {
             continue;

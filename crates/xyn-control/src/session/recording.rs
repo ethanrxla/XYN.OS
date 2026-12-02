@@ -42,6 +42,9 @@ pub struct FinishedMidiTake {
     pub sample_rate: u32,
     /// In the order played; positions are from `start_sample`.
     pub notes: Vec<RecordedNote>,
+    /// The engine's own file of the take, if it kept one: removed once the notes are in the
+    /// project, kept (and named in the warning) if they could not be.
+    pub source: Option<PathBuf>,
 }
 
 /// A played note, in samples from its take's start.
@@ -93,6 +96,21 @@ fn take_parts(
             placed.push((start, end.max(start + 1), note.pitch, velocity));
         }
     }
+    // A pattern holds one note of a pitch at a time: a note played again before it ended (or a
+    // second controller on the same key) ends the first there; two at once are one.
+    placed.sort_unstable_by_key(|&(start, end, pitch, _)| (pitch, start, end));
+    let mut kept: Vec<(u32, u32, u8, u8)> = Vec::with_capacity(placed.len());
+    for note in placed {
+        match kept.last_mut() {
+            Some(last) if last.2 == note.2 && last.0 == note.0 => {}
+            Some(last) if last.2 == note.2 && note.0 < last.1 => {
+                last.1 = note.0;
+                kept.push(note);
+            }
+            _ => kept.push(note),
+        }
+    }
+    let mut placed = kept;
     placed.sort_unstable();
     let mut parts: Vec<TakePart> = Vec::new();
     for (start, end, pitch, velocity) in placed {
@@ -246,14 +264,42 @@ impl<E: EngineControl> Session<E> {
                 "clipId":fresh_id().map_err(|err| file_error(err, ErrorCode::IoError))?,
                 "trackId":take.track_id,"patternId":pattern,"startTick":part.start_tick}}));
         }
-        let placed = [patterns.clone(), clips].concat();
-        let (journal, unplaced) = match self.commit_take(placed) {
-            Ok(warning) => (warning, None),
-            Err(err) if err.code == ErrorCode::InvalidArgument => {
-                (self.commit_take(patterns)?, Some(err.message))
-            }
-            Err(err) => return Err(err),
-        };
+        // One transaction holds at most 32 commands: up to ten patterns with their clips (160
+        // bars), so one undo takes a take of that length away. A longer take is committed in
+        // several such steps.
+        let mut journal = None;
+        let mut unplaced = None;
+        for (patterns, clips) in patterns.chunks(20).zip(clips.chunks(10)) {
+            let placed = [patterns, clips].concat();
+            let warning = match self.commit_take(placed) {
+                Ok(warning) => warning,
+                // The clips do not fit (another clip is in the way, or the project holds as
+                // many as it can): keep the notes as patterns without clips.
+                Err(err) => match self.commit_take(patterns.to_vec()) {
+                    Ok(warning) => {
+                        unplaced = Some(err.message);
+                        warning
+                    }
+                    Err(again) => {
+                        return Err(match &take.source {
+                            Some(path) => error(
+                                again.code,
+                                format!(
+                                    "{}; the take is kept in {}",
+                                    again.message,
+                                    path.display()
+                                ),
+                            ),
+                            None => again,
+                        });
+                    }
+                },
+            };
+            journal = journal.or(warning);
+        }
+        if let Some(path) = &take.source {
+            let _ = fs::remove_file(path);
+        }
         self.events.publish(
             self.revision,
             EventKind::RecordTake,

@@ -213,6 +213,12 @@ pub trait Backend {
     /// Route (or stop routing) an open MIDI input device to the track's MIDI input, which its
     /// instrument plays and, when armed, records.
     fn route_midi_input(&mut self, device: &str, track: &str, on: bool) -> BackendResult<()>;
+    /// Toggle the track's instrument hearing its live MIDI input. Off (the engine's default),
+    /// the engine records the input but keeps it from the instrument while clips play.
+    fn toggle_midi_monitor(&mut self, track: &str) -> BackendResult<()>;
+    /// Whether a restart would open the default audio input already (asked by
+    /// [`Backend::want_input`], or named by the configuration).
+    fn wants_input(&self) -> bool;
     /// Replace the engine with a fresh one on the same device: no tracks, master at 0 dB,
     /// unmuted, transport stopped at zero. Works when the old engine's audio cycle is stuck.
     fn restart(&mut self) -> BackendResult<()>;

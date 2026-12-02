@@ -1015,11 +1015,17 @@ session places each take as patterns on its track, starting on the 16th
 at or before the start: whole bars, at most 256 steps and 4,096 notes a
 pattern, so a longer take becomes consecutive patterns (a note crossing
 a cut ends there). Each pattern is named after the track and its first
-bar. pattern.create, pattern.setNotes and clip.place for the whole take
-commit as one undoable transaction. If the clips cannot be placed (one
-would overlap another clip on the track), the patterns are still made,
-without clips, so the notes are kept; the warning says so. record.take
-reports trackId, notes and placed; warnings carry kind "midi".
+bar. A pattern holds one note of a pitch at a time, so a note played
+again before it ended ends at the new one, and two at once are one.
+pattern.create, pattern.setNotes and clip.place commit as one undoable
+transaction for up to ten patterns (160 bars); a longer take commits in
+several. If the clips cannot be placed (one would overlap another clip
+on the track, or the project is full of clips), the patterns are still
+made, without clips, so the notes are kept; the warning says so. The
+adapter's file of the take (FinishedMidiTake::source, in the takes
+directory) is removed once the notes are committed, and kept and named
+in the warning if they could not be. record.take reports trackId, notes
+and placed; warnings carry kind "midi".
 
 At startup with the daemon writer lock held, the service runs xyn-take
 external salvage in the project root's dedicated takes directory.
