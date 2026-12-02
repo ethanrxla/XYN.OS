@@ -4,7 +4,7 @@
 
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::atomic::{AtomicUsize, Ordering},
@@ -147,7 +147,9 @@ impl Rig {
         let model = self.model();
         let mut tracks = BTreeMap::new();
         let mut master = None;
+        let devices: BTreeSet<String> = self.fake.borrow().midi_devices.iter().cloned().collect();
         for (id, track) in model["tracks"].as_object().unwrap() {
+            let instrument_track = track["kind"] == "instrument";
             let state = FakeTrack {
                 level: track["gainDb"].as_f64().unwrap() as f32,
                 muted: track["muted"].as_bool().unwrap_or(false),
@@ -158,8 +160,13 @@ impl Rig {
                     _ => false,
                 },
                 clips: Vec::new(),
-                instrument_track: track["kind"] == "instrument",
+                instrument_track,
                 instrument: None,
+                midi_from: if instrument_track && track["armed"].as_bool().unwrap() {
+                    devices.clone()
+                } else {
+                    BTreeSet::new()
+                },
             };
             match track["kind"].as_str().unwrap() {
                 "master" => master = Some(state),
@@ -1866,3 +1873,160 @@ fn a_bundle_with_a_saved_sound_reopens_and_plays_the_copy_inside_it() {
     .unwrap();
     assert_eq!(state["zones"][0]["asset"], json!(path));
 }
+
+/// A recording rig with one MIDI controller open, and an instrument track `KEYS` armed.
+fn midi_rig() -> Rig {
+    let mut rig = recording_rig();
+    rig.fake.borrow_mut().midi_devices = vec!["midiC1D0".into()];
+    rig.ok("track.create", instrument(KEYS));
+    rig.calls();
+    rig.ok("track.set", json!({"trackId": KEYS, "arm": true}));
+    rig
+}
+
+fn patterns_and_clips(rig: &mut Rig) -> (Value, Value) {
+    let model = rig.model();
+    (model["patterns"].clone(), model["clips"].clone())
+}
+
+#[test]
+fn a_midi_take_becomes_a_pattern_on_its_instrument_track() {
+    let mut rig = midi_rig();
+    // Arming routed the controller to the track, and opened no microphone.
+    assert_eq!(
+        rig.calls(),
+        [
+            format!("arm xyn-{KEYS}"),
+            format!("route_midi midiC1D0 xyn-{KEYS} true")
+        ]
+    );
+    assert!(!rig.fake.borrow().capture);
+    // Two notes of half a second (960 ticks at 120 BPM), from beat 2.
+    rig.fake.borrow_mut().played = vec![(0, 24_000, 60, 100), (24_000, 24_000, 64, 90)];
+    rig.ok("transport.seek", json!({"tick": 960}));
+    assert_eq!(rig.ok("transport.record", json!({}))["mode"], "recording");
+    let state = rig.ok("transport.stop", json!({}));
+    assert!(state.get("takeWarnings").is_none(), "{state}");
+
+    let (patterns, clips) = patterns_and_clips(&mut rig);
+    let patterns = patterns.as_object().unwrap();
+    assert_eq!(patterns.len(), 1, "{patterns:?}");
+    let (pattern_id, pattern) = patterns.iter().next().unwrap();
+    assert_eq!(pattern["name"], "Keys take, bar 1");
+    let notes: Vec<_> = pattern["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            (
+                n["startTick"].clone(),
+                n["lengthTicks"].clone(),
+                n["pitch"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            (0.into(), 960.into(), 60.into()),
+            (960.into(), 960.into(), 64.into())
+        ]
+    );
+    let clips = clips.as_object().unwrap();
+    assert_eq!(clips.len(), 1);
+    let clip = clips.values().next().unwrap();
+    assert_eq!(
+        (
+            clip["trackId"].as_str(),
+            clip["patternId"].as_str(),
+            clip["startTick"].as_u64()
+        ),
+        (Some(KEYS), Some(pattern_id.as_str()), Some(960))
+    );
+    // The engine plays the pattern clip, not its own take (`agrees` checked the clip list),
+    // and the take file is gone: the notes live in the project.
+    let midi = rig.fake.borrow().session_dir.clone().unwrap().join("midi");
+    assert_eq!(std::fs::read_dir(midi).unwrap().count(), 0);
+
+    // One undo takes the take away.
+    rig.ok("project.undo", json!({}));
+    let (patterns, clips) = patterns_and_clips(&mut rig);
+    assert!(patterns.as_object().unwrap().is_empty() && clips.as_object().unwrap().is_empty());
+
+    // Disarming stops routing the controller to the track.
+    rig.ok("project.redo", json!({}));
+    rig.calls();
+    rig.ok("track.set", json!({"trackId": KEYS, "arm": false}));
+    assert!(
+        rig.calls()
+            .contains(&format!("route_midi midiC1D0 xyn-{KEYS} false"))
+    );
+}
+
+#[test]
+fn a_midi_take_over_another_clip_is_kept_as_a_pattern() {
+    let mut rig = midi_rig();
+    rig.ok(
+        "pattern.create",
+        json!({"patternId": BEAT, "name": "Beat", "lengthSteps": 16}),
+    );
+    rig.ok(
+        "clip.place",
+        json!({"clipId": BEAT_CLIP, "trackId": KEYS, "patternId": BEAT, "startTick": 0}),
+    );
+    rig.fake.borrow_mut().played = vec![(0, 4_800, 62, 80)];
+    rig.ok("transport.record", json!({}));
+    let state = rig.ok("transport.stop", json!({}));
+    let warnings = state["takeWarnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{state}");
+    assert_eq!(warnings[0]["trackId"], KEYS);
+    let reason = warnings[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("not on the track"), "{reason}");
+    let (patterns, clips) = patterns_and_clips(&mut rig);
+    assert_eq!(patterns.as_object().unwrap().len(), 2, "the notes are kept");
+    assert_eq!(
+        clips.as_object().unwrap().len(),
+        1,
+        "the beat stays as it was"
+    );
+}
+
+#[test]
+fn an_armed_instrument_track_without_a_midi_input_is_refused() {
+    let mut rig = recording_rig();
+    rig.ok("track.create", instrument(KEYS));
+    rig.ok("track.set", json!({"trackId": KEYS, "arm": true}));
+    let err = rig.refused("transport.record", json!({}));
+    assert_eq!(err.code, ErrorCode::Unsupported);
+    assert!(err.message.contains("no MIDI input"), "{}", err.message);
+}
+
+#[test]
+fn a_long_midi_take_is_cut_into_patterns_of_sixteen_bars() {
+    let mut rig = midi_rig();
+    // One note at the start, one 20 bars in (2 s a bar at 120 BPM).
+    let bar = 96_000;
+    rig.fake.borrow_mut().played = vec![(0, 4_800, 60, 100), (20 * bar, 4_800, 67, 100)];
+    rig.ok("transport.record", json!({}));
+    let state = rig.ok("transport.stop", json!({}));
+    assert!(state.get("takeWarnings").is_none(), "{state}");
+    let (patterns, clips) = patterns_and_clips(&mut rig);
+    let mut starts: Vec<u64> = clips
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|clip| clip["startTick"].as_u64().unwrap())
+        .collect();
+    starts.sort_unstable();
+    assert_eq!(starts, [0, 16 * 3_840]);
+    let mut names: Vec<&str> = patterns
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|pattern| pattern["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Keys take, bar 1", "Keys take, bar 17"]);
+}
+
+const BEAT_CLIP: &str = "00000000-0000-4000-8000-0000000000bc";

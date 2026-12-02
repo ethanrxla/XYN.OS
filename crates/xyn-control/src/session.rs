@@ -5,7 +5,7 @@ mod meters;
 pub use meters::MeterTrack;
 mod plugins;
 mod recording;
-pub use recording::{FinishedTake, WaveEncoding};
+pub use recording::{FinishedMidiTake, FinishedTake, RecordedNote, WaveEncoding};
 mod render;
 
 use std::collections::VecDeque;
@@ -155,6 +155,12 @@ pub trait EngineControl {
     /// Return closed files from the recording that just stopped. Hand off
     /// trusted frame counts and capture geometry from the recording operation.
     fn recording_finished(&mut self) -> Vec<FinishedTake> {
+        Vec::new()
+    }
+
+    /// Return the MIDI takes from the recording that just stopped: the notes played on each
+    /// armed instrument track. The session turns each into a pattern placed where it started.
+    fn midi_recording_finished(&mut self) -> Vec<FinishedMidiTake> {
         Vec::new()
     }
 
