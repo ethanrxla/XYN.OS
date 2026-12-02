@@ -16,10 +16,12 @@ pub const MASTER_OUTPUT: &str = "hw:out";
 pub struct DeviceConfig {
     pub device: String,
     /// Capture PCM, the source recordings come from. Maolan 0.4.29's ALSA backend always opens
-    /// capture. `None` (the default) captures from `device` and, if that has no capture side
-    /// (an HDMI output, a VM without a microphone), falls back to ALSA's silent `null` PCM, so
-    /// playback still starts and recording is refused with the reason. `Some("null")` never
-    /// opens a capture device; any other name must open, or the engine does not start.
+    /// capture. `None` (the default) starts on ALSA's silent `null` PCM, so no microphone is
+    /// opened until the user asks for one ([`Backend::want_input`], on the first armed or
+    /// monitored track); then the engine restarts capturing from `device`, or, if that has no
+    /// capture side (an HDMI output, a VM without a microphone), stays silent and recording is
+    /// refused with the reason. `Some("null")` never opens a capture device; any other name is
+    /// the user's explicit choice, opened at start, and must open or the engine does not start.
     pub input_device: Option<String>,
     pub sample_rate_hz: u32,
     pub period_frames: usize,
@@ -166,6 +168,10 @@ pub trait Backend {
     fn seek(&mut self, sample: u64) -> BackendResult<()>;
     fn set_tempo(&mut self, bpm: f64) -> BackendResult<()>;
     fn track_names(&mut self) -> BackendResult<Vec<String>>;
+    /// Whether the next [`Backend::restart`] should capture from the default input (`on`) or
+    /// stay on the silent one. Returns whether that changes what a restart opens: `false` when
+    /// it was already asked, or when the configuration names the input itself.
+    fn want_input(&mut self, on: bool) -> bool;
     /// Replace the engine with a fresh one on the same device: no tracks, master at 0 dB,
     /// unmuted, transport stopped at zero. Works when the old engine's audio cycle is stuck.
     fn restart(&mut self) -> BackendResult<()>;

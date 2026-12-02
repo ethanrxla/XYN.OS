@@ -156,7 +156,25 @@ impl<B: Backend> Adapter<B> {
     /// Move the engine to `target`; on a refusal, move it back. O(tracks + clips) requests in
     /// the worst case, each one confirmed before the next.
     fn move_to(&mut self, target: &Mirror) -> Result<(), Error> {
+        if self.transport.mode == TransportMode::Recording {
+            // Maolan writes a take only at the stop, to its track: a track that goes first
+            // takes its take with it.
+            let recording_goes = self.live.mirror.tracks.iter().any(|(id, track)| {
+                track.armed && !target.tracks.get(id).is_some_and(|wanted| wanted.armed)
+            });
+            if recording_goes {
+                return Err(error(
+                    ErrorCode::Busy,
+                    "a track that is recording would be removed or disarmed, and its take lost; \
+                     stop recording first",
+                ));
+            }
+        }
         let before = self.live.mirror.clone();
+        if let Err(err) = self.open_input_for(target) {
+            self.recover(&err, &before)?;
+            return Err(engine_error(&err));
+        }
         match self.reconcile(target) {
             Ok(()) => Ok(()),
             Err(err) if err.leaves_state_unknown() => {
@@ -374,8 +392,42 @@ impl<B: Backend> Adapter<B> {
         Ok(())
     }
 
-    /// Start over on a fresh engine after the state became unknown.
+    /// No microphone opens until the user asks for one (AGENTS.md: no implicit capture). The
+    /// first track armed or set to hear its input asks: Maolan opens its capture device only
+    /// when it opens the audio device, so a fresh engine takes over on the input, holding
+    /// what the old one held, and keeps playing if it was. Once asked, the input stays open
+    /// (or refused) until `engine.restart`, so arming never restarts the engine again.
+    fn open_input_for(&mut self, target: &Mirror) -> Result<(), BackendError> {
+        let asks = target
+            .tracks
+            .values()
+            .any(|track| track.armed || track.hears_input());
+        if !asks || self.backend.device().capture || !self.backend.want_input(true) {
+            return Ok(());
+        }
+        tracing::info!("a track asked for the audio input; opening it on a fresh engine");
+        let held = self.live.mirror.clone();
+        let rolling = self.transport.mode == TransportMode::Playing;
+        let sample = if rolling {
+            Some(self.backend.stop()?)
+        } else {
+            None
+        };
+        self.rebuild(&held, sample)?;
+        if rolling {
+            self.backend.play()?;
+            self.transport.mode = TransportMode::Playing;
+        }
+        if !self.backend.device().capture {
+            tracing::warn!("the audio input did not open; recording is refused");
+        }
+        Ok(())
+    }
+
+    /// Start over on a fresh engine after the state became unknown. The input closes until a
+    /// track asks for it again.
     fn restart(&mut self) -> Result<(), Error> {
+        self.backend.want_input(false);
         self.backend.restart().map_err(|err| self.fail(&err))?;
         self.live = Live::fresh();
         // A fresh engine starts at its initial tempo, stopped at zero, like a new adapter.
@@ -481,11 +533,16 @@ impl<B: Backend> EngineControl for Adapter<B> {
             TransportCommand::Record if recording => Ok(()),
             TransportCommand::Record => {
                 if !self.backend.device().capture {
+                    let armed = self.live.mirror.tracks.values().any(|track| track.armed);
                     return Err(error(
                         ErrorCode::Unsupported,
-                        "no audio input is open, so there is nothing to record: the engine \
-                         started on the silent input. Connect an input and run engine.restart, \
-                         or start xynd-maolan with --input-device",
+                        if armed {
+                            "no audio input is open, so there is nothing to record: the device's \
+                             input did not open (the engine log says why). Connect an input and \
+                             run engine.restart, or start xynd-maolan with --input-device"
+                        } else {
+                            "no audio input is open yet: arm a track to record, which opens it"
+                        },
                     ));
                 }
                 let rolling = self.transport.mode == TransportMode::Playing;
@@ -526,6 +583,17 @@ impl<B: Backend> EngineControl for Adapter<B> {
             Err(err) if err.leaves_state_unknown() => {
                 let held = self.live.mirror.clone();
                 self.recover(&err, &held)?;
+                // Maolan holds takes in memory until it writes them at the stop, and the
+                // engine that held them is gone.
+                if command == TransportCommand::Stop && recording {
+                    return Err(error(
+                        ErrorCode::RtBusy,
+                        format!(
+                            "Maolan: {err}. The engine stopped answering as the recording \
+                             stopped, so this take is lost; a fresh engine took over, stopped"
+                        ),
+                    ));
+                }
                 // The fresh engine is stopped, which is what a stop asked for.
                 if command == TransportCommand::Stop {
                     Ok(self.transport)
@@ -563,8 +631,10 @@ impl<B: Backend> EngineControl for Adapter<B> {
 
 /// Move `file` into `dir` under its own name, never over another file (a number goes before
 /// the extension instead). A rename, or a copy and a removal across file systems.
+/// The path returned is canonical, as the session compares it with its canonical store root.
 fn publish_take(file: &Path, dir: &Path) -> io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
+    let dir = &dir.canonicalize()?;
     let name = file
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a take path without a name"))?;

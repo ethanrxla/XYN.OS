@@ -87,6 +87,8 @@ pub struct MaolanBackend {
     config: DeviceConfig,
     session_dir: PathBuf,
     device: DeviceInfo,
+    /// Capture from the default input at the next prepare ([`Backend::want_input`]).
+    input_wanted: bool,
     counters: Arc<Counters>,
 }
 
@@ -131,6 +133,7 @@ impl MaolanBackend {
                 output_channels: 0,
                 capture: false,
             },
+            input_wanted: false,
             counters,
         };
         backend.prepare_patiently()?;
@@ -157,12 +160,17 @@ impl MaolanBackend {
         }
     }
 
-    /// Session path, device, clip playback on. With the default capture (`input_device` unset),
-    /// a device whose capture side refuses to open is opened again on a fresh engine with the
-    /// silent input: playback works, recording is refused. If that fails too, the output is the
-    /// problem and the error is the first one.
+    /// Session path, device, clip playback on. With the default input (`input_device` unset),
+    /// the engine captures nothing until the user asked for an input; then a device whose
+    /// capture side refuses to open is opened again on a fresh engine with the silent input:
+    /// playback works, recording is refused. If that fails too, the output is the problem and
+    /// the error is the first one.
     fn prepare(&mut self) -> BackendResult<()> {
-        let input = self.config.input_device.clone();
+        let input = match &self.config.input_device {
+            Some(name) => Some(name.clone()),
+            None if self.input_wanted => None,
+            None => Some(SILENT_INPUT.to_owned()),
+        };
         match self.prepare_with(input.clone()) {
             Err(BackendError::Rejected(why)) if input.is_none() => {
                 self.reconnect();
@@ -171,7 +179,7 @@ impl MaolanBackend {
                         tracing::warn!(
                             device = %self.config.device,
                             %why,
-                            "no audio input opened; recording is off until the engine restarts"
+                            "the audio input did not open; recording is refused until engine.restart"
                         );
                         Ok(())
                     }
@@ -658,6 +666,14 @@ impl Backend for MaolanBackend {
             QueryReply::TrackList(names) => Some(names),
             _ => None,
         })
+    }
+
+    fn want_input(&mut self, on: bool) -> bool {
+        if self.config.input_device.is_some() || self.input_wanted == on {
+            return false;
+        }
+        self.input_wanted = on;
+        true
     }
 
     fn restart(&mut self) -> BackendResult<()> {

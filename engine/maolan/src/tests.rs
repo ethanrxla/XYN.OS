@@ -73,7 +73,11 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let root = scratch();
+        Self::at(scratch())
+    }
+
+    /// A rig whose project store lives at `root`, which may be a symbolic link.
+    fn at(root: PathBuf) -> Self {
         let fake: Shared = Rc::new(RefCell::new(Fake::default()));
         let session = Session::new(Adapter::new(fake.clone(), &root))
             .with_project_store(RootedProjectStore::new(&root).unwrap());
@@ -703,7 +707,7 @@ fn a_take_the_engine_failed_to_write_is_not_placed() {
 #[test]
 fn recording_without_an_input_is_refused_with_the_reason() {
     let mut rig = recording_rig();
-    rig.fake.borrow_mut().capture = false;
+    rig.fake.borrow_mut().input_available = false;
     rig.ok("track.create", create(A));
     rig.ok("track.set", json!({"trackId": A, "arm": true}));
     rig.calls();
@@ -733,7 +737,17 @@ fn input_monitor_plays_the_input_always_never_or_while_armed() {
     rig.ok("track.create", create(A));
     rig.calls();
     rig.ok("track.set", json!({"trackId": A, "inputMonitor": "on"}));
-    assert_eq!(rig.calls(), [format!("monitor xyn-{A}")]);
+    // Hearing the input asks for it: a fresh engine opens it, holding the track.
+    assert_eq!(
+        rig.calls(),
+        [
+            "restart".to_owned(),
+            format!("add_track xyn-{A}"),
+            format!("route xyn-{A}"),
+            format!("monitor xyn-{A}")
+        ]
+    );
+    assert!(rig.fake.borrow().capture);
     // Auto: heard while armed only. `agrees` checks the engine after each step.
     rig.ok("track.set", json!({"trackId": A, "inputMonitor": "auto"}));
     assert_eq!(rig.calls(), [format!("monitor xyn-{A}")]);
@@ -1072,4 +1086,124 @@ fn master_pan_is_refused_even_centred() {
     );
     assert_eq!(err.code, ErrorCode::Unsupported, "{err:?}");
     assert!(rig.calls().is_empty());
+}
+
+#[test]
+fn no_input_opens_until_a_track_is_armed() {
+    let mut rig = recording_rig();
+    rig.ok("track.create", create(A));
+    rig.ok("track.create", create(B));
+    rig.ok("transport.play", json!({}));
+    assert!(!rig.fake.borrow().capture, "no microphone at start");
+    let err = rig.refused("transport.record", json!({}));
+    assert!(err.message.contains("arm a track"), "{}", err.message);
+    rig.calls();
+
+    // Arming while playing: a fresh engine opens the input and keeps playing.
+    let restarts = rig.fake.borrow().restarts;
+    rig.ok("track.set", json!({"trackId": A, "arm": true}));
+    let calls = rig.calls();
+    assert_eq!(calls[..2], ["stop".to_owned(), "restart".to_owned()]);
+    assert_eq!(calls.last().unwrap(), &format!("arm xyn-{A}"), "{calls:?}");
+    assert!(calls.contains(&"play".to_owned()), "{calls:?}");
+    assert!(rig.fake.borrow().capture && rig.fake.borrow().playing);
+    assert_eq!(rig.model()["transport"]["mode"], "playing");
+
+    // Arming another track, or again, does not restart the engine.
+    rig.ok("track.set", json!({"trackId": B, "arm": true}));
+    rig.ok("track.set", json!({"trackId": A, "arm": false}));
+    rig.ok("track.set", json!({"trackId": A, "arm": true}));
+    assert_eq!(rig.fake.borrow().restarts, restarts + 1);
+    rig.ok("transport.record", json!({}));
+    rig.ok("transport.stop", json!({}));
+    assert_eq!(audio_clips(&mut rig).len(), 2);
+
+    // engine.restart closes the input until a track asks again: the armed tracks do.
+    rig.ok("engine.restart", json!({}));
+    assert!(rig.fake.borrow().capture);
+    rig.ok("track.set", json!({"trackId": A, "arm": false}));
+    rig.ok("track.set", json!({"trackId": B, "arm": false}));
+    rig.ok("engine.restart", json!({}));
+    assert!(!rig.fake.borrow().capture);
+}
+
+#[test]
+fn an_input_that_refuses_is_not_tried_again_on_every_arm() {
+    let mut rig = recording_rig();
+    rig.fake.borrow_mut().input_available = false;
+    rig.ok("track.create", create(A));
+    rig.ok("track.set", json!({"trackId": A, "arm": true}));
+    rig.ok("track.set", json!({"trackId": A, "arm": false}));
+    rig.ok("track.set", json!({"trackId": A, "arm": true}));
+    assert_eq!(rig.fake.borrow().restarts, 1);
+    let err = rig.refused("transport.record", json!({}));
+    assert!(err.message.contains("did not open"), "{}", err.message);
+}
+
+#[test]
+fn a_stall_as_the_recording_stops_says_the_take_is_lost() {
+    let mut rig = recording_rig();
+    rig.ok("track.create", create(A));
+    rig.ok("track.set", json!({"trackId": A, "arm": true}));
+    rig.ok("transport.record", json!({}));
+    rig.fake
+        .borrow_mut()
+        .fail_on("stop recording", BackendError::Stalled { sample: 0 });
+    let err = rig.refused("transport.stop", json!({}));
+    assert_eq!(err.code, ErrorCode::RtBusy);
+    assert!(err.message.contains("take is lost"), "{}", err.message);
+    assert!(audio_clips(&mut rig).is_empty());
+    // A fresh engine holds the project, stopped, and records again.
+    assert_eq!(rig.ok("transport.record", json!({}))["mode"], "recording");
+    rig.ok("transport.stop", json!({}));
+    assert_eq!(audio_clips(&mut rig).len(), 1);
+}
+
+#[test]
+fn a_recording_track_cannot_go_before_the_stop() {
+    let mut rig = recording_rig();
+    rig.ok("track.create", create(A));
+    rig.ok("track.create", create(B));
+    rig.ok("track.set", json!({"trackId": A, "arm": true}));
+    rig.ok("transport.record", json!({}));
+    for (command, args) in [
+        ("project.new", json!({})),
+        ("track.remove", json!({"trackId": A})),
+        ("track.set", json!({"trackId": A, "arm": false})),
+    ] {
+        let err = rig.refused(command, args);
+        assert_eq!(err.code, ErrorCode::Busy, "{command}");
+        assert!(err.message.contains("stop recording"), "{}", err.message);
+    }
+    // Other edits go ahead while recording.
+    rig.ok("track.set", json!({"trackId": B, "gainDb": -6.0}));
+    rig.ok("transport.stop", json!({}));
+    assert_eq!(audio_clips(&mut rig).len(), 1);
+    rig.ok("project.new", json!({}));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_take_reaches_a_project_store_behind_a_symbolic_link() {
+    // A link above the store (as /home on some systems), not the store itself, which the
+    // store refuses to follow.
+    let real = scratch();
+    std::fs::create_dir(real.join("projects")).unwrap();
+    let link = scratch().join("home");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let real = real.join("projects");
+    let mut rig = Rig::at(link.join("projects"));
+    rig.fake.borrow_mut().session_dir = Some(scratch());
+    rig.ok("track.create", create(A));
+    rig.ok("track.set", json!({"trackId": A, "arm": true}));
+    rig.ok("transport.record", json!({}));
+    rig.ok("transport.stop", json!({}));
+    let clips = audio_clips(&mut rig);
+    assert_eq!(clips.len(), 1, "the session imported the take");
+    assert_eq!(
+        std::fs::read_dir(real.join(crate::adapter::TAKES_DIR))
+            .unwrap()
+            .count(),
+        1
+    );
 }

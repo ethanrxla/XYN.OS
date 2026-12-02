@@ -47,11 +47,15 @@ it cannot decode and then plays silence. Only regular files are read (a FIFO at 
 refused, not waited on). Hashes are cached per file identity, so undo and redo cost one `stat`
 per source.
 
-Maolan's ALSA backend always opens a capture device. Unless `--input-device` names one,
-`xynd-maolan` captures from the output device's own capture side (PipeWire's default source on
-XynOS); if that refuses to open (an HDMI output, a machine without a microphone), the engine
-starts again on ALSA's silent `null` PCM, playback works, and `transport.record` is refused with
-the reason. `--input-device null` never opens a capture device. Maolan takes its clock from the
+Maolan's ALSA backend always opens a capture device, so unless `--input-device` names one,
+`xynd-maolan` starts on ALSA's silent `null` PCM: no microphone is open (AGENTS.md: no implicit
+capture). The first track that is armed or set to hear its input asks for the input: a fresh
+engine takes over capturing from the output device's own capture side (PipeWire's default source
+on XynOS), holding the project and still playing if it was. If that refuses to open (an HDMI
+output, a machine without a microphone), the engine stays on the silent input, playback works,
+and `transport.record` is refused with the reason. Once asked, the input stays open (or refused)
+until `engine.restart`, so later arms do not restart the engine. `--input-device NAME` is opened
+at start; `--input-device null` never opens a capture device. Maolan takes its clock from the
 capture PCM, so the backend first asks the playback device for the requested rate and refuses to
 start if it would play at another one.
 
@@ -67,7 +71,10 @@ again, moves the file to `takes/` under the project store root (never over anoth
 it to the session through `EngineControl::recording_finished`. The session checks the file with
 `xyn-take`, builds its waveform, and commits `asset.register` and `audioClip.place` as one
 transaction, so one undo removes the take; the file stays. Record-enable goes off at the stop, so
-the next play only plays. A take Maolan fails to write is logged and lost.
+the next play only plays. A take Maolan fails to write is logged and lost, and so is one whose
+stop the engine never answers (the reply says so). While recording, an edit or a project change
+that would remove or disarm a recording track is refused (`BUSY`, stop first), and takes are
+handed over under the canonical store path, as the session compares them with it.
 
 ## How it works
 
@@ -106,7 +113,7 @@ The control service with this engine, on `$XDG_RUNTIME_DIR/xyn/control.sock`, pr
 `~/XynOS/Projects`, Maolan's own files in `$XDG_STATE_HOME/xyn/maolan`:
 
 ```sh
-xynd-maolan --device pipewire          # default; also --input-device (default null), --rate,
+xynd-maolan --device pipewire          # default; also --input-device (default: none until armed), --rate,
                                        # --period, --periods, --projects, --engine-dir
 ```
 

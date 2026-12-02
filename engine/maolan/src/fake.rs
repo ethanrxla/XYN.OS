@@ -35,8 +35,11 @@ pub(crate) struct Fake {
     /// Fail the first call whose log line starts with the prefix, without effect.
     pub(crate) fail: Vec<(String, BackendError)>,
     pub(crate) rate: u32,
-    /// Whether a real input is open (`DeviceInfo::capture`).
+    /// Whether a real input is open (`DeviceInfo::capture`): only after a restart that wanted one.
     pub(crate) capture: bool,
+    pub(crate) input_wanted: bool,
+    /// Whether the device has an input that opens.
+    pub(crate) input_available: bool,
     pub(crate) record_enabled: bool,
     /// Where takes are written, as Maolan's session directory.
     pub(crate) session_dir: Option<PathBuf>,
@@ -60,7 +63,9 @@ impl Default for Fake {
             calls: Vec::new(),
             fail: Vec::new(),
             rate: 48_000,
-            capture: true,
+            capture: false,
+            input_wanted: false,
+            input_available: true,
             record_enabled: false,
             session_dir: None,
             take_frames: 4_800,
@@ -161,6 +166,9 @@ impl Backend for Shared {
     }
     fn track_names(&mut self) -> BackendResult<Vec<String>> {
         self.borrow_mut().track_names()
+    }
+    fn want_input(&mut self, on: bool) -> bool {
+        self.borrow_mut().want_input(on)
     }
     fn restart(&mut self) -> BackendResult<()> {
         self.borrow_mut().restart()
@@ -345,7 +353,14 @@ impl Backend for Fake {
         self.position = 0;
         self.tempo = 120.0;
         self.restarts += 1;
+        self.capture = self.input_wanted && self.input_available;
         Ok(())
+    }
+
+    fn want_input(&mut self, on: bool) -> bool {
+        let changed = self.input_wanted != on;
+        self.input_wanted = on;
+        changed
     }
 }
 

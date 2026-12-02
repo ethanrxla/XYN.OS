@@ -13,9 +13,10 @@ use xyn_engine_maolan::{Backend, DeviceConfig, MaolanEngine};
 const USAGE: &str = "usage: xynd-maolan [--projects ABSOLUTE-DIR] [--engine-dir ABSOLUTE-DIR] \
                      [--device ALSA-PCM] [--input-device ALSA-PCM] [--rate HZ] \
                      [--period FRAMES] [--periods N]\n\
-                     --input-device: where recordings come from. Unset, the output device's \
-                     own capture side, or silence (recording refused) if it has none; `null` \
-                     never opens a capture device";
+                     --input-device: where recordings come from, opened at start. Unset, \
+                     nothing is captured until a track is armed or hears its input; then the \
+                     output device's own capture side, or silence (recording refused) if it \
+                     has none. `null` never opens a capture device";
 
 fn usage(message: impl Into<String>) -> DaemonError {
     DaemonError::Config(message.into())
