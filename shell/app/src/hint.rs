@@ -1,16 +1,17 @@
 //! The hint line in Iced: the sunk display in the menu row that names what the pointer is over, its value and its
 //! shortcut (`xyn_shell_core::hint`), and the pieces a part of the window uses to take part.
 //!
-//! - A widget: wrap it in [`hinted`] with its [`Over`]; the hint line names it while the pointer is on it.
-//! - A canvas: keep the last [`Over`] in the canvas's state, and when what is under the pointer changes publish
+//! - The frame (`xyn_shell_core::chrome`): each key or display it draws gives a place and an [`Over::Bar`](xyn_shell_core::hint::Over::Bar), and its
+//!   presses canvas publishes the change as the pointer moves (`Framed` in `main.rs`).
+//! - A canvas: keep the last [`Over`](xyn_shell_core::hint::Over) in the canvas's state, and when what is under the pointer changes publish
 //!   `Message::Hover(new)`, or `Message::Unhover(old)` when it is on nothing any more (see `Strips` and
 //!   `Playlist` in `main.rs`).
 //! - A key: the shell turns every key press into a [`Chord`] ([`chord`]) and asks the keymap what it does, so a
 //!   new action is a keymap target id handled in `Shell::act`, never a key written in code.
 
-use iced::widget::{container, mouse_area, row, space, text};
+use iced::widget::{container, row, space, text};
 use iced::{Background, Border, Element, Length, alignment, keyboard};
-use xyn_shell_core::hint::{Line, Over};
+use xyn_shell_core::hint::Line;
 use xyn_shell_core::keys::{Chord, Key};
 use xyn_shell_core::paint::{Design, Face};
 
@@ -18,14 +19,6 @@ use crate::{Message, colour, face};
 
 /// The hint line's least width, from the mockup (`design/preview/layout.html`, `#hint`).
 pub const LEAST: f32 = 430.0;
-
-/// A widget the hint line names while the pointer is on it.
-pub fn hinted<'a>(content: impl Into<Element<'a, Message>>, over: Over) -> Element<'a, Message> {
-    mouse_area(content)
-        .on_enter(Message::Hover(over))
-        .on_exit(Message::Unhover(over))
-        .into()
-}
 
 /// The sunk display: the hint for what the pointer is over, or, over nothing, the session's last word (what it
 /// refused, or what a control with no engine call did), as docs/design/08-tracks.md has the hint line say why.

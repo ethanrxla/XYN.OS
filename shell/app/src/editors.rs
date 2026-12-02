@@ -83,7 +83,11 @@ impl canvas::Program<Message> for Rack<'_> {
             Event::Mouse(mouse::Event::CursorLeft) => hover(&mut state.over, None),
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let at = cursor.position_in(bounds)?;
-                let message = match shell.rack.spot(view, at.x, at.y)? {
+                // The rack is a window over the playlist: a press on no control of it stops here.
+                let Some(spot) = shell.rack.spot(view, at.x, at.y) else {
+                    return Some(canvas::Action::capture());
+                };
+                let message = match spot {
                     rack::Spot::Light(index) => Message::Mute(index),
                     rack::Spot::Pan(_) => Message::Told("Pan has no engine call yet"),
                     rack::Spot::Swing => Message::Told("Swing has no engine call yet"),
@@ -97,6 +101,11 @@ impl canvas::Program<Message> for Rack<'_> {
                     rack::Spot::Add => Message::AddTrack,
                 };
                 Some(canvas::Action::publish(message).and_capture())
+            }
+            // Nor do its other buttons' presses reach the playlist under it.
+            Event::Mouse(mouse::Event::ButtonPressed(_)) => {
+                cursor.position_in(bounds)?;
+                Some(canvas::Action::capture())
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
                 if state.knob.is_some() =>

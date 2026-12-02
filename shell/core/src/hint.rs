@@ -429,7 +429,7 @@ mod rack_and_roll {
 
     #[test]
     fn a_step_says_whose_it_is_and_whether_it_is_lit() {
-        let mixer = Mixer::demo();
+        let mixer = Mixer::demo_without_clips();
         let arrangement = Arrangement::of(&mixer);
         let transport = Transport::of(mixer.project());
         let rack = Rack::of(&mixer, None);
@@ -460,7 +460,7 @@ mod tests {
     use crate::keys::Keys;
 
     fn with<T>(act: impl FnOnce(Now<'_>) -> T) -> T {
-        let mixer = Mixer::demo();
+        let mixer = Mixer::demo_without_clips();
         let arrangement = Arrangement::of(&mixer);
         let transport = Transport::of(mixer.project());
         let rack = Rack::of(&mixer, None);
