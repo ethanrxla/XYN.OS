@@ -10,7 +10,7 @@ use crate::hint::Button;
 use crate::mixer::{Kind, Mixer, db_to_fader};
 use crate::paint::{Anchor, Colour, Design, Face, Rect, Shape, Sheet};
 use crate::playlist::{Arrangement, fit};
-use crate::rack::Pane;
+use crate::windows::{self, Window, Windows};
 
 /// The page the mockup is drawn on.
 pub const WIDTH: f32 = 1920.0;
@@ -24,12 +24,8 @@ pub const MIXER: Rect = Rect::new(1088.0, 662.0, 818.0, 392.0);
 pub const STRIPS: Rect = Rect::new(1089.0, 691.0, 620.0, 362.0);
 /// The selected track's panel, right of the strips.
 pub const PANEL: Rect = Rect::new(1709.0, 691.0, 196.0, 362.0);
-/// The piano roll, in the playlist's window above the mixer's.
-pub const ROLL: Rect = Rect::new(377.0, 97.0, 1538.0, 560.0);
 /// The hint line's sunk display in the menu row.
 pub const HINT: Rect = Rect::new(438.1, 2.5, 433.3, 18.0);
-/// The channel rack's floating window, over the playlist (`design/preview/layout.html`, `#rack`).
-pub const RACK: Rect = Rect::new(516.0, 748.0, 553.0, 306.0);
 
 /// What a press on the frame does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,8 +34,10 @@ pub enum Press {
     Stop,
     Record,
     RestartEngine,
-    /// Shows the playlist, the channel rack over it, or the piano roll in its place.
-    Pane(Pane),
+    /// Opens a window, brings it forward, or closes it, as its F key does.
+    Show(Window),
+    /// Shows or hides the browser.
+    Browser,
     /// A part with no engine call or no window behind it yet: the bar says so.
     Tell(&'static str),
     /// Opens the Settings window on its Audio tab.
@@ -54,24 +52,42 @@ pub struct Facts<'a> {
     pub playing: bool,
     pub recording: bool,
     pub bpm: f64,
-    /// What the playlist's window shows.
-    pub pane: Pane,
+    /// Which windows are open, and where.
+    pub windows: &'a Windows,
 }
 
-/// The frame as shapes: `under` the playlist and the strips, `over` the playlist (the mixer window), and the places
-/// a press does something.
+/// One open window's frame: `back` under its content (the frame and title bar, and for the playlist its picker,
+/// for the mixer its panel), `front` over it (the title bar's buttons and the resize corner), and its presses and
+/// hints. Everything is where the window is now.
+#[derive(Debug, Default)]
+pub struct Frame {
+    pub window: Option<Window>,
+    pub rect: Rect,
+    pub back: Vec<Shape>,
+    pub front: Vec<Shape>,
+    pub spots: Vec<(Rect, Press)>,
+    pub hints: Vec<(Rect, Button)>,
+}
+
+/// The frame as shapes: `under` everything (the toolbar, the browser, the status bar), each open window's frame
+/// back to front, and the places a press does something.
 #[derive(Debug, Default)]
 pub struct Chrome {
     pub under: Vec<Shape>,
-    pub over: Vec<Shape>,
+    pub windows: Vec<Frame>,
     pub spots: Vec<(Rect, Press)>,
     /// The places the hint line names, as the top bars' keys and displays.
     pub hints: Vec<(Rect, Button)>,
 }
 
 impl Chrome {
+    /// What a press at a point does: the front-most window there keeps it, even where it has nothing to press.
     pub fn press(&self, x: f32, y: f32) -> Option<Press> {
-        self.spots
+        let spots = match self.windows.iter().rev().find(|w| w.rect.holds(x, y)) {
+            Some(window) => &window.spots,
+            None => &self.spots,
+        };
+        spots
             .iter()
             .rev()
             .find(|(rect, _)| rect.holds(x, y))
@@ -80,11 +96,34 @@ impl Chrome {
 
     /// The key or display of the frame at a point, for the hint line.
     pub fn over(&self, x: f32, y: f32) -> Option<Button> {
-        self.hints
+        let hints = match self.windows.iter().rev().find(|w| w.rect.holds(x, y)) {
+            Some(window) => &window.hints,
+            None => &self.hints,
+        };
+        hints
             .iter()
             .rev()
             .find(|(rect, _)| rect.holds(x, y))
             .map(|&(_, button)| button)
+    }
+
+    /// The frame of an open window.
+    pub fn frame(&self, window: Window) -> Option<&Frame> {
+        self.windows.iter().find(|f| f.window == Some(window))
+    }
+}
+
+/// Where a window's canvas goes inside it: under the title bar, and for the playlist right of its picker. The
+/// channel rack's and the piano roll's canvases are the whole window, since their own bars are their title bars.
+pub fn content(window: Window, rect: Rect) -> Rect {
+    match window {
+        Window::Playlist => Rect::new(rect.x + 133.0, rect.y + 29.0, rect.w - 134.0, rect.h - 30.0),
+        Window::ChannelRack => Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, rect.h - 2.0),
+        Window::PianoRoll => Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, rect.h - 2.0),
+        // The strips; the panel is drawn by the frame.
+        Window::Mixer => STRIPS.shifted(rect.x - MIXER.x, rect.y - MIXER.y),
+        // They draw their own frames.
+        Window::Channel | Window::Settings => rect,
     }
 }
 
@@ -567,17 +606,145 @@ pub fn chrome(facts: &Facts) -> Chrome {
         hints: Vec::new(),
     };
     let held = sources(facts.mixer, d);
+    let workspace = facts.windows.workspace();
+    pen.fill(
+        workspace.x,
+        workspace.y,
+        workspace.w,
+        workspace.h,
+        0.0,
+        d.chassis,
+    );
     top(&mut pen, d, facts, &held);
-    browser(&mut pen, d, &held);
-    playlist(&mut pen, d, &held, facts.pane);
+    if facts.windows.browser {
+        browser(&mut pen, d, &held);
+    }
     status(&mut pen, d, facts);
-    let under = std::mem::take(&mut pen.out);
-    mixer(&mut pen, d, facts.mixer);
+    let mut frames = Vec::new();
+    for placed in facts.windows.shown() {
+        let (window, rect) = (placed.window, placed.rect);
+        let home = window.home();
+        let mut own = Pen {
+            out: Vec::with_capacity(256),
+            spots: Vec::new(),
+            hints: Vec::new(),
+        };
+        // Drawn where the mockup has it, at its own size, then moved to where it is.
+        let at_home = Rect::new(home.x, home.y, rect.w, rect.h);
+        match window {
+            Window::Playlist => playlist(&mut own, d, &held, at_home),
+            Window::Mixer => mixer(&mut own, d, facts.mixer),
+            Window::ChannelRack | Window::PianoRoll => own.boxed(
+                at_home.x, at_home.y, at_home.w, at_home.h, 6.0, d.border, d.chassis,
+            ),
+            // These draw their own frames.
+            Window::Channel | Window::Settings => {}
+        }
+        let back = std::mem::take(&mut own.out);
+        if !window.own_frame() {
+            buttons(
+                &mut own,
+                d,
+                at_home,
+                window,
+                facts.windows.is_maximized(window),
+            );
+        }
+        let (dx, dy) = (rect.x - home.x, rect.y - home.y);
+        frames.push(Frame {
+            window: Some(window),
+            rect,
+            back: back.into_iter().map(|s| s.shifted(dx, dy)).collect(),
+            front: own.out.into_iter().map(|s| s.shifted(dx, dy)).collect(),
+            spots: own
+                .spots
+                .into_iter()
+                .map(|(r, p)| (r.shifted(dx, dy), p))
+                .collect(),
+            hints: own
+                .hints
+                .into_iter()
+                .map(|(r, b)| (r.shifted(dx, dy), b))
+                .collect(),
+        });
+    }
     Chrome {
-        under,
-        over: pen.out,
+        under: pen.out,
+        windows: frames,
         spots: pen.spots,
         hints: pen.hints,
+    }
+}
+
+/// A window's title-bar buttons, fill and close, and the marks of its resize corner. FL Studio's windows have the
+/// same two at the right of their bars.
+fn buttons(pen: &mut Pen, d: &Design, frame: Rect, window: Window, filled: bool) {
+    let title = window.title();
+    let right = frame.x + frame.w - 4.0;
+    let size = windows::BUTTON;
+    let y = frame.y + (title - size) / 2.0;
+    let ink = d.text_secondary;
+    // Fill: a box, or two overlapped while the window fills the workspace.
+    let x = right - 2.0 * size;
+    pen.out.push(Shape::Line {
+        points: vec![
+            (x + 6.0, y + 6.0),
+            (x + 14.0, y + 6.0),
+            (x + 14.0, y + 14.0),
+            (x + 6.0, y + 14.0),
+            (x + 6.0, y + 6.0),
+        ],
+        width: 1.2,
+        colour: ink,
+    });
+    if filled {
+        pen.out.push(Shape::Line {
+            points: vec![
+                (x + 8.0, y + 4.0),
+                (x + 16.0, y + 4.0),
+                (x + 16.0, y + 12.0),
+            ],
+            width: 1.2,
+            colour: ink,
+        });
+    }
+    pen.hint(x, y, size, size, Button::Fill(window));
+    // Close: a cross.
+    let x = right - size;
+    for points in [
+        [(x + 6.0, y + 6.0), (x + 14.0, y + 14.0)],
+        [(x + 14.0, y + 6.0), (x + 6.0, y + 14.0)],
+    ] {
+        pen.out.push(Shape::Line {
+            points: points.to_vec(),
+            width: 1.4,
+            colour: ink,
+        });
+    }
+    pen.hint(x, y, size, size, Button::Close(window));
+    pen.hint(
+        frame.x,
+        frame.y,
+        frame.w - 2.0 * size - 8.0,
+        title,
+        Button::Title(window),
+    );
+    if window.resizable() {
+        let (cx, cy) = (frame.x + frame.w - 3.0, frame.y + frame.h - 3.0);
+        for step in [4.0, 8.0] {
+            pen.out.push(Shape::Line {
+                points: vec![(cx - step, cy), (cx, cy - step)],
+                width: 1.0,
+                colour: d.text_muted,
+            });
+        }
+        pen.hint(
+            frame.x + frame.w - windows::GRIP,
+            frame.y + frame.h - windows::GRIP,
+            windows::GRIP,
+            windows::GRIP,
+            Button::Grip(window),
+        );
     }
 }
 
@@ -805,32 +972,46 @@ fn top(pen: &mut Pen, d: &Design, facts: &Facts, held: &Sources) {
     // The views, lit when shown, and the recording options, which the session cannot hold yet.
     pen.bay(d, 1186.8, 26.5, 134.0, 34.0);
     pen.tray(d, 1190.8, 29.5, 126.0, 28.0);
-    let pane = facts.pane;
-    for (index, (icon, lit, shows)) in [
-        ("browser", true, None),
-        ("playlist", pane != Pane::Roll, Some(Pane::Playlist)),
-        ("pianoroll", pane == Pane::Roll, Some(Pane::Roll)),
-        ("rack", pane == Pane::Rack, Some(Pane::Rack)),
-        ("mixer", true, None),
+    let open = |window| facts.windows.is_open(window);
+    for (index, (icon, lit, press, button)) in [
+        (
+            "browser",
+            facts.windows.browser,
+            Press::Browser,
+            Button::Browser,
+        ),
+        (
+            "playlist",
+            open(Window::Playlist),
+            Press::Show(Window::Playlist),
+            Button::Window(Window::Playlist),
+        ),
+        (
+            "pianoroll",
+            open(Window::PianoRoll),
+            Press::Show(Window::PianoRoll),
+            Button::Window(Window::PianoRoll),
+        ),
+        (
+            "rack",
+            open(Window::ChannelRack),
+            Press::Show(Window::ChannelRack),
+            Button::Window(Window::ChannelRack),
+        ),
+        (
+            "mixer",
+            open(Window::Mixer),
+            Press::Show(Window::Mixer),
+            Button::Window(Window::Mixer),
+        ),
     ]
     .into_iter()
     .enumerate()
     {
         let x = 1191.8 + index as f32 * 25.0;
         pen.tool(d, x, 30.5, 24.0, 26.0, icon, lit, false);
-        match shows {
-            Some(pane) => {
-                pen.spot(x, 30.5, 24.0, 26.0, Press::Pane(pane));
-                pen.hint(x, 30.5, 24.0, 26.0, Button::Pane(pane));
-            }
-            None => pen.spot(
-                x,
-                30.5,
-                24.0,
-                26.0,
-                Press::Tell("Views cannot be hidden yet"),
-            ),
-        }
+        pen.spot(x, 30.5, 24.0, 26.0, press);
+        pen.hint(x, 30.5, 24.0, 26.0, button);
     }
     pen.bay(d, 1326.8, 26.5, 134.0, 34.0);
     pen.tray(d, 1330.8, 29.5, 126.0, 28.0);
@@ -979,19 +1160,11 @@ fn browser(pen: &mut Pen, d: &Design, held: &Sources) {
     );
 }
 
-fn playlist(pen: &mut Pen, d: &Design, held: &Sources, pane: Pane) {
-    let frame = Rect::new(244.0, 68.0, 1672.0, 986.0);
+fn playlist(pen: &mut Pen, d: &Design, held: &Sources, frame: Rect) {
     pen.window(d, frame);
-    let roll = pane == Pane::Roll;
-    pen.icon(
-        if roll { "pianoroll" } else { "playlist" },
-        "secondary",
-        251.0,
-        75.5,
-        14.0,
-    );
+    pen.icon("playlist", "secondary", 251.0, 75.5, 14.0);
     pen.text(
-        if roll { "Piano roll" } else { "Playlist" },
+        "Playlist",
         Face::Label600,
         13.0,
         d.text,
@@ -999,7 +1172,7 @@ fn playlist(pen: &mut Pen, d: &Design, held: &Sources, pane: Pane) {
         Anchor::Start,
     );
     pen.text(
-        if roll { "" } else { "· Arrangement" },
+        "· Arrangement",
         Face::Label600,
         13.0,
         d.text_secondary,
@@ -1042,8 +1215,9 @@ fn playlist(pen: &mut Pen, d: &Design, held: &Sources, pane: Pane) {
     );
     pen.dropdown(d, 925.5, 72.5, 84.8, 20.0, "Rows: small", d.text);
     // The picker: the session's patterns, audio files and automation.
-    pen.fill(245.0, 97.0, 131.0, 956.0, 0.0, d.panel);
-    pen.fill(376.0, 97.0, 1.0, 956.0, 0.0, d.border);
+    let foot = frame.y + frame.h - 1.0;
+    pen.fill(245.0, 97.0, 131.0, foot - 97.0, 0.0, d.panel);
+    pen.fill(376.0, 97.0, 1.0, foot - 97.0, 0.0, d.border);
     let mut y = 97.0;
     for (title, icon, list) in [
         ("Patterns", "pattern", &held.patterns),
@@ -1053,6 +1227,9 @@ fn playlist(pen: &mut Pen, d: &Design, held: &Sources, pane: Pane) {
         pen.micro(title, d.text_muted, (251.0, y + 13.0), Anchor::Start);
         y += 24.0;
         for (name, colour) in list.iter() {
+            if y + 20.0 > foot {
+                break;
+            }
             pen.fill(248.0, y, 125.0, 20.0, 3.0, d.raised);
             pen.fill(248.0, y, 125.0, 1.0, 0.0, d.bevel_light);
             pen.fill(248.0, y, 3.0, 20.0, 2.0, *colour);
@@ -1190,7 +1367,7 @@ fn mixer(pen: &mut Pen, d: &Design, mixer: &Mixer) {
         Face::Ui400,
         11.0,
         d.text_secondary,
-        (1899.0, 676.5),
+        (1899.0 - 2.0 * windows::BUTTON - 4.0, 676.5),
         Anchor::End,
     );
     // The selected track's panel (`trackPanel` in design/preview/preview.js): what the session holds of its
@@ -1422,12 +1599,12 @@ mod tests {
             playing: false,
             recording: false,
             bpm: 120.0,
-            pane: Pane::Playlist,
+            windows: &Windows::new(),
         });
         let words: Vec<&str> = chrome
             .under
             .iter()
-            .chain(&chrome.over)
+            .chain(chrome.windows.iter().flat_map(|w| w.back.iter()))
             .filter_map(|shape| match shape {
                 Shape::Text { text, .. } => Some(text.as_str()),
                 _ => None,
@@ -1477,11 +1654,11 @@ mod tests {
             playing: false,
             recording: false,
             bpm: 120.0,
-            pane: Pane::Playlist,
+            windows: &Windows::new(),
         });
         let foot = PANEL.y + PANEL.h;
         let mut said_more = false;
-        for shape in &chrome.over {
+        for shape in &chrome.frame(Window::Mixer).unwrap().back {
             if let Shape::Text { text, at, .. } = shape {
                 assert!(at.1 < foot, "{text} is below the panel");
                 said_more |= text.contains("more plug-ins");
@@ -1490,6 +1667,8 @@ mod tests {
         assert!(said_more, "the panel says how many plug-ins it leaves out");
         assert!(
             chrome
+                .frame(Window::Mixer)
+                .unwrap()
                 .spots
                 .iter()
                 .any(|(rect, _)| rect.y + rect.h <= foot && rect.y > PANEL.y + 300.0)
