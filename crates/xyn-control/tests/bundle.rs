@@ -708,13 +708,17 @@ fn opening_bundle_resolves_audio_against_the_engine_asset_base() {
         assert!(context.bundle);
         assert_eq!(
             context.asset_root.as_deref(),
-            Some(folder.0.canonicalize().unwrap().as_path())
+            Some(folder.0.canonicalize().unwrap().join("Song.xyn").as_path())
         );
         let payloads = restores.borrow();
         let payload = payloads.last().unwrap();
         assert_eq!(payload["audioClips"][AVAILABLE]["assetSha256"], hash);
         let path = payload["assets"][&hash]["path"].as_str().unwrap();
-        assert_eq!(path, format!("Song.xyn/assets/{hash}"));
+        assert_eq!(path, format!("assets/{hash}"));
+        assert_eq!(
+            context.project_root.as_deref(),
+            Some(folder.0.canonicalize().unwrap().as_path())
+        );
         assert_eq!(
             fs::read(context.asset_root.as_ref().unwrap().join(path)).unwrap(),
             b"fixture audio"
