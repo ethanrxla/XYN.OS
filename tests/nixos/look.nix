@@ -1,7 +1,7 @@
 # The XynOS look on a booted guest (modules/look, docs/design/13-os-look.md): the boot splash plays from the first
 # boot image, the login screen is XynOS's, logging in reaches a Plasma desktop in Xyn Dark with the XynOS wallpaper
 # and splash, and the shell window opens on the control service and shows a track made with `xyn`.
-# Screenshots of each step are left in the result: boot-*.png, login.png, desktop.png, shell-track.png.
+# Screenshots of each step are left in the result: boot-*.png, login.png, desktop.png, shell-track.png, playlist.png, playing.png, hint.png, hint-play.png, rack.png, roll.png.
 #
 # Run: nix build .#checks.x86_64-linux.look-vm -L -o look-vm
 # Needs KVM: a whole Plasma session under TCG takes very long.
@@ -48,6 +48,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     import json
+    from typing import Any
     import shlex
     import time
 
@@ -147,6 +148,50 @@ pkgs.testers.runNixOSTest {
         machine.screenshot("playing")
         machine.send_key("spc")
         wait_for_mode("stopped")
+        machine.succeed("pgrep -u developer -f bin/xyn-shell")
+
+    with subtest("the hint line names what the pointer is over"):
+        # The tablet takes absolute places, 0 to 32767 across the 1280 × 800 screen. The pointer goes in steps to
+        # a place, so that the window sees it move onto what lies there; the hint row then names it. The places
+        # are the window's as it opens at the top left: the first clip of Drums, then the Play key.
+        qmp = machine.qmp_client
+        assert qmp is not None, "the driver has a QMP session once the machine runs"
+        # The driver types the arguments as strings only; the event list is what QMP takes.
+        send: Any = qmp.send
+
+        def point(x, y):
+            for step in range(1, 5):
+                fx = x * step / 4
+                fy = y * step / 4
+                send("input-send-event", {"events": [
+                    {"type": "abs", "data": {"axis": "x", "value": int(fx * 32767 / 1280)}},
+                    {"type": "abs", "data": {"axis": "y", "value": int(fy * 32767 / 800)}},
+                ]})
+                time.sleep(0.2)
+            time.sleep(1)
+
+        point(313, 147)
+        machine.screenshot("hint")
+        point(48, 89)
+        machine.screenshot("hint-play")
+        machine.succeed("pgrep -u developer -f bin/xyn-shell")
+
+    with subtest("F6 shows the channel rack and F7 the piano roll, from what the session holds"):
+        # The pattern placed above is Drums' row in the rack: a hit on each beat.
+        machine.send_key("f6")
+        time.sleep(2)
+        machine.screenshot("rack")
+        notes = [
+            {"noteId": "00000000-0000-4000-8000-0000000000d" + str(n), "startTick": 960 * n, "lengthTicks": 480,
+             "pitch": 36 + 3 * n, "velocity": 100}
+            for n in range(4)
+        ]
+        added = call("note.add", {"patternId": pattern, "notes": notes})
+        assert added["status"] == "applied", added
+        machine.send_key("f7")
+        time.sleep(2)
+        machine.screenshot("roll")
+        machine.send_key("f5")
         machine.succeed("pgrep -u developer -f bin/xyn-shell")
   '';
 }
