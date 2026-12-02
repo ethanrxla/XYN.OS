@@ -14,3 +14,5 @@ pub mod keys;
 pub mod mixer;
 pub mod paint;
 pub mod playlist;
+pub mod rack;
+pub mod roll;

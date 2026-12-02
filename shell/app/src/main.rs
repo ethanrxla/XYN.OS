@@ -48,6 +48,10 @@ use xyn_shell_core::keys::{Chord, Keys};
 use xyn_shell_core::mixer::{Mixer, Refresh};
 use xyn_shell_core::paint::{Anchor, Colour, Control, Design, Face, Hit, Layout, Shape, Sheet};
 use xyn_shell_core::playlist::{Arrangement, Spot, Transport, View};
+use xyn_shell_core::rack::{Key, Pane, Rack};
+use xyn_shell_core::roll::{Edit, Roll, Sheet as Notes, Tool};
+
+mod editors;
 
 const BAR: f32 = 32.0;
 
@@ -120,6 +124,16 @@ enum Message {
     Unhover(Over),
     /// A key was pressed that no widget took: the keymap says what it does.
     Key(Chord),
+    /// Shows the playlist, the channel rack or the piano roll over the mixer.
+    Pane(Pane),
+    /// A rack row's channel button: the piano roll edits its pattern. Pressed again, the piano roll opens.
+    Choose(usize),
+    /// A step of a rack row: (row, step).
+    Step(usize, usize),
+    /// What a press on a control with no engine call did, for the bar.
+    Told(&'static str),
+    /// A press or key in the piano roll.
+    Roll(Edit),
 }
 
 struct Shell {
@@ -150,6 +164,14 @@ struct Shell {
     hovered: Option<Over>,
     /// Which chord does which action: what the shell acts on and the hint line shows.
     keys: Keys,
+    /// What is shown over the mixer.
+    pane: Pane,
+    /// The channel rack and the row the piano roll edits, by its key so that it stays chosen across refreshes.
+    rack: Rack,
+    focus: Option<Key>,
+    /// The piano roll's tool, snap and selection, and what it shows.
+    roll: Roll,
+    sheet: Notes,
 }
 
 impl std::fmt::Debug for Shell {
@@ -195,14 +217,13 @@ impl Shell {
         let arrangement = Arrangement::of(&mixer);
         let transport = Transport::of(mixer.project());
         let shape = mixer.shape();
+        let rack = Rack::of(&mixer, None);
+        let sheet = Notes::of(&mixer, &rack);
         // Every cell of every sheet, cut once. A canvas draws a whole image, so each cell is an image of its own.
         let mut sprites = HashMap::new();
         for sheet in Sheet::ALL {
             let (wide, high) = sheet.size();
-            let side = match sheet {
-                Sheet::Lights | Sheet::Keys => high,
-                Sheet::FaderCap | Sheet::KnobBody => wide,
-            };
+            let side = sheet.cell();
             for left in (0..wide).step_by(side as usize) {
                 let from =
                     xyn_shell_core::paint::Rect::new(left as f32, 0.0, side as f32, high as f32);
@@ -232,6 +253,11 @@ impl Shell {
             polled: Cell::new(Instant::now()),
             hovered: None,
             keys: Keys::xynos(),
+            pane: Pane::default(),
+            rack,
+            focus: None,
+            roll: Roll::default(),
+            sheet,
         };
         shell.relayer();
         shell
@@ -319,6 +345,12 @@ impl Shell {
             Message::Mute(index) => self.mixer.toggle_mute(index),
             Message::Select(index) => {
                 self.mixer.select(index);
+                // The piano roll follows the selected track.
+                self.focus = self
+                    .mixer
+                    .strips()
+                    .get(index)
+                    .map(|strip| Key::Track(strip.id.clone()));
                 Ok(())
             }
             Message::Unwired(control) => {
@@ -326,6 +358,43 @@ impl Shell {
                 Ok(())
             }
             Message::AddTrack => self.mixer.add_track(),
+            Message::Pane(pane) => {
+                self.pane = pane;
+                Ok(())
+            }
+            Message::Choose(line) => {
+                if self.rack.focus == Some(line) {
+                    self.pane = Pane::Roll;
+                }
+                self.focus = self.rack.key(&self.mixer, line);
+                if let Some(index) = self.rack.lines.get(line).and_then(|row| row.strip) {
+                    self.mixer.select(index);
+                }
+                Ok(())
+            }
+            Message::Step(line, step) => match self.rack.press_step(&mut self.mixer, line, step) {
+                Ok(key) => {
+                    self.focus = key.or(self.focus.take());
+                    Ok(())
+                }
+                Err(refusal) => Err(refusal),
+            },
+            Message::Told(words) => {
+                self.mixer.tell(words);
+                Ok(())
+            }
+            // The keys for the selected note act only while the piano roll is shown.
+            Message::Roll(Edit::Transpose(_) | Edit::RemoveSelected) if self.pane != Pane::Roll => {
+                Ok(())
+            }
+            Message::Roll(edit) => match self.roll.apply(&mut self.mixer, &self.rack, edit) {
+                Ok(Some(key)) => {
+                    self.focus = Some(key);
+                    Ok(())
+                }
+                Ok(None) => Ok(()),
+                Err(refusal) => Err(refusal),
+            },
             Message::Play => self.mixer.play(),
             Message::Stop => self.mixer.stop(),
             Message::Toggle if self.transport.playing => self.mixer.stop(),
@@ -382,6 +451,19 @@ impl Shell {
     /// the window is asked to fit it.
     fn reshape(&mut self) -> Task<Message> {
         self.arrangement = Arrangement::of(&self.mixer);
+        self.rack = Rack::of(&self.mixer, self.focus.as_ref());
+        self.sheet = Notes::of(&self.mixer, &self.rack);
+        // A selected note that is gone (taken back, or removed elsewhere) is forgotten.
+        let notes = self
+            .sheet
+            .pattern
+            .as_ref()
+            .map_or(&[][..], |p| p.notes.as_slice());
+        if let Some(id) = &self.roll.selected
+            && !notes.iter().any(|note| note.id == *id)
+        {
+            self.roll.selected = None;
+        }
         self.listen();
         if self.mixer.shape() == self.shape {
             self.relayer();
@@ -400,6 +482,14 @@ impl Shell {
         match target {
             action::TRANSPORT_TOGGLE => Some(Message::Toggle),
             action::UNDO => Some(Message::Undo),
+            action::ARRANGE => Some(Message::Pane(Pane::Playlist)),
+            action::CHANNEL_RACK => Some(Message::Pane(Pane::Rack)),
+            action::PIANO_ROLL => Some(Message::Pane(Pane::Roll)),
+            action::TOOL_DRAW => Some(Message::Roll(Edit::Tool(Tool::Draw))),
+            action::TOOL_DELETE => Some(Message::Roll(Edit::Tool(Tool::Delete))),
+            action::NOTE_DELETE => Some(Message::Roll(Edit::RemoveSelected)),
+            action::NOTE_UP => Some(Message::Roll(Edit::Transpose(1))),
+            action::NOTE_DOWN => Some(Message::Roll(Edit::Transpose(-1))),
             _ => None,
         }
     }
@@ -411,6 +501,9 @@ impl Shell {
             arrangement: &self.arrangement,
             transport: &self.transport,
             playhead: self.playhead(),
+            rack: &self.rack,
+            sheet: &self.sheet,
+            roll: &self.roll,
         };
         let hint = describe(self.hovered?, now)?;
         Some(Line::of(&hint, &self.keys))
@@ -428,6 +521,21 @@ impl Shell {
     /// Where the playhead is now, in ticks.
     fn playhead(&self) -> f64 {
         self.transport.at(self.heard.elapsed().as_secs_f32())
+    }
+
+    /// What is shown over the mixer: the playlist, the channel rack or the piano roll.
+    fn pane(&self) -> Element<'_, Message> {
+        match self.pane {
+            Pane::Playlist => self.playlist(),
+            Pane::Rack => Canvas::new(editors::Rack { shell: self })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            Pane::Roll => Canvas::new(editors::Roll { shell: self })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+        }
     }
 
     fn playlist(&self) -> Element<'_, Message> {
@@ -539,6 +647,22 @@ impl Shell {
                 key("Add track".to_owned(), None, Message::AddTrack),
                 Over::Bar(Button::AddTrack)
             ),
+            row([
+                ("Playlist", Pane::Playlist),
+                ("Channel rack", Pane::Rack),
+                ("Piano roll", Pane::Roll)
+            ]
+            .map(|(words, pane)| {
+                hint::hinted(
+                    key(
+                        words.to_owned(),
+                        (self.pane == pane).then_some(design.accent),
+                        Message::Pane(pane),
+                    ),
+                    Over::Bar(Button::Pane(pane)),
+                )
+            }))
+            .spacing(2),
             text(self.mixer.title())
                 .font(face(Face::Label600))
                 .size(13)
@@ -585,7 +709,7 @@ impl Shell {
                     background: Some(Background::Color(ground)),
                     ..container::Style::default()
                 }),
-            self.playlist(),
+            self.pane(),
             self.strips(),
         ]
         .into()
@@ -740,6 +864,7 @@ fn reach(shape: &Shape) -> [f32; 4] {
                 Sheet::Keys => 4.0,
                 Sheet::FaderCap => 5.0,
                 Sheet::KnobBody => 0.0,
+                Sheet::Steps => 3.0,
             };
             [
                 to.x + margin,
@@ -1681,5 +1806,266 @@ mod tests {
         assert!(shell.frames.get() >= 1);
         // Two layers: the strips, and the marks that lie on their pictures.
         assert_eq!(shell.layers.len(), 2);
+    }
+
+    /// Presses in the pane over the mixer, in a view of the given size, at each stop, and hands what it published
+    /// to the shell.
+    fn act_in_pane(
+        shell: &mut Shell,
+        size: Size,
+        stops: &[(f32, f32, Option<Event>)],
+    ) -> Vec<Message> {
+        let mut ui = Simulator::with_size(settings(), size, shell.pane());
+        for (x, y, event) in stops {
+            let at = Point::new(*x, *y);
+            ui.point_at(at);
+            let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+            let _ = ui.simulate(std::iter::once(moved).chain(event.clone()));
+        }
+        let sent: Vec<Message> = ui.into_messages().collect();
+        for message in &sent {
+            let _ = shell.update(*message);
+        }
+        acts(sent)
+    }
+
+    /// The whole window as it looks now, beside the build (`target/shots`), for the record.
+    fn keep_shot(shell: &Shell, name: &str) {
+        let size = window_size(shell.layout.size().1);
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        let shot = ui.snapshot(&theme()).expect("the window is drawn");
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/shots");
+        for old in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if old.file_name().to_string_lossy().starts_with(name) {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        let _ = shot.matches_image(folder.join(name));
+    }
+
+    fn row_of(shell: &Shell, name: &str) -> usize {
+        shell
+            .rack
+            .lines
+            .iter()
+            .position(|line| {
+                line.strip
+                    .is_some_and(|index| shell.mixer.strips()[index].held.name == name)
+            })
+            .expect("the track has a rack row")
+    }
+
+    #[test]
+    fn f6_shows_the_channel_rack_and_a_press_on_a_step_lights_it_in_the_session() {
+        use xyn_shell_core::rack::{HEADER, LIT, ROW, STEP_PITCH, STEPS_X};
+        let mut shell = Shell::new();
+        let _ = shell.update(Message::Key(Chord::parse("F6").unwrap()));
+        assert_eq!(shell.pane, Pane::Rack);
+        let size = Size::new(1240.0, 400.0);
+        let kick = row_of(&shell, "Kick");
+        let middle = HEADER + 6.0 + kick as f32 * ROW + ROW / 2.0;
+        let sent = act_in_pane(
+            &mut shell,
+            size,
+            &[(STEPS_X + 4.0 * STEP_PITCH + 5.0, middle, press())],
+        );
+        assert_eq!(sent, [Message::Step(kick, 4)]);
+        let pattern = shell.rack.lines[kick]
+            .pattern
+            .as_ref()
+            .expect("the press made Kick's pattern");
+        assert_eq!(pattern.steps[4], LIT);
+        // The session holds it: the pattern is in the project, on a clip of Kick's.
+        let project = shell.mixer.project();
+        let clip = project["clips"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap();
+        assert_eq!(clip["patternId"], pattern.id.as_str());
+        assert_eq!(
+            clip["trackId"],
+            shell.mixer.strips()[shell.rack.lines[kick].strip.unwrap()]
+                .id
+                .as_str()
+        );
+        // The hint line names the step under the pointer.
+        let sent = act_in_pane(&mut shell, size, &[(STEPS_X + 5.0, middle, None)]);
+        assert!(sent.is_empty());
+        assert_eq!(shell.hint().unwrap().name, "Kick step 1 of 16");
+        // A second press on the chosen row's channel button opens the piano roll on it.
+        let _ = shell.update(Message::Choose(kick));
+        assert_eq!(shell.pane, Pane::Roll);
+        assert!(shell.sheet.title.starts_with("Kick"));
+    }
+
+    #[test]
+    fn the_piano_roll_draws_moves_and_deletes_notes_through_the_session() {
+        use xyn_shell_core::roll::{BEAT, KEY_H, KEYS, RULER, TOOLBAR};
+        let mut shell = Shell::new();
+        let row = row_of(&shell, "808");
+        let _ = shell.update(Message::Choose(row));
+        let _ = shell.update(Message::Key(Chord::parse("F7").unwrap()));
+        assert_eq!(shell.pane, Pane::Roll);
+        assert!(
+            shell.sheet.pattern.is_none(),
+            "808 has no pattern yet, and none is made up"
+        );
+        let size = Size::new(1240.0, 500.0);
+        // Scrolled so that C4 sits in the middle of the grid (no notes yet).
+        let view = xyn_shell_core::playlist::View {
+            left: 0.0,
+            top: 0.0,
+            width: size.width,
+            height: size.height,
+        };
+        let top = shell
+            .sheet
+            .clamped(View {
+                top: shell.sheet.first_top(view),
+                ..view
+            })
+            .top;
+        let y_of = |pitch: u8| TOOLBAR + RULER + f32::from(127 - pitch) * KEY_H - top + KEY_H / 2.0;
+        let sent = act_in_pane(
+            &mut shell,
+            size,
+            &[
+                (KEYS + BEAT + 3.0, y_of(60), press()),
+                (KEYS + BEAT + 3.0, y_of(60), release()),
+            ],
+        );
+        assert_eq!(
+            sent,
+            [Message::Roll(Edit::Add {
+                tick: 960,
+                pitch: 60
+            })]
+        );
+        let notes = &shell
+            .sheet
+            .pattern
+            .as_ref()
+            .expect("the first note made the pattern")
+            .notes;
+        assert_eq!((notes.len(), notes[0].start, notes[0].pitch), (1, 960, 60));
+        // Dragged a beat right and two keys up, it lands there.
+        let _ = act_in_pane(
+            &mut shell,
+            size,
+            &[
+                (KEYS + BEAT + 3.0, y_of(60), press()),
+                (KEYS + 2.0 * BEAT + 3.0, y_of(62), None),
+                (KEYS + 2.0 * BEAT + 3.0, y_of(62), release()),
+            ],
+        );
+        let note = &shell.sheet.pattern.as_ref().unwrap().notes[0];
+        assert_eq!((note.start, note.pitch), (1920, 62));
+        // Up moves the selected note, Delete removes it, as the keymap says.
+        let _ = shell.update(Message::Key(Chord::parse("Up").unwrap()));
+        assert_eq!(shell.sheet.pattern.as_ref().unwrap().notes[0].pitch, 63);
+        let _ = shell.update(Message::Key(Chord::parse("Delete").unwrap()));
+        assert!(shell.sheet.pattern.as_ref().unwrap().notes.is_empty());
+    }
+
+    #[test]
+    fn the_rack_and_the_roll_are_drawn_from_what_the_session_holds() {
+        // A beat made through the session as a person would make it, then both windows drawn for the record.
+        let mut shell = Shell::new();
+        for (name, steps) in [
+            ("Kick", &[0, 6, 10][..]),
+            ("Clap", &[4, 12]),
+            ("Hat", &[0, 2, 4, 6, 8, 10, 12, 14]),
+        ] {
+            let row = row_of(&shell, name);
+            for &step in steps {
+                let _ = shell.update(Message::Step(row, step));
+            }
+        }
+        let row = row_of(&shell, "808");
+        let _ = shell.update(Message::Choose(row));
+        for (tick, pitch) in [(0, 41), (1440, 41), (1920, 44), (2880, 39)] {
+            let _ = shell.update(Message::Roll(Edit::Add { tick, pitch }));
+        }
+        assert_eq!(
+            shell.mixer.project()["patterns"].as_object().unwrap().len(),
+            4
+        );
+        let _ = shell.update(Message::Pane(Pane::Rack));
+        keep_shot(&shell, "iced-rack");
+        let _ = shell.update(Message::Pane(Pane::Roll));
+        keep_shot(&shell, "iced-roll");
+    }
+
+    #[test]
+    fn a_step_pressed_on_a_rack_that_is_behind_the_session_does_not_undo_the_newer_edit() {
+        use xyn_shell_core::rack::LIT;
+        let socket = service("stale-steps");
+        let mut shell = Shell::with(Mixer::attach(Desk::connect(&socket)).unwrap());
+        let kick = row_of(&shell, "Kick");
+        let _ = shell.update(Message::Step(kick, 0));
+        let id = shell.rack.lines[kick].pattern.as_ref().unwrap().id.clone();
+        // Someone else lights step 8 before the shell has polled.
+        let mut steps = vec![0u8; 16];
+        steps[0] = LIT;
+        steps[8] = LIT;
+        let other = Desk::connect(&socket)
+            .send("pattern.setSteps", json!({"patternId": id, "steps": steps}));
+        assert_eq!(other.status, xyn_protocol::Status::Applied);
+        // The press is refused, the rack is read afresh, and step 8 is still lit.
+        let _ = shell.update(Message::Step(kick, 4));
+        let held = &shell.rack.lines[kick].pattern.as_ref().unwrap().steps;
+        assert_eq!((held[0], held[4], held[8]), (LIT, 0, LIT));
+        assert!(
+            shell.mixer.status().contains("changed elsewhere"),
+            "{}",
+            shell.mixer.status()
+        );
+        // Pressed again, it applies.
+        let _ = shell.update(Message::Step(kick, 4));
+        assert_eq!(
+            shell.rack.lines[kick].pattern.as_ref().unwrap().steps[4],
+            LIT
+        );
+    }
+
+    #[test]
+    fn a_press_on_a_note_that_does_not_move_only_selects_it() {
+        use xyn_shell_core::roll::{BEAT, KEY_H, KEYS, RULER, TOOLBAR};
+        let mut shell = Shell::new();
+        let row = row_of(&shell, "808");
+        let _ = shell.update(Message::Choose(row));
+        let _ = shell.update(Message::Pane(Pane::Roll));
+        // Off the snap: with no snap, a note at tick 100.
+        for _ in 0..5 {
+            let _ = shell.update(Message::Roll(Edit::Snap));
+        }
+        let _ = shell.update(Message::Roll(Edit::Add {
+            tick: 100,
+            pitch: 60,
+        }));
+        let size = Size::new(1240.0, 500.0);
+        let view = View {
+            left: 0.0,
+            top: 0.0,
+            width: size.width,
+            height: size.height,
+        };
+        let top = shell
+            .sheet
+            .clamped(View {
+                top: shell.sheet.first_top(view),
+                ..view
+            })
+            .top;
+        let y = TOOLBAR + RULER + 67.0 * KEY_H - top + KEY_H / 2.0;
+        let x = KEYS + 100.0 / 960.0 * BEAT + 2.0;
+        let sent = act_in_pane(&mut shell, size, &[(x, y, press()), (x, y, release())]);
+        assert!(
+            matches!(sent.as_slice(), [Message::Roll(Edit::Select(0))]),
+            "{sent:?}"
+        );
+        assert_eq!(shell.sheet.pattern.as_ref().unwrap().notes[0].start, 100);
     }
 }
