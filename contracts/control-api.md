@@ -648,6 +648,11 @@ Set overrides in `$XDG_CONFIG_HOME/xyn/keys.json` or
 Keys are unmodified printable characters, named arrows, Tab, Space,
 PageUp, PageDown or F5. Esc and Ctrl-C keep their usual terminal behavior. Conflicting keys
 are refused with both action IDs in the error.
+The graphical shell keeps its own overrides in `xyn/shell-keys.json`
+beside it, an object of scopes (`global`, `playlist`, `piano-roll`,
+`channel-rack`, `control`, `light`, `title`), each mapping a chord or
+mouse gesture to a target or `"none"`; it writes every default to
+`xyn/shell-keys.default.json` and never reads `keys.json`.
 
 ### Timeline loop, markers and meter
 
