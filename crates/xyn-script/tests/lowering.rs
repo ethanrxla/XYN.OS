@@ -641,3 +641,49 @@ fn loop_set_takes_bare_and_quoted_booleans() {
         );
     }
 }
+
+#[test]
+fn clip_and_instrument_script_forms_lower_to_the_native_edit_routes() {
+    let (mut session, bindings) = setup();
+    let clip = uuid(42);
+    let hash = "a".repeat(64);
+    for (source, route, args) in [
+        (
+            format!("clip.move(\"{clip}\", 960, ch2)"),
+            "clip.move",
+            json!({"clipId":clip,"startTick":960,"trackId":uuid(1)}),
+        ),
+        (
+            format!("clip.resize(\"{clip}\", offsetTicks=5, lengthTicks=null)"),
+            "clip.resize",
+            json!({"clipId":clip,"offsetTicks":5,"lengthTicks":null}),
+        ),
+        (
+            format!("clip.remove(\"{clip}\")"),
+            "clip.remove",
+            json!({"clipId":clip}),
+        ),
+        (
+            format!("audioClip.move(\"{clip}\", 4800, ch2)"),
+            "audioClip.move",
+            json!({"clipId":clip,"startSample":4800,"trackId":uuid(1)}),
+        ),
+        (
+            format!("instrument.set(ch2, \"{hash}\")"),
+            "instrument.set",
+            json!({"trackId":uuid(1),"sampler":{"zones":[{"asset":hash}]}}),
+        ),
+        (
+            "instrument.clear(ch2)".into(),
+            "instrument.set",
+            json!({"trackId":uuid(1),"sampler":null}),
+        ),
+    ] {
+        let request = script(&source, &snapshot(&mut session), &bindings, &source);
+        assert_eq!(
+            request.args["commands"][0],
+            json!({"command":route,"args":args}),
+            "{source}"
+        );
+    }
+}

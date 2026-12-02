@@ -482,3 +482,15 @@ velocityRange, mode, trim and envelope.
 - instrument_set_rejects_bad_sampler_payloads_before_engine_apply and sampler_schema_requires_explicit_set_or_clear_and_bounds_zones cover validation, unknown fields, asset references and schema.
 - The daemon render fixture compares byte-identical WAVs with a matching request override and a saved definition. It also checks override precedence, model isolation and refusal when no sound is configured.
 - Prompt 41 commit 8cdc2a8 passed all four focused recording and salvage regressions on Linux. The Maolan package metadata dependency remains pending under the engine ownership rule. No new third-party dependency or licence changes in 41a. To roll back, revert the changes and retain the project, journal and asset backups.
+
+## Prompt 43, arrangement clip edits
+
+Branch codex/c2-clip-edits stacks on prompt 41a and ends Block W.
+The clip edits use the existing placement overlap rules and standard
+journal, transaction and engine boundaries.
+
+- clip_edits_preserve_geometry_across_undo_redo_and_journal_replay covers invalid inputs, model state, engine delivery and crash replay.
+- three_clip_moves_commit_and_undo_as_one_transaction covers grouped movement and a single undo step.
+- clip_edit_schemas_and_wire_distinguish_omitted_and_null_length, cli_clip_subcommands_preserve_coordinates_and_explicit_implicit_length, and clip_and_instrument_script_forms_lower_to_the_native_edit_routes cover client and schema parity.
+- Prompt 41a commit 2cb7a36 passed 16 Windows model and protocol tests, Linux bundle and client tests, and the daemon WAV equality and override fixture. Prompt 43 CI is pending.
+- No dependency or licence changes in 43. Revert the implementation to roll back and retain checkpoint and journal backups together.
