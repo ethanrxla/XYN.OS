@@ -1,8 +1,8 @@
-Effort: high (block W4, prompts 43 and 43a)
+Effort: high (block W4, prompts 42b, 43 and 43a)
 
 # 43: move, resize and remove clips
 
-Branch: `codex/c2-clip-edits`, from 41's branch (`origin/codex/c2-take-wiring`). 41a, 45 and 46 moved to a Claude thread; don't wait for them.
+Branch: `codex/c2-clip-edits`, from 42b's branch (`codex/c2-review-fixes-9`). 41a, 45 and 46 moved to a Claude thread; don't wait for them.
 
 Why: the playlist in the XynOS window (design PR #114) can place pattern clips and audio clips but can't move, stretch or delete them, because no route does it. Undo is the only way back today. A real DAW needs all three.
 

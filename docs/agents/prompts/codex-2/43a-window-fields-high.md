@@ -1,4 +1,4 @@
-Effort: high (block W4, prompts 43 and 43a)
+Effort: high (block W4, prompts 42b, 43 and 43a)
 
 # 43a: what the window needs to show real values
 
