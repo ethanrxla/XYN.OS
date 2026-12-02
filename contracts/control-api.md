@@ -209,12 +209,16 @@ All timeline positions are integer ticks at 960 ticks per quarter note. A step i
 | `pattern.setSteps` | `patternId`, `steps`. Replaces the velocities and sets the pattern length to the array length (1–256). Velocity 0 is a rest, 1–127 is a hit. Changes that would truncate notes or overlap clips are rejected. |
 | `pattern.setNotes` | `patternId`, `notes` (up to 64). Each note has `startTick`, positive `lengthTicks`, MIDI `pitch` (0–127) and `velocity` (1–127). Notes must fit within the pattern. Different pitches may overlap. |
 | `clip.place` | `clipId`, `trackId`, `patternId`, and exactly one of `startTick` or zero-based `bar`. Clips cannot overlap on one track. Adjacent clips are allowed. |
+| `instrument.set` | `trackId`, `sampler` (`null` clears). Replaces an instrument track's whole Xyn Sampler definition: `zones`, 1–128, in priority order. A zone is the Xyn Sampler plug-in's own state zone (`crates/xyn-plugin-wrap/src/state.rs`, snake_case), except that it names its sound by `sha256` (a registered asset hash) and has no `asset` path. Fields: `sha256`, and optional `root_key` (default 60), inclusive `keys` (default `[0,127]`) and `velocities` (default `[1,127]`), `gain` (linear), `pan` (-1–1), `coarse_semitones` (±48), `fine_cents` (±100), `trim` and `loop_points` (half-open source frames; loops need `gated`), `reverse`, `gated` (default false: one-shot), `choke_group`, `envelope` (`attack_ms`, `hold_ms`, `decay_ms`, `sustain` 0–1, `release_ms` required; `delay_ms` and the three `*_tension` optional), `start_offset` (0–1), `ping_pong`, `declick` (`generic`, `transient`, `smooth`, `off`), and the objects `effects`, `modulation` and `filter`, which the plug-in validates when the engine loads it. Until the sampler plug-in that reads them ships (#127), the Maolan adapter refuses `start_offset`, `ping_pong`, `declick`, `effects`, `modulation`, `filter` and envelope delay or tension with `Unsupported`, as the export does. `NotFound` for an unknown track or unregistered asset, `Unsupported` for a non-instrument track or one whose `pluginId` is not `org.xynos.sampler`. One undo step. |
+| `instrument.setSample` | `trackId`, `asset`. Shortcut for `instrument.set` with one gated zone over the whole sample (`{"sha256": asset, "gated": true}`). XynScript: `instrument.setSample(track, "hash")`. |
 
-Snapshots and checkpoints contain `patterns` and `clips` maps keyed by ID. Clips store canonical `startTick` and refer to the pattern's current length. These edits can be used in a transaction and undone. Removing a track removes its clips while retaining the shared patterns. Playback is outside this model-only change.
+Snapshots and checkpoints contain `patterns` and `clips` maps keyed by ID, and an instrument track's definition as `tracks.<id>.sampler` (schema 15). Clips store canonical `startTick` and refer to the pattern's current length. These edits can be used in a transaction and undone. Removing a track removes its clips while retaining the shared patterns. The Maolan engine adapter plays pattern clips on instrument tracks through the track's Xyn Sampler, and plays the enabled `loop`.
 
 ### Transport
 
 `transport.play`, `transport.stop` and `transport.record` take empty arguments. Record requires at least one armed track. `transport.seek` takes an integer `tick` from 0 through 4294967295 at 960 PPQ. `transport.setTempo` takes a finite `bpm` from 20 through 400, inclusive.
+
+`transport.setPlayMode` is FL Studio's pattern/song switch. `{"mode":"song"}` plays the playlist. `{"mode":"pattern","patternId","trackId"}` loops that pattern from tick 0 on that instrument track, over the pattern's length, ignoring the playlist and the loop region. Pattern edits are heard at once; other edits keep the mode. The switch moves the playhead to 0, and the response's transport event reports the engine's acknowledged position. When an edit, undo, restore or open removes the pattern or the instrument track, both the session and the engine fall back to song mode and a transport event reports `playMode` song. `NotFound` for an unknown pattern or track, `InvalidArgument` for a track that is not an instrument track; an engine without pattern mode answers `Unsupported`. The mode is outside undo and the saved project, and `project.get` and transport events report it as `playMode`.
 
 `EngineControl::transport` returns the acknowledged `mode`, `positionTicks` and `bpm`. The response and `project.get` expose the state the engine actually applied, including a potentially adjusted seek position. Until the first acknowledgment, `project.get` reports `transport: null`. This is the last acknowledged position, not a live playhead feed. A refusal preserves the previous state and revision. Successful actions advance the revision once and use normal request ID receipts. Transport is outside undo/redo, transactions and project checkpoints. The adapter's graph restore must preserve transport and may refuse a graph replacement it cannot safely perform. Engine implementation and audio capture are outside the mock preview.
 
@@ -751,3 +755,265 @@ and a `null` payload.
 Exit code `0` indicates a clean shutdown or `--help`, `2` indicates an
 argument or daemon configuration error, and `3` indicates a live writer
 or listener. Other startup, recovery and shutdown errors exit `1`.
+
+#### Engine health
+
+`engine.status` requires read scope. It returns `status` as `running`,
+`degraded` or `failed`. Degraded and failed states include `reason`.
+The adapter can provide `sampleRate`, `blockSize` and `deviceName`.
+The daemon polls `EngineControl::status(&mut self)` at up to 10 Hz on
+the control thread and polls immediately after a failed engine call.
+A changed status publishes an `engine` event with the same payload and
+the current project revision. Clients can request this event kind.
+
+A failed engine refuses edits, project switches, transport and other
+operations that require the engine with `ENGINE_UNAVAILABLE`. The model,
+revision and saves remain available. Live parameter discovery requires
+the engine. `mixer.latency` marks `engineUnavailable` and uses zero live
+insert latency in its result during a failure.
+
+`engine.restart` requires project scope. The control thread calls
+`EngineControl::restart(&mut self)`, which defaults to `UNSUPPORTED`,
+then restores the committed snapshot through `restore_open_project`.
+Restart clears runtime transport and session launches and preserves
+the checkpoint and revision. A failed restore keeps edits blocked until
+an explicit restart successfully restores the project, including when the
+adapter reports that the device is running again. Existing adapters can
+use the default running status.
+
+#### Offline rendering
+
+`render.export` and `render.stems` require project scope. Pass a new
+relative output directory as `path`. The directory will contain
+`mix.wav` and its renderer report. Stems additionally takes 1–16 unique
+`trackIds` and adds one WAV and report per selected track or bus.
+The worker gives the pinned `xyn-render` binary a private, verified
+file plan and publishes the complete output directory by atomic rename.
+An existing destination is preserved. Hosts add `xyn-render` to
+`PATH` or set an absolute `XYN_RENDER_BIN`.
+
+Use `range: "song"` for the arrangement or `"loop"` for the enabled
+loop. `tailUntilSilent` uses the renderer's bounded tail. `sampleRate`
+defaults to 48000 and also accepts 44100 and 96000. Clips with a different
+source rate are refused. The plan preserves source ranges, matching fade
+anchors, gains, mute, bus sends and tempo. For an instrument track with
+pattern clips, the render plays the track's saved sampler (`instrument.set`).
+`samplerAssets` (track ID to registered sample hash) overrides it for one
+render with one gated zone at MIDI key 60. Pattern clips on an instrument
+track with neither are refused and name `instrument.set`. A zone using a
+field only the plug-in plays (`start_offset`, `ping_pong`, `declick`,
+`effects`, `modulation`, `filter`, an envelope delay or tension) is
+refused as `Unsupported` rather than rendered differently. Step velocities
+trigger that key and note clips retain pitch, velocity and trimmed ticks.
+Offline rendering requires an explicit `bypassPlugins: true` if inserts
+exist. A missing mapping or unsupported audio behavior returns a typed
+error with the affected track. `allowClip` opts in to clipped output.
+
+There is one active job per session. The start response gives a `jobId`
+and `snapshotRevision`. Subsequent `render` events report job phases and
+the terminal `completed`, `failed` or `cancelled` result. Failures
+include a typed error. `render.cancel` takes the job ID and can cancel
+through output staging. Once the final publication begins, cancellation
+returns `BUSY`. Jobs leave the live revision unchanged. Inputs share
+a 512 MiB encoded-byte budget and mix and stems share a 115,200,000-frame
+output budget.
+
+#### Mixer fields
+
+`track.set` accepts `solo`, `soloSafe`, `pan` (−1 to 1),
+`inputMonitor` (`off`, `auto`, `on`), `colour` (`#RRGGBB` or
+null), `displayOrder`, `rowHeight` (20–512, default 36), `folded`,
+`busKind`, and `mainOutput`. Monitor applies to audio and instrument
+tracks. Fold and solo-safe apply to buses and returns. The master
+cannot be soloed. `bus.create` accepts `kind` (`bus` or `return`) and
+`soloSafe`. Omitted display order is zero, with track ID as a stable
+tie-breaker. `mainOutput` is `"master"` or a bus ID. It is a separate
+edge from channel routes and participates in graph cycle validation.
+Projects without an explicit choice keep their existing routing.
+
+`track.set` also takes `phaseInvert`, `swapLR`, `stereoSeparation`
+(−1 to 1) and `fxOff`. For stereo, the reference order is input selection,
+phase inversion on both channels, channel swap, separation using
+`side *= 1 - amount`, then the insert chain, pre-fader send tap,
+fader and pan, and post-fader sends and main output. `fx.add` accepts
+initial `mix`, and `fx.setMix` updates one insert by track and instance
+ID. Wet mix is in [0, 1] and defaults to 1. At an active insert the
+reference blend is dry × (1 − mix) + wet × mix. `fxOff` holds every
+insert and preserves individual bypass settings and sends.
+
+The control mock exposes the effective graph through `mixer.latency`.
+It reports zero insert latency for held, bypassed, or zero-mix inserts.
+In solo mode, `soloAudible` lists tracks on the open paths. A soloed
+bus opens its contributing paths. A solo-safe bus keeps its downstream
+path open without opening unrelated upstream sources. Muted tracks
+stay closed. The offline renderer supports the main output, pan and
+ordinary solo. It runs inserts before the pre-fader tap and the fader
+and pan before the post-fader tap. It applies phase, swap and separation
+in the reference order, before the inserts. The plan adapter refuses
+active monitoring, solo-safe during solo, and phase, swap or separation
+on the master (the live engine's hardware output has no such stage),
+with the affected track ID.
+
+The live engine (patched Maolan, `engine/maolan/vendor/maolan-engine`)
+has the same stage on every two-output track: `TrackSwapChannels(name,
+swap)` and `TrackStereoWidth(name, 1 - stereoSeparation)` are setters,
+applied as swap, then `side *= width`, before the track's level,
+balance and polarity. Width and polarity commute, so the order matches
+the reference with no inserts. Maolan applies all three after a track's
+plug-ins, so once inserts play live, these move ahead of them or the
+export and the session differ. Offline plug-in bypass still requires an explicit
+opt-in.
+
+Schema 13 stores the non-default settings. Schema 12 opens with the
+prior signal and routing defaults, wet mix at one, and neutral strip
+controls. These settings use the ordinary transaction, journal, history
+and model-event paths. Gain gestures remain gain-only.
+
+#### Meter subscriptions
+
+Opt in with `events.subscribe` using `kinds: ["meters"]` or combine
+`meters` with reliable event kinds. Set `metersHz` to 1–60 (default 30).
+A `meters` payload contains a `tracks` object keyed by track or bus ID.
+Each value has the slot-local `sequence`, `tap`, `channelCount` and a
+`channels` array with linear `samplePeak`, `rms`, `truePeak` and
+`clipCount`. A new frame replaces the full prior view. A cleared slot
+drops out of that view. Use reliable frames alone to advance
+`fromSequence`. A meter frame's envelope sequence records the reliable
+cursor as of sampling.
+
+The daemon polls active meter slots no more often than every 8 ms on the
+control thread. All readers share one overwrite snapshot, outside the
+reliable queues and replay history. Each reader checks its own rate and
+socket writability before taking the latest snapshot. A slow reader can
+skip readings and the publisher uses nonblocking admission.
+
+Adapters hand off the single consumer with `EngineControl::meter_bus`
+and return one committed ID per occupied slot from `meter_track`. Prepare
+the bus with capacity for the project's track limit (128). Clear a slot
+when removing or reassigning a track, switching projects or changing
+the tap, and pass the clear sequence as `MeterTrack::after_sequence`.
+The audio producer stays in the adapter. An adapter using the default
+methods has no meter source. `track.set` accepts `meterTap: "preFader"`
+or `"postFader"`. Schema 14 persists it and older checkpoints default
+to post-fader.
+
+Daemon recovery can serve a recovered model with the engine offline.
+The initial `project.get` returns `journalWarning` for a degraded startup,
+and the engine event feed reports the reason. Engine mutations and preview
+remain gated until restart restores the graph. Restart publishes a
+transport event with `reset: true` before attempting that restore. A
+missing remembered checkpoint starts an empty session and reports a startup
+warning. A healthy engine remains available, and the previous path stays
+remembered until an explicit attachment change succeeds. The socket client
+retains the warning when it reassembles project pages.
+
+`project.get` includes `projectPath`, the attached path relative to the
+project root, or `null` when detached. The daemon checkpoints a writable
+attachment between requests after 256 journal records or five seconds
+with pending edits. A successful checkpoint clears the covered journal
+without changing the revision. A failed automatic checkpoint reports a
+`project` event with `command: "project.checkpoint"`, `status: "failed"`
+and `journalWarning`, and retries at most once every five seconds while
+the attachment has pending records. `project.saveAs` exports a portable
+copy and leaves the active attachment in `active.json` unchanged.
+
+#### Library routes
+
+`recall.status`, `recall.timeline`, `trace.graph`, `patch.destinations`
+and `plugin.list` require read scope. Recall timeline takes up to 32
+`sourceIds` and a half-open `startFrame` to `endFrame` viewport. The
+other list routes return up to 32 entries and `nextCursor`. Restart
+enumeration if the host updates its snapshot. Patch destination queries
+take a stable output name and node identity and report consent or delay
+requirements without applying a link.
+
+`recall.export`, `recall.send_to_sampler` and `plugin.scan` require
+project scope. Supply a Recall `sourceId`, frame range and new WAV
+filename within the project root. Capture is host-configured and Recall
+checks authorization through publication. Sampler exports return the
+`asset.register` arguments. Scanning takes a host-approved
+`candidateId`. The supervisor uses the host inventory and content hash.
+The daemon renews a spent scan budget once the active child finishes, with
+at least one second between budget renewals. Retry delays and quarantine
+state carry across batches.
+
+`plugin.list` pages through `installed` descriptions, individual `labBuild`
+records and `scanCandidate` entries. A Lab record includes `hash`, `format`,
+`version` and `classUids`, even when no installed descriptor shares a UID.
+Installed descriptors alone determine availability during checkpoint restore.
+
+The daemon reads the scanner's version 1 installed registry at
+$XDG_DATA_HOME/xyn/plugins.json or ~/.local/share/xyn/plugins.json.
+See contracts/plugin-scan.md for ordered entries with Unix path bytes,
+a 32-byte SHA-256 hash and a manifest. The first available installation
+with a matching UID wins. Active scanner quarantine excludes an
+installation. The older $XDG_STATE_HOME/xyn/plugin-registry.json
+inventory remains a fallback.
+
+#### Engine project context and plug-in resolution
+
+EngineControl::restore_project_with_context receives the validated
+graph and ProjectContext. Its asset_root is the bundle directory for a
+bundle and the host project root otherwise. For an asset marked
+rootRelative, use project_root, the absolute base of the host store.
+Project paths keep their existing form in both engine and view snapshots.
+The opening argument distinguishes project switches and restart from
+history restore. project_context_changed reports a successful save that
+attaches the current graph. project.saveAs leaves the attachment
+unchanged. Default hooks delegate to existing adapters with their
+original snapshot paths.
+
+With an installed registry, fx.add and instrument track.create with
+pluginId resolve before applying. Unknown UIDs return NOT_FOUND. A UID
+with only quarantined installations returns PERMISSION_DENIED. The
+resolve_plugin hook receives PluginLocation with plugin_id, format,
+path, sha256 and quarantined. Adapters recheck the content identity
+before loading. Missing effects restore as bypassed placeholders.
+An unavailable instrument descriptor gets pluginMissing on reads.
+
+audioClip.remove { clipId } is reversible and requires Edit. It removes
+the clip, preserving its asset. An unknown ID returns NOT_FOUND. Clear
+session slots that reference the clip before removing it. Undo restores
+the exact ID, position, trim and fades. The engine gets the edit in apply.
+
+#### Daemon client parity
+
+All registered actions are listed by `xyn --help` and available as
+`xyn ROUTE [JSON]` or `xyn call ROUTE JSON`. XynScript supports one
+standalone `call("route.name", "JSON object")` with the current project
+revision. For example, `xyn -c 'call("engine.status", "{}")'` reads
+engine status. Escape embedded JSON quotes in XynScript strings.
+`events.subscribe` streams on the CLI when run directly, with
+`xyn -c` or from a file using `xyn run`. Reversible multi-edit
+XynScript programs continue to use transactions.
+
+The terminal mixer reads the initial engine status from `project.get`
+and follows subsequent engine and transport events. Its help includes
+solo, pan, phase inversion, channel swap, stereo separation and FX-off.
+Edits use the current revision and displays refresh from acknowledged
+state. The peak readout follows the latest metering snapshot when
+available. Its meter feed is opt-in at 30 Hz.
+
+#### Recorded takes
+
+An engine that acknowledges recording returns closed files after its
+next successful stop, through EngineControl::recording_finished.
+FinishedTake supplies track ID, path, capture start, channels, expected
+sample rate, frame count and PCM encoding, plus optional measured
+capture offset. The hook defaults to an empty list, and adapters can
+continue to refuse recording.
+
+The control thread verifies each WAV with xyn-take and writes its
+waveform cache under the owner's project root. For each valid take,
+asset.register and audioClip.place commit together as one undoable
+transaction. An already registered and verified asset can be reused
+by the new clip. Each committed take emits a record.take event with
+trackId, clipId and lengthSamples. Import failures keep the source
+file and emit record.warning with trackId, code and reason. The
+transport stop result also reports those entries as takeWarnings.
+
+At startup with the daemon writer lock held, the service runs xyn-take
+external salvage in the project root's dedicated takes directory.
+Adapters should write recoverable recordings there. Recovery preserves
+the source and writes a separate repaired WAV for later inspection
+or import. Reported takes and salvage run off the audio callback.

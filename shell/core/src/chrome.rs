@@ -40,6 +40,8 @@ pub enum Press {
     Browser,
     /// A part with no engine call or no window behind it yet: the bar says so.
     Tell(&'static str),
+    /// Opens the Settings window on its Audio tab.
+    Settings,
 }
 
 /// What the frame shows that changes with the session, read by the shell.
@@ -120,6 +122,8 @@ pub fn content(window: Window, rect: Rect) -> Rect {
         Window::PianoRoll => Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, rect.h - 2.0),
         // The strips; the panel is drawn by the frame.
         Window::Mixer => STRIPS.shifted(rect.x - MIXER.x, rect.y - MIXER.y),
+        // They draw their own frames.
+        Window::Channel | Window::Settings => rect,
     }
 }
 
@@ -633,15 +637,19 @@ pub fn chrome(facts: &Facts) -> Chrome {
             Window::ChannelRack | Window::PianoRoll => own.boxed(
                 at_home.x, at_home.y, at_home.w, at_home.h, 6.0, d.border, d.chassis,
             ),
+            // These draw their own frames.
+            Window::Channel | Window::Settings => {}
         }
         let back = std::mem::take(&mut own.out);
-        buttons(
-            &mut own,
-            d,
-            at_home,
-            window,
-            facts.windows.is_maximized(window),
-        );
+        if !window.own_frame() {
+            buttons(
+                &mut own,
+                d,
+                at_home,
+                window,
+                facts.windows.is_maximized(window),
+            );
+        }
         let (dx, dy) = (rect.x - home.x, rect.y - home.y);
         frames.push(Frame {
             window: Some(window),
@@ -786,13 +794,19 @@ fn top(pen: &mut Pen, d: &Design, facts: &Facts, held: &Sources) {
             (x, 12.0),
             Anchor::Start,
         );
-        pen.spot(
-            x - 4.0,
-            0.0,
-            w + 8.0,
-            23.0,
-            Press::Tell("The menus are not built yet"),
-        );
+        // The AUDIO menu holds the audio settings, as FL's Options menu does; the other menus are not built yet.
+        if words == "AUDIO" {
+            pen.spot(x - 4.0, 0.0, w + 8.0, 23.0, Press::Settings);
+            pen.hint(x - 4.0, 0.0, w + 8.0, 23.0, Button::Settings);
+        } else {
+            pen.spot(
+                x - 4.0,
+                0.0,
+                w + 8.0,
+                23.0,
+                Press::Tell("The menus are not built yet"),
+            );
+        }
     }
     // The hint well: what the pointer is over, written by the hover hints.
     pen.boxed(438.1, 2.5, 433.3, 18.0, 3.0, d.border, d.well);

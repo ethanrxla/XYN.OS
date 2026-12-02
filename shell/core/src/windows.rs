@@ -40,14 +40,20 @@ pub enum Window {
     ChannelRack,
     PianoRoll,
     Mixer,
+    /// A channel's settings (its sampler), opened by a right-click on its rack button.
+    Channel,
+    /// Settings (F10): audio, MIDI, folders, plug-ins.
+    Settings,
 }
 
 impl Window {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Playlist,
         Self::ChannelRack,
         Self::PianoRoll,
         Self::Mixer,
+        Self::Channel,
+        Self::Settings,
     ];
 
     /// Its name on its title bar and in the hint line.
@@ -57,6 +63,8 @@ impl Window {
             Self::ChannelRack => "Channel rack",
             Self::PianoRoll => "Piano roll",
             Self::Mixer => "Mixer",
+            Self::Channel => "Channel settings",
+            Self::Settings => "Settings",
         }
     }
 
@@ -67,6 +75,8 @@ impl Window {
             Self::ChannelRack => "view:channel-rack",
             Self::PianoRoll => "view:piano-roll",
             Self::Mixer => "view:mixer",
+            Self::Channel => "view:channel",
+            Self::Settings => "view:settings",
         }
     }
 
@@ -78,6 +88,10 @@ impl Window {
             Self::ChannelRack => Rect::new(516.0, 748.0, 553.0, 306.0),
             Self::PianoRoll => Rect::new(380.0, 140.0, 1424.0, 794.0),
             Self::Mixer => Rect::new(1088.0, 662.0, 818.0, 392.0),
+            // Over the playlist's corner, at `channel::WIDTH` by `channel::HEIGHT`.
+            Self::Channel => Rect::new(284.0, 84.0, crate::channel::WIDTH, crate::channel::HEIGHT),
+            // In the middle of the page under the menu row, at the app's `settings::SIZE`.
+            Self::Settings => Rect::new(570.0, 220.0, 780.0, 640.0),
         }
     }
 
@@ -89,7 +103,10 @@ impl Window {
             Self::ChannelRack => (400.0, 120.0),
             // Wide enough for its tools, its snap and the two buttons.
             Self::PianoRoll => (620.0, 200.0),
-            Self::Mixer => (818.0, 392.0),
+            Self::Mixer | Self::Channel | Self::Settings => {
+                let home = self.home();
+                (home.w, home.h)
+            }
         }
     }
 
@@ -98,13 +115,22 @@ impl Window {
         match self {
             Self::ChannelRack => crate::rack::HEADER,
             Self::PianoRoll => crate::roll::TOOLBAR,
+            Self::Channel => crate::channel::TITLE,
+            // Its title row: the tab's name, Refresh and Close.
+            Self::Settings => 44.0,
             _ => TITLE,
         }
     }
 
     /// Whether its corner resizes it. The mixer's strips and panel are drawn at fixed sizes, so it only moves.
     pub fn resizable(self) -> bool {
-        self != Self::Mixer
+        !matches!(self, Self::Mixer | Self::Channel | Self::Settings)
+    }
+
+    /// Whether it draws its own frame and close key, and has no fill key: the channel settings and Settings
+    /// windows. They are moved by their title bars and brought forward like the others.
+    pub fn own_frame(self) -> bool {
+        matches!(self, Self::Channel | Self::Settings)
     }
 
     /// Open when the shell first starts, as `layout.html` draws it.
@@ -181,6 +207,8 @@ impl Windows {
             Window::PianoRoll,
             Window::ChannelRack,
             Window::Mixer,
+            Window::Channel,
+            Window::Settings,
         ]
         .map(|window| Placed {
             window,
@@ -288,6 +316,9 @@ impl Windows {
 
     /// Fills the workspace with a window, or puts it back where it was.
     pub fn toggle_maximize(&mut self, window: Window) {
+        if window.own_frame() {
+            return;
+        }
         let workspace = self.workspace();
         let placed = self.placed_mut(window);
         match placed.restore.take() {
@@ -320,7 +351,9 @@ impl Windows {
             .rev()
             .find(|placed| placed.open && placed.rect.holds(x, y))?;
         let rect = placed.rect;
-        let zone = if y < rect.y + placed.window.title() {
+        let zone = if y < rect.y + placed.window.title() && placed.window.own_frame() {
+            Zone::Title
+        } else if y < rect.y + placed.window.title() {
             let right = rect.x + rect.w;
             if x >= right - 4.0 - BUTTON {
                 Zone::Close
@@ -450,8 +483,12 @@ impl Windows {
         let mut order: Vec<Placed> = Vec::new();
         for placed in read.order {
             if !order.iter().any(|seen| seen.window == placed.window) {
-                let (least_w, least_h) = placed.window.least();
+                // What these show is the session's and the person's of the moment: they open when asked.
                 let mut placed = placed;
+                if placed.window.own_frame() {
+                    placed.open = false;
+                }
+                let (least_w, least_h) = placed.window.least();
                 placed.rect.w = placed.rect.w.max(least_w);
                 placed.rect.h = placed.rect.h.max(least_h);
                 if !placed.window.resizable() {

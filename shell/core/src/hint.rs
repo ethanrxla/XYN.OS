@@ -36,6 +36,17 @@ pub enum Over {
     Rack(rack::Spot),
     /// Something in the piano roll.
     Roll(roll::Spot),
+    /// Something in a channel settings window.
+    Channel(crate::channel::Hit),
+    /// A control in the Settings window.
+    Setting(Setting),
+}
+
+/// A control in the Settings window: what it is and what changing it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Setting {
+    pub name: &'static str,
+    pub does: &'static str,
 }
 
 /// The top bars' keys and displays.
@@ -60,6 +71,8 @@ pub enum Button {
     Close(Window),
     /// A window's resize corner.
     Grip(Window),
+    /// Opens the Settings window.
+    Settings,
 }
 
 /// What the hint line says of a control.
@@ -138,6 +151,8 @@ pub struct Now<'a> {
     pub sheet: &'a Sheet,
     pub roll: &'a Roll,
     pub windows: &'a crate::windows::Windows,
+    /// The channel settings window, when one is open.
+    pub channel: Option<&'a crate::channel::Channel>,
 }
 
 /// Keymap target ids of the actions the shell's controls do.
@@ -174,6 +189,8 @@ pub mod action {
     pub const NOTE_DELETE: &str = "view:note.delete";
     pub const NOTE_UP: &str = "view:note.up";
     pub const NOTE_DOWN: &str = "view:note.down";
+    /// Not in any preset yet: FL Studio opens its settings with F10.
+    pub const SETTINGS: &str = "view:settings";
 }
 
 fn kind(strip: &Strip) -> &'static str {
@@ -290,6 +307,9 @@ pub fn describe(over: Over, now: Now<'_>) -> Option<Hint> {
             Button::AddTrack => Hint::named("Add track").does("adds an audio track"),
             Button::RestartEngine => Hint::named("Restart engine")
                 .does("restarts the audio engine service; the project is opened again"),
+            Button::Settings => Hint::named("Settings")
+                .does("audio device, MIDI inputs, folders, plug-ins and scaling")
+                .action(action::SETTINGS),
             Button::Undo => Hint::named("Undo")
                 .does("takes back the last change")
                 .action(action::UNDO),
@@ -327,6 +347,8 @@ pub fn describe(over: Over, now: Now<'_>) -> Option<Hint> {
         }),
         Over::Rack(spot) => rack_hint(spot, now, mute),
         Over::Roll(spot) => roll_hint(spot, now),
+        Over::Channel(hit) => now.channel.map(|channel| channel.hint(hit)),
+        Over::Setting(setting) => Some(Hint::named(setting.name).does(setting.does)),
     }
 }
 
@@ -363,9 +385,9 @@ fn rack_hint(spot: rack::Spot, now: Now<'_>, mute: impl Fn(usize) -> Option<Hint
                 .as_ref()
                 .map_or("no pattern yet".to_owned(), |pattern| pattern.name.clone());
             let does = if now.rack.focus == Some(line) {
-                "click again to open the piano roll"
+                "click again to open the piano roll; right-click for channel settings"
             } else {
-                "click to edit it in the piano roll"
+                "click to edit it in the piano roll; right-click for channel settings"
             };
             Some(
                 Hint::named(row_name(now, line)?)
@@ -501,6 +523,7 @@ mod rack_and_roll {
             sheet: &sheet,
             roll: &roll,
             windows: &crate::windows::Windows::new(),
+            channel: None,
         };
         let step = describe(Over::Rack(rack::Spot::Step(0, 4)), now).unwrap();
         assert_eq!(step.name, "Kick step 5 of 16");
@@ -534,6 +557,7 @@ mod tests {
             sheet: &sheet,
             roll: &roll,
             windows: &crate::windows::Windows::new(),
+            channel: None,
         })
     }
 

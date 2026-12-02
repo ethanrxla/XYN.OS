@@ -182,6 +182,8 @@ pub const XYNOS: &[(&str, &str)] = &[
     ("Delete", "view:note.delete"),
     ("Up", "view:note.up"),
     ("Down", "view:note.down"),
+    // Not in any preset yet: the Settings window, on F10 as FL Studio has it.
+    ("F10", "view:settings"),
 ];
 
 /// Where a binding acts: everywhere, or only with the pointer over one part, so that the same wheel turn scrolls

@@ -377,3 +377,141 @@ fn term_stops_accepting_and_finishes_the_edit_in_flight() {
     );
     assert!(restarted.stop(Signal::TERM).success());
 }
+
+#[test]
+fn renamed_checkpoint_can_be_opened_after_a_missing_startup_warning() {
+    let fixture = Fixture::new();
+    let mut first = fixture.start(fixture.binary());
+    let socket = fixture.socket();
+    request(
+        &socket,
+        "track",
+        "track.create",
+        json!({"trackId":TRACK,"name":"Remembered"}),
+    );
+    request(&socket, "save", "project.save", json!({"path":"Song.json"}));
+    assert!(first.stop(Signal::TERM).success());
+    fs::rename(
+        fixture.projects().join("Song.json"),
+        fixture.projects().join("Renamed.json"),
+    )
+    .unwrap();
+
+    let mut second = fixture.start(fixture.binary());
+    let before = request(&socket, "before", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert!(before["journalWarning"].as_str().is_some());
+    assert!(before["tracks"].get(TRACK).is_none());
+    request(
+        &socket,
+        "open",
+        "project.open",
+        json!({"path":"Renamed.json"}),
+    );
+    let after = request(&socket, "after", "project.get", json!({}))
+        .result
+        .unwrap();
+    assert_eq!(after["tracks"][TRACK]["name"], "Remembered");
+    assert!(after.get("journalWarning").is_none());
+    assert!(second.stop(Signal::TERM).success());
+}
+
+#[test]
+fn periodic_checkpoint_keeps_long_gain_sessions_writable_and_recovers_the_last_edit() {
+    let fixture = Fixture::new();
+    let mut crashed = fixture.start(fixture.binary());
+    let socket = fixture.socket();
+    request(
+        &socket,
+        "track",
+        "track.create",
+        json!({"trackId":TRACK,"name":"Long session"}),
+    );
+    request(&socket, "save", "project.save", json!({"path":"Song.json"}));
+    let mut last = 0;
+    for i in 0..4101 {
+        let gain = if i % 2 == 0 { -9 } else { -4 };
+        last = request(
+            &socket,
+            &format!("edit-{i}"),
+            "track.set",
+            json!({"trackId":TRACK,"gainDb":gain}),
+        )
+        .revision;
+    }
+    let before = request(&socket, "before", "project.get", json!({}));
+    assert_eq!(before.result.unwrap()["projectPath"], "Song.json");
+    assert!(!crashed.stop(Signal::KILL).success());
+
+    let mut restarted = fixture.start(fixture.binary());
+    let recovered = request(&socket, "after", "project.get", json!({}));
+    assert_eq!(recovered.revision, last);
+    let model = recovered.result.unwrap();
+    assert_eq!(model["projectPath"], "Song.json");
+    assert_eq!(model["tracks"][TRACK]["gainDb"], -9.0);
+    assert!(restarted.stop(Signal::TERM).success());
+}
+
+#[test]
+fn failed_automatic_checkpoint_emits_a_project_warning_and_preserves_edits() {
+    let fixture = Fixture::new();
+    let mut child = fixture.start(fixture.binary());
+    let socket = fixture.socket();
+    request(
+        &socket,
+        "track",
+        "track.create",
+        json!({"trackId":TRACK,"name":"Long session"}),
+    );
+    request(&socket, "save", "project.save", json!({"path":"Song.json"}));
+    let checkpoint = fixture.projects().join("Song.json");
+    let original = fs::read(&checkpoint).unwrap();
+    // A destination replaced with invalid data cannot be overwritten by a save.
+    fs::write(&checkpoint, b"invalid").unwrap();
+    let (ack, events) = subscribe(
+        &socket,
+        &tool_request(
+            "events".into(),
+            "events.subscribe".into(),
+            json!({"kinds":["project"]}),
+            None,
+        ),
+    )
+    .unwrap();
+    assert_eq!(ack.status, Status::Applied);
+    let mut events = events.unwrap();
+    for i in 0..256 {
+        let gain = if i % 2 == 0 { -9 } else { -4 };
+        request(
+            &socket,
+            &format!("edit-{i}"),
+            "track.set",
+            json!({"trackId":TRACK,"gainDb":gain}),
+        );
+    }
+    let warning = events.read_event().unwrap().unwrap();
+    assert_eq!(warning.kind, EventKind::Project);
+    assert_eq!(warning.payload["command"], "project.checkpoint");
+    assert_eq!(warning.payload["status"], "failed");
+    assert!(
+        warning.payload["journalWarning"]
+            .as_str()
+            .unwrap()
+            .contains("automatic checkpoint failed")
+    );
+    fs::write(&checkpoint, original).unwrap();
+    let last = request(
+        &socket,
+        "last",
+        "track.set",
+        json!({"trackId":TRACK,"gainDb":-20}),
+    );
+    assert!(!child.stop(Signal::KILL).success());
+
+    let mut restarted = fixture.start(fixture.binary());
+    let restored = request(&socket, "restored", "project.get", json!({}));
+    assert_eq!(restored.revision, last.revision);
+    assert_eq!(restored.result.unwrap()["tracks"][TRACK]["gainDb"], -20.0);
+    assert!(restarted.stop(Signal::TERM).success());
+}

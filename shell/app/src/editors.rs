@@ -105,6 +105,10 @@ impl canvas::Program<Message> for Rack<'_> {
                     match shell.rack.spot(view, at.x, at.y)? {
                         rack::Spot::Light(index) => light_press(shell, index, key),
                         rack::Spot::Level(index) => control_press(shell, index, key),
+                        // A channel's button, right-clicked: its channel settings.
+                        rack::Spot::Choose(line) if key == Key::RightClick => {
+                            Some(Message::OpenChannel(line))
+                        }
                         rack::Spot::Step(line, step)
                             if shell.keys.target_in(scope::CHANNEL_RACK, gesture(key))
                                 == Some(action::DELETE) =>

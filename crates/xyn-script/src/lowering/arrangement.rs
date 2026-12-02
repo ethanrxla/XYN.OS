@@ -60,6 +60,7 @@ impl<F: FnMut() -> String> Planner<'_, F> {
                 _ => return None,
             },
             ExprKind::Identifier("tempoMap") if name == "setMeter" => "tempoMap.setMeter",
+            ExprKind::Identifier("instrument") if name == "setSample" => "instrument.setSample",
             _ if name == "placeInMeter" => "clip.place",
             _ => return None,
         };
@@ -96,6 +97,10 @@ impl<F: FnMut() -> String> Planner<'_, F> {
                     json!({"markerId":text(id)?, "name":text(name)?})
                 }
                 "marker.remove" => json!({"markerId":text(one_arg(args, span)?)?}),
+                "instrument.setSample" => {
+                    let [track, asset] = positional(args, span)?;
+                    json!({"trackId":self.track(track)?, "asset":text(asset)?})
+                }
                 "tempoMap.setMeter" => {
                     let [tick, numerator, denominator] = positional(args, span)?;
                     json!({"tick":unsigned(tick)?, "numerator":unsigned(numerator)?, "denominator":unsigned(denominator)?})

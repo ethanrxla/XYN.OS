@@ -1,12 +1,15 @@
 use crate::{
-    AssetRegister, AudioClipFade, AudioClipPlace, AudioClipSplit, AudioClipTrim, AutomationClear,
-    AutomationSetPoints, Capability, Error, ErrorCode, Request, Restrict, Subscribe, TempoMapSet,
-    TransportCommand, TransportSeek, TransportSetTempo,
+    AssetRegister, AudioClipFade, AudioClipPlace, AudioClipRemove, AudioClipSplit, AudioClipTrim,
+    AutomationClear, AutomationSetPoints, Capability, Error, ErrorCode, PlayMode, RenderCancel,
+    RenderRequest, Request, Restrict, Subscribe, TempoMapSet, TransportCommand, TransportSeek,
+    TransportSetTempo,
 };
 use crate::{
     BackToArrangement, LaunchScene, LaunchSlot, SceneCreate, SceneRemove, SceneRename,
     SceneReorder, SessionCapture, SessionGet, SlotClear, SlotSet, StopAll, StopTrack,
 };
+use crate::{InstrumentSet, InstrumentSetSample};
+use crate::{LibraryPage, PatchDestinations, PluginScan, RecallQuery, RecallSave};
 use crate::{LoopRegion, Marker, MarkerMove, MarkerRemove, MarkerRename, MeterEdit};
 use crate::{
     NoteAdd, NoteDuplicate, NoteMove, NoteQuantize, NoteRemove, NoteResize, NoteSetVelocity,
@@ -69,6 +72,19 @@ macro_rules! routes {
 }
 
 routes! {
+    RecallStatus(Empty) => "recall.status": Read,
+    RecallTimeline(RecallQuery) => "recall.timeline": Read,
+    TraceGraph(LibraryPage) => "trace.graph": Read,
+    PatchDestinations(PatchDestinations) => "patch.destinations": Read,
+    PluginList(LibraryPage) => "plugin.list": Read,
+    RecallExport(RecallSave) => "recall.export": Project,
+    RecallSendToSampler(RecallSave) => "recall.send_to_sampler": Project,
+    PluginScan(PluginScan) => "plugin.scan": Project,
+    EngineStatus(Empty) => "engine.status": Read,
+    EngineRestart(Empty) => "engine.restart": Project,
+    RenderExport(RenderRequest) => "render.export": Project,
+    RenderStems(RenderRequest) => "render.stems": Project,
+    RenderCancel(RenderCancel) => "render.cancel": Project,
     ProjectGet(ProjectGet) => "project.get": Read,
     SessionRestrict(Restrict) => "session.restrict": Read,
     ProjectPreview(Transaction) => "project.preview": Read,
@@ -95,6 +111,7 @@ routes! {
     TrackRemove(TrackRemove) => "track.remove": Edit,
     FxAdd(FxAdd) => "fx.add": Edit,
     FxMove(FxMove) => "fx.move": Edit,
+    FxSetMix(FxSetMix) => "fx.setMix": Edit,
     FxBypass(FxBypass) => "fx.bypass": Edit,
     FxRemove(PluginInstance) => "fx.remove": Edit,
     FxSetParam(FxSetParam) => "fx.setParam": Edit,
@@ -116,6 +133,8 @@ routes! {
     PatternDuplicate(PatternDuplicate) => "pattern.duplicate": Edit,
     NotesInRange(NotesInRange) => "pattern.notesInRange": Read,
     ClipPlace(ClipPlace) => "clip.place": Edit,
+    InstrumentSet(InstrumentSet) => "instrument.set": Edit,
+    InstrumentSetSample(InstrumentSetSample) => "instrument.setSample": Edit,
     AssetRegister(AssetRegister) => "asset.register": Edit,
     SceneCreate(SceneCreate) => "scene.create": Edit,
     SceneRemove(SceneRemove) => "scene.remove": Edit,
@@ -131,6 +150,7 @@ routes! {
     SessionGet(SessionGet) => "session.get": Read,
     SessionCapture(SessionCapture) => "session.capture": Edit,
     AudioClipPlace(AudioClipPlace) => "audioClip.place": Edit,
+    AudioClipRemove(AudioClipRemove) => "audioClip.remove": Edit,
     AudioClipTrim(AudioClipTrim) => "audioClip.trim": Edit,
     AudioClipSplit(AudioClipSplit) => "audioClip.split": Edit,
     AudioClipFade(AudioClipFade) => "audioClip.fade": Edit,
@@ -149,6 +169,7 @@ routes! {
     TransportRecord(Empty) => "transport.record": Transport,
     TransportSeek(TransportSeek) => "transport.seek": Transport,
     TransportSetTempo(TransportSetTempo) => "transport.setTempo": Transport,
+    TransportSetPlayMode(PlayMode) => "transport.setPlayMode": Transport,
 }
 
 impl Command {
@@ -167,6 +188,7 @@ impl Command {
                 | Self::FxAdd(_)
                 | Self::FxMove(_)
                 | Self::FxBypass(_)
+                | Self::FxSetMix(_)
                 | Self::FxRemove(_)
                 | Self::FxSetParam(_)
                 | Self::RouteConnect(_)
@@ -184,6 +206,8 @@ impl Command {
                 | Self::NoteDuplicate(_)
                 | Self::PatternDuplicate(_)
                 | Self::ClipPlace(_)
+                | Self::InstrumentSet(_)
+                | Self::InstrumentSetSample(_)
                 | Self::SceneCreate(_)
                 | Self::SceneRemove(_)
                 | Self::SceneRename(_)
@@ -192,6 +216,7 @@ impl Command {
                 | Self::SlotClear(_)
                 | Self::AssetRegister(_)
                 | Self::AudioClipPlace(_)
+                | Self::AudioClipRemove(_)
                 | Self::AudioClipTrim(_)
                 | Self::AudioClipSplit(_)
                 | Self::AudioClipFade(_)
@@ -243,6 +268,8 @@ pub struct TrackCreate {
     pub name: String,
     #[serde(default)]
     pub kind: SourceTrackKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +285,10 @@ pub enum SourceTrackKind {
 pub struct BusCreate {
     pub track_id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "crate::BusKind::is_default")]
+    pub kind: crate::BusKind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solo_safe: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,7 +323,7 @@ pub struct SendRemove {
     pub send_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrackSet {
     pub track_id: String,
@@ -301,6 +332,60 @@ pub struct TrackSet {
     pub muted: Option<bool>,
     pub gain_db: Option<f32>,
     pub gesture_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub solo: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub solo_safe: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pan: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_monitor: Option<crate::InputMonitor>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::mixer::nullable_field"
+    )]
+    pub colour: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_order: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_height: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bus_kind: Option<crate::BusKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase_invert: Option<bool>,
+    #[serde(rename = "swapLR", skip_serializing_if = "Option::is_none")]
+    pub swap_lr: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stereo_separation: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fx_off: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meter_tap: Option<crate::MeterTap>,
+}
+
+impl TrackSet {
+    pub fn has_mixer_fields(&self) -> bool {
+        self.solo.is_some()
+            || self.solo_safe.is_some()
+            || self.pan.is_some()
+            || self.input_monitor.is_some()
+            || self.colour.is_some()
+            || self.display_order.is_some()
+            || self.row_height.is_some()
+            || self.folded.is_some()
+            || self.bus_kind.is_some()
+            || self.main_output.is_some()
+            || self.phase_invert.is_some()
+            || self.swap_lr.is_some()
+            || self.stereo_separation.is_some()
+            || self.fx_off.is_some()
+            || self.meter_tap.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -312,6 +397,16 @@ pub struct FxAdd {
     /// Zero-based insertion slot. Omit to append.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mix: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FxSetMix {
+    pub track_id: String,
+    pub instance_id: String,
+    pub mix: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
