@@ -13,7 +13,7 @@ use std::{error::Error, fmt, time::Duration};
 use voice::{Gate, Slot, Voice};
 use zone::{PreparedZone, duration_frames};
 
-pub use effects::{SourceEffects, StretchMode, TimeStretch, tune_loop};
+pub use effects::{SourceEffects, StretchMode, TimeStretch, precompute, tune_loop};
 pub use filter::{Filter, FilterKind, cutoff_hz};
 pub use modulation::{Lfo, LfoShape, ModEnvelope, ModTarget, Modulation};
 pub use slices::{DEFAULT_SLICE_KEY, slices_to_zones};

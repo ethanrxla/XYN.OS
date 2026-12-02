@@ -97,6 +97,14 @@ impl SourceEffects {
     }
 }
 
+/// The zone the voices will read: its precomputed effects baked into a new
+/// buffer, with the trim and loop points moved to match and `effects` reset.
+/// For drawing a sample as it will play. A zone with no effects comes back
+/// as it is, sharing its buffer.
+pub fn precompute(zone: &SamplerZone) -> Result<SamplerZone, &'static str> {
+    render(zone)
+}
+
 /// Apply a zone's source effects. Returns the zone unchanged when it has
 /// none. O(source frames) for every effect but `Stretch` mode, which costs
 /// O(frames × search window).

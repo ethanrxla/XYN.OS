@@ -17,7 +17,8 @@ pub enum Channels {
 }
 
 impl Channels {
-    pub(crate) fn count(self) -> usize {
+    /// Samples per frame: 1 or 2.
+    pub fn count(self) -> usize {
         match self {
             Self::Mono => 1,
             Self::Stereo => 2,

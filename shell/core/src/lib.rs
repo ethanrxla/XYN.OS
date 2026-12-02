@@ -8,6 +8,7 @@
 //! draws that list and sends its changes through the mixer.
 //! [`hint`] says what the pointer is over for the hint line, with the shortcut from the keymap ([`keys`]).
 
+pub mod channel;
 pub mod desk;
 pub mod hint;
 pub mod keys;

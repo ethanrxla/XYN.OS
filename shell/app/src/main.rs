@@ -42,15 +42,17 @@ use iced::{
     Background, Border, Color, Element, Event, Font, Length, Point, Radians, Rectangle, Renderer,
     Size, Subscription, Task, Theme, Vector, alignment, font, keyboard, mouse, window,
 };
+use xyn_shell_core::channel::Channel;
 use xyn_shell_core::desk::Desk;
 use xyn_shell_core::hint::{Button, Line, Now, Over, action, describe};
 use xyn_shell_core::keys::{Chord, Keys};
-use xyn_shell_core::mixer::{Mixer, Refresh};
+use xyn_shell_core::mixer::{Kind, Mixer, Refresh};
 use xyn_shell_core::paint::{Anchor, Colour, Control, Design, Face, Hit, Layout, Shape, Sheet};
 use xyn_shell_core::playlist::{Arrangement, Spot, Transport, View};
 use xyn_shell_core::rack::{Key, Pane, Rack};
 use xyn_shell_core::roll::{Edit, Roll, Sheet as Notes, Tool};
 
+mod channel;
 mod editors;
 
 const BAR: f32 = 32.0;
@@ -134,6 +136,10 @@ enum Message {
     Told(&'static str),
     /// A press or key in the piano roll.
     Roll(Edit),
+    /// A rack row's channel button, right-clicked: its channel settings open.
+    OpenChannel(usize),
+    /// Something done in the channel settings window.
+    Channel(channel::Act),
 }
 
 struct Shell {
@@ -172,6 +178,9 @@ struct Shell {
     /// The piano roll's tool, snap and selection, and what it shows.
     roll: Roll,
     sheet: Notes,
+    /// The channel settings window, when open, and its corner in the pane.
+    channel: Option<Channel>,
+    channel_at: (f32, f32),
 }
 
 impl std::fmt::Debug for Shell {
@@ -258,6 +267,8 @@ impl Shell {
             focus: None,
             roll: Roll::default(),
             sheet,
+            channel: None,
+            channel_at: (40.0, 16.0),
         };
         shell.relayer();
         shell
@@ -379,6 +390,27 @@ impl Shell {
                 }
                 Err(refusal) => Err(refusal),
             },
+            Message::OpenChannel(line) => {
+                let strip = self.rack.lines.get(line).and_then(|row| row.strip);
+                match strip.and_then(|index| self.mixer.strips().get(index)) {
+                    Some(strip) if strip.look.kind == Kind::Instrument => {
+                        let id = strip.id.clone();
+                        if self.channel.as_ref().is_none_or(|open| open.track != id) {
+                            self.channel = Some(Channel::open(&self.mixer, &id));
+                        }
+                        Ok(())
+                    }
+                    _ => {
+                        self.mixer
+                            .tell("Channel settings are for instrument tracks: an audio track has no sampler");
+                        Ok(())
+                    }
+                }
+            }
+            Message::Channel(act) => {
+                self.act_on_channel(act);
+                Ok(())
+            }
             Message::Told(words) => {
                 self.mixer.tell(words);
                 Ok(())
@@ -504,6 +536,7 @@ impl Shell {
             rack: &self.rack,
             sheet: &self.sheet,
             roll: &self.roll,
+            channel: self.channel.as_ref(),
         };
         let hint = describe(self.hovered?, now)?;
         Some(Line::of(&hint, &self.keys))
@@ -524,6 +557,22 @@ impl Shell {
     }
 
     /// What is shown over the mixer: the playlist, the channel rack or the piano roll.
+    /// The pane and the strips, with the channel settings window floating over both when it is open.
+    fn desk(&self) -> Element<'_, Message> {
+        let under: Element<'_, Message> = column![self.pane(), self.strips()].into();
+        if self.channel.is_none() {
+            return under;
+        }
+        Stack::with_children([
+            under,
+            Canvas::new(channel::Settings { shell: self })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+        ])
+        .into()
+    }
+
     fn pane(&self) -> Element<'_, Message> {
         match self.pane {
             Pane::Playlist => self.playlist(),
@@ -709,8 +758,7 @@ impl Shell {
                     background: Some(Background::Color(ground)),
                     ..container::Style::default()
                 }),
-            self.pane(),
-            self.strips(),
+            self.desk(),
         ]
         .into()
     }
@@ -2067,5 +2115,145 @@ mod tests {
             "{sent:?}"
         );
         assert_eq!(shell.sheet.pattern.as_ref().unwrap().notes[0].start, 100);
+    }
+
+    /// A second of a tone with a slow swell, standing in for a sample from the project.
+    fn tone() -> xyn_shell_core::channel::Sample {
+        let pcm: Vec<f32> = (0..48_000)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                (t * 220.0 * std::f32::consts::TAU).sin() * 0.6 * (1.0 - t).powi(2)
+            })
+            .collect();
+        xyn_shell_core::channel::Sample {
+            name: "tone.wav".to_owned(),
+            path: std::path::PathBuf::from("/nowhere/tone.wav"),
+            sha256: "0".repeat(64),
+            pcm: pcm.into(),
+            channels: xyn_sampler::Channels::Mono,
+            rate: 48_000,
+        }
+    }
+
+    #[test]
+    fn channel_settings_open_from_the_rack_and_act_on_the_sampler() {
+        use xyn_shell_core::channel::{Control, Hit, Tab, Target};
+        let mut shell = Shell::new();
+        // An audio track has no sampler; an instrument track opens its window.
+        let row = row_of(&shell, "808");
+        let _ = shell.update(Message::OpenChannel(row));
+        let open = shell
+            .channel
+            .as_mut()
+            .expect("808's channel settings are open");
+        assert_eq!(open.name, "808");
+        // The demo's project has no audio files, and none is made up.
+        assert!(open.sample.is_none() && open.problem.is_some());
+        open.sample = Some(tone());
+        open.problem = None;
+        open.refresh();
+
+        let size = window_size(shell.layout.size().1);
+        let origin = (shell.channel_at.0, MENU + BAR + shell.channel_at.1);
+        // Dragging the volume envelope's attack knob up turns it; the hint line names it.
+        let _ = shell.update(Message::Channel(channel::Act::Tab(Tab::Envelope)));
+        let knob = shell
+            .channel
+            .as_ref()
+            .unwrap()
+            .control_rect(Control::Attack)
+            .unwrap();
+        let at = Point::new(origin.0 + knob.x + knob.w / 2.0, origin.1 + knob.y + 14.0);
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        ui.point_at(at);
+        let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: at })]);
+        let _ = ui.simulate(press());
+        let up = Point::new(at.x, at.y - 80.0);
+        ui.point_at(up);
+        let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: up })]);
+        let _ = ui.simulate(release());
+        let sent: Vec<Message> = ui.into_messages().collect();
+        assert!(sent.contains(&Message::Hover(Over::Channel(Hit::Control(
+            Control::Attack
+        )))));
+        for message in &sent {
+            let _ = shell.update(*message);
+        }
+        let attack = shell.channel.as_ref().unwrap().settings.envelopes[0].attack;
+        assert!(
+            attack > 1000.0,
+            "half the travel of a square-law 10 s knob: {attack}"
+        );
+        shell.hovered = Some(Over::Channel(Hit::Control(Control::Attack)));
+        let line = shell.hint().unwrap();
+        assert_eq!(line.name, "Volume envelope attack");
+        let _ = shell.update(Message::Channel(channel::Act::Reset(Control::Attack)));
+        assert_eq!(
+            shell.channel.as_ref().unwrap().settings.envelopes[0].attack,
+            0.0
+        );
+
+        // A press outside the window reaches the pane under it.
+        let mut ui = Simulator::with_size(settings(), size, shell.view());
+        let away = Point::new(
+            origin.0 + xyn_shell_core::channel::WIDTH + 30.0,
+            origin.1 + 40.0,
+        );
+        ui.point_at(away);
+        let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: away })]);
+        let sent: Vec<Message> = ui.into_messages().collect();
+        assert!(
+            !sent
+                .iter()
+                .any(|m| matches!(m, Message::Hover(Over::Channel(_))))
+        );
+
+        // The pages as they look, for the record.
+        for (tab, name) in [
+            (Tab::Envelope, "iced-channel-envelope"),
+            (Tab::Sample, "iced-channel-sample"),
+        ] {
+            let _ = shell.update(Message::Channel(channel::Act::Tab(tab)));
+            if tab == Tab::Envelope {
+                let _ = shell.update(Message::Channel(channel::Act::Target(Target::ModX)));
+                let _ = shell.update(Message::Channel(channel::Act::Press(Control::EnvOn, false)));
+                let _ = shell.update(Message::Channel(channel::Act::Set(
+                    Control::EnvAmount,
+                    -0.6,
+                )));
+                let _ = shell.update(Message::Channel(channel::Act::Press(Control::LfoOn, false)));
+                let _ = shell.update(Message::Channel(channel::Act::Press(
+                    Control::FilterKind,
+                    false,
+                )));
+            } else {
+                let _ = shell.update(Message::Channel(channel::Act::Marker(
+                    xyn_shell_core::channel::Marker::LoopEnd,
+                    0.6,
+                )));
+                let _ = shell.update(Message::Channel(channel::Act::TuneLoop));
+                let _ = shell.update(Message::Channel(channel::Act::Set(Control::FadeIn, 40.0)));
+            }
+            let mut ui = Simulator::with_size(settings(), size, shell.view());
+            let shot = ui.snapshot(&theme()).expect("the window is drawn");
+            let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/shots");
+            let _ = shot.matches_image(folder.join(name));
+        }
+        let open = shell.channel.as_ref().unwrap();
+        assert!(
+            open.settings.loop_on,
+            "dragging a loop marker switches the loop on"
+        );
+        assert_eq!(open.preview.error, None);
+        let state = open.state().unwrap();
+        assert_eq!(state["filter"]["kind"], "low_pass");
+        assert!(
+            state["modulation"]["mod_x"]["envelope"]["amount"]
+                .as_f64()
+                .unwrap()
+                < -0.5
+        );
+        let _ = shell.update(Message::Channel(channel::Act::Close));
+        assert!(shell.channel.is_none());
     }
 }

@@ -98,6 +98,15 @@ impl canvas::Program<Message> for Rack<'_> {
                 };
                 Some(canvas::Action::publish(message).and_capture())
             }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                let at = cursor.position_in(bounds)?;
+                match shell.rack.spot(view, at.x, at.y)? {
+                    rack::Spot::Choose(line) => {
+                        Some(canvas::Action::publish(Message::OpenChannel(line)).and_capture())
+                    }
+                    _ => None,
+                }
+            }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
                 if state.knob.is_some() =>
             {
